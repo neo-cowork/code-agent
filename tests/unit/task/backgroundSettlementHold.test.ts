@@ -16,6 +16,8 @@ import { PendingApprovalRepository } from '../../../src/host/services/core/repos
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
+import * as rmSettlement from '../../../src/host/session/approvedRmSettlementTargets';
+import * as terminalConclusion from '../../../src/host/task/runTerminalConclusion';
 import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
 import {
@@ -448,7 +450,12 @@ describe('background settlement through the parent and delegated run entries', (
     if (!session) throw new Error('Fixture session is missing');
     session.origin = { kind: origin };
     vi.spyOn(sessions, 'getMessages').mockResolvedValue([{ id: 'assistant-final', role: 'assistant', content: 'Scratch file task finished.', timestamp: Date.now() } as never]);
+    const verdict = vi.spyOn(terminalConclusion, 'resolveStoredRunTerminalConclusion');
+    const take = vi.spyOn(rmSettlement, 'takeApprovedRmLeftovers');
+    let runId: string | undefined;
     const run = vi.fn(async () => {
+      runId = registry.getBySessionId(sessionId)?.context.runId;
+      recordApprovedRmSettlementTargets(sessionId, runId, [join(workspace, 'already-deleted.txt')]);
       if (inBackground) await background.moveToBackground(sessionId);
     });
     vi.mocked(createAgentLoop).mockReturnValue({ run, cancel: vi.fn(), steer: vi.fn() } as unknown as ReturnType<typeof createAgentLoop>);
@@ -489,6 +496,13 @@ describe('background settlement through the parent and delegated run entries', (
       expect(response.status).toBe(200);
       expect(await response.text()).toContain('event: agent_complete');
       expect(run).toHaveBeenCalledTimes(1);
+      expect(runId).toBeDefined();
+      expect(verdict.mock.calls).toEqual([[sessionId, runId]]);
+      expect(take.mock.calls).toEqual([
+        [sessionId, runId, 'web', inBackground],
+        [sessionId, runId, 'web', false], // finally 时记录已经消费，兜底清理为空
+      ]);
+      expect(rmSettlement.hasApprovedRmSettlementTargets(sessionId, runId)).toBe(false);
       expect(backgroundNotices).toHaveBeenCalledTimes(options ? 1 : 0);
       if (options) {
         expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ sessionId }), options);
