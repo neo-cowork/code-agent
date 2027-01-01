@@ -788,7 +788,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     throw new Error('to is required for send_message');
   }
 
-  const outcome = await runMailScript([
+  await runMailScript([
     ...sharedAppleScriptHandlers(),
     `set toAddresses to ${appleScriptAddressList(to)}`,
     `set ccAddresses to ${appleScriptAddressList(cc)}`,
@@ -815,10 +815,11 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
   ], {
     write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
+  }).then(outcome => {
+    if (outcome === 'false') throw new MailSendFailure('MAIL_SEND_REFUSED', copy.refused);
+    if (outcome !== 'true') throw new MailSendFailure('MAIL_SEND_UNKNOWN', copy.unknown);
   });
 
-  if (outcome === 'false') throw new MailSendFailure('MAIL_SEND_REFUSED', copy.refused);
-  if (outcome !== 'true') throw new MailSendFailure('MAIL_SEND_UNKNOWN', copy.unknown);
   return {
     subject,
     to,
