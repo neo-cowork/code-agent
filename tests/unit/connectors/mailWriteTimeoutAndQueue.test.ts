@@ -127,6 +127,9 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
     ['draft_message', { to: ['recipient@example.test'], subject: 'Weekly report', content: 'Draft body' }],
     ['send_message', { to: ['recipient@example.test'], subject: 'Weekly report', content: 'Send body' }],
   ] as const)('%s timeout selection', (action, payload) => {
+    beforeEach(() => {
+      if (action === 'send_message') mocks.immediateOutcome.stdout = 'true';
+    });
     it('expires behind a stuck head and never launches after release', async () => {
       vi.useFakeTimers();
       mocks.manualQueue = true;
@@ -161,7 +164,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
       mocks.pendingCalls[0].resolve('');
       await vi.advanceTimersByTimeAsync(0);
       expect(mocks.pendingCalls[1].timeout).toBe(timeout);
-      mocks.pendingCalls[1].resolve('Weekly report');
+      mocks.pendingCalls[1].resolve(action === 'send_message' ? 'true' : 'Weekly report');
       await Promise.all([head, write]);
     });
 
