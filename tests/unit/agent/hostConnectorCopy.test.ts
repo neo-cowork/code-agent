@@ -181,7 +181,7 @@ describe('mail, reminders and Calendar read receipts', () => {
     cc: [],
     bcc: [],
     attachments: [],
-    sent: true,
+    sent: false, deliveryState: 'handed_off',
     saved: true,
   };
   // mail_draft 拒收保留域名收件人（RFC 2606），草稿用真实形态的地址。
@@ -195,7 +195,7 @@ describe('mail, reminders and Calendar read receipts', () => {
   };
   const reminderArgs = { title: reminder.title, list: reminder.list, reminder_id: reminder.id };
   const writes = [
-    [mailSendModule, mail, mail, 'Email sent', '已发送邮件：Project Review\nTo: teammate@example.com'],
+    [mailSendModule, mail, mail, 'Handed to the Mail app, not yet confirmed as sent', '已交给「邮件」应用，尚未确认发出：Project Review\nTo: teammate@example.com\n请告诉用户：「已交给邮件应用，尚未确认发出。请在应用里查看发件箱和已发送。」不要声称邮件已发出，不要自行查邮箱或重发。'],
     [mailDraftModule, draft, draft, 'Email draft created', '已创建邮件草稿：Project Review\nTo: teammate@acme.com\n状态：已保存到草稿'],
     [remindersCreateModule, reminderArgs, reminder, 'Reminder created', '已创建提醒：\n- [Work] Project Review\n提醒时间：未设置'],
     [remindersUpdateModule, reminderArgs, reminder, 'Reminder updated', '已更新提醒：\n- #opaque-reminder-42 [Work] Project Review'],
