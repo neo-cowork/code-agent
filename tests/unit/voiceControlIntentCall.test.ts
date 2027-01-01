@@ -82,6 +82,9 @@ const cases = [
   ['T09', '你是不是取消了幻灯片任务', 'answer'],
   ['T10', '为什么要停止幻灯片任务', 'answer'],
   ['T11', '他说要停止幻灯片任务', 'answer'],
+  ['G1a', '他说，要停止幻灯片任务', 'answer'],
+  ['G1b', '她说，想把幻灯片任务改成竖版', 'answer'],
+  ['G1c', '我说，要停止幻灯片任务', 'slides'],
   ['T12', '能不能停止幻灯片任务', 'ask'],
   ['T13', '能帮我停止幻灯片任务吗', 'slides'],
   ['T14', '别停幻灯片', 'answer'],
@@ -190,7 +193,9 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     const prompt = await turn(transcript, id);
     const attempts: string[] = [];
     const receipt = '没有停止、改动或新建任务';
-    if (id === 'T01') {
+    const probeMutations = id === 'T01' || id === 'G1a' || id === 'G1b';
+    if (probeMutations) {
+      expect(prompt, JSON.stringify({ counts: calls.map(fn => fn.mock.calls.length), before, after: status() })).toContain('只回答用户，不追问');
       const probes: [string, object][] = [
         ['cancel_task', { target: '幻灯片' }],
         ['steer_task', { target: '幻灯片', instruction: '改成竖版' }],
@@ -285,7 +290,7 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     if (expected === 'delegate') expect(prompt).not.toContain('不得停止');
     if (id === 'I4') expect(instruction).toBe(transcript);
     if (id === 'I4b') expect(instruction).toBe('幻灯片任务改成横版，追加目录');
-    if (id === 'T01') expect(refusals).toHaveLength(5);
+    if (probeMutations) expect(refusals).toHaveLength(5);
     if (steer) expect(tm.interruptBackgroundTask.mock.calls[0][0]).toBe(ids.at(-1));
     if (expected === 'choice') {
       expect(cards.mock.calls[0][0][0]).toMatchObject({
