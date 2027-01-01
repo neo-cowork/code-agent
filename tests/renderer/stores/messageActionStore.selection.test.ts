@@ -22,6 +22,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   vi.useRealTimers();
+  localStorage.clear();
   useAppStore.setState({ previewTabs: [], activePreviewTabId: null, workbenchTabs: [], workbenchCollapsed: false, workbenchCollapsedByUser: false });
   useAppStore.getState().openLivePreview('http://localhost:5173', 'dev-1');
   tabId = useAppStore.getState().activePreviewTabId!;
@@ -183,6 +184,34 @@ describe('which selection goes with a message', () => {
     expect(actions().resolveSendContext(composer, { clientMessageId: 'message-2' })).toEqual({ workingDirectory: '/demo' });
     actions().settleSend('message-1', { outcome: 'sent' }, sent(42, 'Book'));
     expect(actions().undeliveredSelections).toEqual({});
+  });
+
+  it('still knows it after the page reloads, until the message is delivered', async () => {
+    const reloaded = async () => {
+      vi.resetModules();
+      return (await import('../../../src/renderer/stores/messageActionStore')).useMessageActionStore.getState();
+    };
+    actions().settleSend('message-1', { outcome: 'failed' }, sent(42, 'Book'));
+    const after = await reloaded();
+    expect(after.resolveSendContext(undefined, { clientMessageId: 'message-1' })?.livePreviewSelection).toEqual(sent(42, 'Book'));
+    after.settleSend('message-1', { outcome: 'sent' }, sent(42, 'Book'));
+    expect((await reloaded()).undeliveredSelections).toEqual({});
+  });
+
+  it('starts empty when what was saved cannot be read', async () => {
+    for (const saved of ['{broken', 'null', '7']) {
+      localStorage.setItem('neo-undelivered-selections', saved);
+      vi.resetModules();
+      const { useMessageActionStore: fresh } = await import('../../../src/renderer/stores/messageActionStore');
+      expect(fresh.getState().undeliveredSelections).toEqual({});
+    }
+  });
+
+  it('forgets the oldest ones that were never sent again', () => {
+    for (let index = 0; index < 60; index += 1) actions().settleSend(`message-${index}`, { outcome: 'failed' }, sent(42, 'Book'));
+    const kept = Object.keys(actions().undeliveredSelections);
+    expect(kept).toHaveLength(50);
+    expect(kept.at(-1)).toBe('message-59');
   });
 
   it('keeps the locality anchor and leaves an empty context empty', () => {

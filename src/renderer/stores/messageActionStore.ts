@@ -156,12 +156,35 @@ function waitForSender(): Promise<boolean> {
   });
 }
 
+// 和失败气泡（failedSendOutbox）一样落盘：断线恢复会整页重载再自动补发，只留内存的话那一次就不知道要改哪个元素。
+const UNDELIVERED_SELECTIONS_KEY = 'neo-undelivered-selections';
+/** 一直没重发的失败消息没有别的清理时机，只留最近这么多条。 */
+const MAX_UNDELIVERED_SELECTIONS = 50;
+
+function readUndeliveredSelections(): Record<string, SelectedElementInfo> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(UNDELIVERED_SELECTIONS_KEY) ?? '{}');
+    return saved && typeof saved === 'object' ? { ...saved } : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeUndeliveredSelections(selections: Record<string, SelectedElementInfo>): void {
+  try {
+    if (Object.keys(selections).length) localStorage.setItem(UNDELIVERED_SELECTIONS_KEY, JSON.stringify(selections));
+    else localStorage.removeItem(UNDELIVERED_SELECTIONS_KEY);
+  } catch {
+    logger.warn('Undelivered selections not saved, kept in memory only');
+  }
+}
+
 export const useMessageActionStore = create<MessageActionState>((set, get) => ({
   _send: null,
   _getMessages: null,
   _restoreComposer: null,
   previewFeedback: {},
-  undeliveredSelections: {},
+  undeliveredSelections: readUndeliveredSelections(),
 
   register: (send, getMessages, restoreComposer) => set({
     _send: send,
@@ -213,19 +236,25 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
     get().settleSend(clientMessageId, delivery, livePreviewSelection);
   },
 
-  settleSend: (clientMessageId, delivery, selection) => set((state) => {
+  settleSend: (clientMessageId, delivery, selection) => {
     const accepted = isChatSendAccepted(delivery);
-    const { [clientMessageId]: _settled, ...undeliveredSelections } = state.undeliveredSelections;
-    if (!accepted && selection) undeliveredSelections[clientMessageId] = selection;
-    return {
-      undeliveredSelections,
-      previewFeedback: Object.fromEntries(Object.entries(state.previewFeedback).flatMap(([tabId, draft]) => {
+    const { [clientMessageId]: known, ...others } = get().undeliveredSelections;
+    const keep = !accepted && selection;
+    if (known || keep) {
+      const undeliveredSelections = Object.fromEntries(
+        Object.entries(keep ? { ...others, [clientMessageId]: selection } : others).slice(-MAX_UNDELIVERED_SELECTIONS),
+      );
+      set({ undeliveredSelections });
+      writeUndeliveredSelections(undeliveredSelections);
+    }
+    set(({ previewFeedback }) => ({
+      previewFeedback: Object.fromEntries(Object.entries(previewFeedback).flatMap(([tabId, draft]) => {
         if (draft.clientMessageId !== clientMessageId) return [[tabId, draft]];
         if (!accepted) return [[tabId, { ...draft, sending: false }]];
         return draft.text === draft.submitted ? [] : [[tabId, { text: draft.text, sending: false }]];
       })),
-    };
-  }),
+    }));
+  },
 
   resolveSendContext: (composer, context) => {
     const { livePreviewSelection: current, ...rest } = composer ?? {};

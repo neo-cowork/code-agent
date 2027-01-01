@@ -84,10 +84,12 @@ const copy = {
   zh: {
     actions: '会话动作', live: '实时预览', expand: '展开面板', open: '跳转源码', send: '发送', clear: '清除',
     blue: '把按钮改成蓝色', green: '把按钮改成绿色', next: '继续说说预约流程', hours: '把营业时间加粗', busy: '先检查一遍', confirm: '确认并重发',
+    held: '网络断开，这条消息还没发出去，连接恢复后会自动发送', reconnecting: '正在重新连接 Neo 的后台服务',
   },
   en: {
     actions: 'Session actions', live: 'Live Preview', expand: 'Expand panel', open: 'Open source code', send: 'Send', clear: 'Clear',
     blue: 'Make the button blue', green: 'Make the button green', next: 'Tell me about the booking flow', hours: 'Make the opening hours bold', busy: 'Check everything first', confirm: 'Confirm and resend',
+    held: "Connection lost. This message wasn't sent yet and will be sent automatically when the connection returns.", reconnecting: "Reconnecting to Neo's background service",
   },
 } as const;
 type Language = keyof typeof copy;
@@ -271,6 +273,7 @@ for (const language of ['zh', 'en'] as const) {
         await bar.getByRole('button', { name: text.send, exact: true }).click();
         await expectOneSend(preview, before, text.green);
         expectSelection(preview, text.green, BOOK_LINE, 'button', 'Book');
+        await softly(page.getByRole('log').getByText(text.green, { exact: true })).toBeVisible();
         await shot('sent-after-jump');
       });
 
@@ -352,6 +355,32 @@ for (const language of ['zh', 'en'] as const) {
     await expect(input).toHaveValue('');
     await expect.poll(() => preview.stored(text.blue)).toBe(1);
     expectSelection(preview, text.blue, BOOK_LINE, 'button', 'Book');
+  });
+
+  test(`${language}: a send that fails keeps its element through the reload that follows a long outage`, async ({ page, project }, testInfo) => {
+    test.setTimeout(90_000);
+    const preview = await openPreview(page, project, language);
+    const { text, bar, input, runs } = preview;
+    await select(preview, 'Book', BOOK_LINE);
+    await input.fill(text.blue);
+    await allowExpectedRuntimeErrors(page, EXPECTED_SEND_FAILURE, async () => {
+      await page.context().setOffline(true);
+      await bar.getByRole('button', { name: text.send, exact: true }).click();
+      await expect(page.getByText(text.held)).toBeVisible();
+      await expect(input).toHaveValue(text.blue);
+      // Once this banner has shown, the app reloads itself as soon as the host answers again.
+      await expect(page.getByText(text.reconnecting)).toBeVisible({ timeout: 30_000 });
+      await page.screenshot({ path: testInfo.outputPath(`${language}-outage.png`) });
+      const reloaded = page.waitForEvent('load', { timeout: 30_000 });
+      await page.context().setOffline(false);
+      await reloaded;
+      await expect.poll(() => lastTurn(text.blue).text, { timeout: 30_000 }).toContain(text.blue);
+      await runs.at(-1)?.finished;
+    });
+    expectSelection(preview, text.blue, BOOK_LINE, 'button', 'Book');
+    await expect.poll(() => preview.stored(text.blue)).toBe(1);
+    await expect(page.getByText(text.held)).toBeHidden();
+    await page.screenshot({ path: testInfo.outputPath(`${language}-after-reload.png`) });
   });
 
   test(`${language}: a refused send can be repeated from the chat card or from the preview`, async ({ page, project }, testInfo) => {
