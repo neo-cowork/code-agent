@@ -58,8 +58,8 @@ const SIZE_BEFORE_RANK = /(?:体量|规模|稳居|位居)$/;
 const COMPANY_SCOPE = /全公司|公司整体|大盘|总盘|三区合计|按月(?:份)?看|从月份(?:上)?看|逐月看/;
 // 比较句里的数字是别人的（「比第二名的 310,000 高出 95,000」）；「占比」不是比较，排名词（领先/第二）也不算
 const COMPARISON = /(?<!占)比|高出|多出|超出|超过|相差|差距|低于|少于/;
-// 差额、增幅这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」）
-const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|递增|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
+// 差额、增幅、平均这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」「平均每月 135,000」）
+const DIFFERENCE = /平均|[月日]均|(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|递增|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
 // 差额词后面跟着「至 / 到 / 达」的，数的是变化后的结果（「较 2 月增加 15,000 至 150,000」），不是差额
 const RESULT_WORD = /(?:至|到|达)\s*$/;
 // 分句分隔：金额归它所在分句里前面最近的月份 / 区域
@@ -322,8 +322,9 @@ function regionPairs(reply: string): Pair[] {
 
 // next：同一行里紧跟说法的那一句（「华东 3 月卖得最好。销售额 150,000 元。」的后一句）；
 // line：说法是这一行的最后一句时，紧跟的下一行（「**卖得最好的是华东区 3 月**」下一行的「- 销售额：150,000 元」）；
+// own 里去掉了属实的旁注；aside：去掉的旁注里有一条写着华东 3 月 150,000（「华东 3 月 150,000 高于 2 月 135,000」）；
 // overall：这处说法里点明了是拿全部区域比的（「也是全表最高」）；remark：这句明显在说某个区域自己的走势（「华北 2 月最高后回落」）
-type PeakClaim = { scope: 'answer' | 'subject' | 'own'; region: string | null; month: number | null; own: string; next: string; line: string; overall: boolean; remark: boolean; after: string[] };
+type PeakClaim = { scope: 'answer' | 'subject' | 'own'; region: string | null; month: number | null; own: string; aside: boolean; next: string; line: string; overall: boolean; remark: boolean; after: string[] };
 type RankAnchor = { at: number; word: string; concluded: boolean };
 
 /** 句里写出来的钱是不是都对得上这组 1–3 月的数：点了月份的是那个月的数，没点的是其中某个月的数或合计；月份之间的差额也算。 */
@@ -383,7 +384,7 @@ function rankAnchors(sentence: string): RankAnchor[] {
  * 「不是…而是…」只看「而是」之后（`nextAt` 是这句下一处排名词的位置：否定夹在两处排名词之间的，只算后一处的）；
  * 排名词之后又改口、且改口后点了区域或月份的（「…华东区（3 月）150,000 元，实际是 2 月」），以改口后的为准。
  */
-function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<PeakClaim, 'after' | 'next' | 'line' | 'overall' | 'remark'> | null {
+function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<PeakClaim, 'after' | 'aside' | 'next' | 'line' | 'overall' | 'remark'> | null {
   const negation = /(?:不是|并非)[\s\S]*而是/.exec(sentence);
   const negated = negation && (negation.index ?? 0) < nextAt ? negation : null;
   const afterNegation = negated ? sentence.slice((negated.index ?? 0) + negated[0].length) : '';
@@ -509,8 +510,9 @@ function peakClaims(reply: string): PeakClaim[] {
       // 旁注以外已经说清月份和区域（或全部区域）的，点名时跳过旁注；说不清的整句照原样判。
       // 排名词之后的「华东 3 月高于 2 月」留着：跳过它，后面顺口提到的别的区域就成了点名；写在排名词前面的会抢主语，照样跳过
       const masked = withoutTrendSpans(withoutRegionAsides(sentence, (clause, before) => RANK.test(before) && leadsWithPeakMonth(clause)));
-      // 核金额时留下写着峰值金额的旁注（「华东 3 月 150000 高于 2 月 135000」）：回复可能只在这里报了金额
-      const priced = withoutTrendSpans(withoutRegionAsides(sentence, (clause) => amountsIn(clause).includes(PEAK.amount)));
+      // 核金额时先看去掉旁注以后这句自己写的数；回复可能只在旁注里报了峰值金额，另记下来
+      const bare = withoutRegionAsides(sentence, () => false);
+      const aside = bare !== withoutRegionAsides(sentence, (clause) => amountsIn(clause).includes(PEAK.amount));
       const answered = masked.split(CLAUSE_BREAK).filter((clause) => RANK.test(clause))
         .every((clause) => regionsIn(clause).length > 0 || ENDS_ON_RANK.test(clause.trim()));
       const selfContained = answered && monthsIn(masked).length > 0 && (regionsIn(masked).length > 0 || EVERY_REGION.test(masked));
@@ -518,7 +520,7 @@ function peakClaims(reply: string): PeakClaim[] {
         const nextAt = anchors[i + 1]?.at ?? Infinity;
         const claim = claimAt(selfContained ? masked : withoutTrendSpans(sentence), anchor, nextAt);
         if (!claim) continue;
-        const own = (selfContained ? claimAt(priced, anchor, nextAt)?.own : undefined) ?? claim.own;
+        const own = claimAt(withoutTrendSpans(bare), anchor, nextAt)?.own ?? claim.own;
         // 这一句没点名的，从紧跟的内容里取；以区域开头时只看紧接的第一行（逐月明细行的 1 月不是在说峰值）
         const followed = claim.scope === 'answer' ? after.join('\n') : after[0] && new Set(monthsIn(after[0]).map((m) => m.month)).size < 2 ? after[0] : '';
         // 以「是：」收尾的句子，后面接的就是回答，不能当旁注跳过
@@ -534,6 +536,7 @@ function peakClaims(reply: string): PeakClaim[] {
         claims.push({
           ...claim,
           own,
+          aside,
           next: (tail.split(/(?<=[。；;！!？?])/)[0] ?? '').trim(),
           line: tail ? '' : (follow[0] ?? ''),
           overall,
@@ -580,6 +583,8 @@ function statedPeakAmount(claim: PeakClaim): { amount: number | null; own: boole
   const onLine = aboutPeak(claim.line) && !/^\s*\|/.test(claim.line) && new Set(monthsIn(claim.line).map((m) => m.month)).size < 2
     ? amountUses(claim.line).find((u) => isPeakAmount(u) && !quarterTotals.includes(u.amount)) : undefined;
   if (onLine) return { amount: onLine.amount, own: true };
+  // 结论和紧跟的内容都没写金额，才认旁注里写的：不能让旁注里的对数盖过结论里的错数
+  if (claim.aside) return { amount: PEAK.amount, own: true };
   for (const part of claim.after) {
     // 表格行、点了不止一个月份的句子（逐月明细）不是在报峰值
     if (/^\s*\|/.test(part)) continue;
