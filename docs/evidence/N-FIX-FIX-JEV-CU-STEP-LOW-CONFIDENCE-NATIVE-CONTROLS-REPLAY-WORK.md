@@ -201,7 +201,6 @@ checks=0
 ```
 
 ## Acceptance self-check
-
 ESLint ignored JSON and Markdown. The initial mirror was unreachable. Bootstrap completed using the repository registry override and native rebuild. The host ratchet was rerun after TypeScript finished installing. git diff --stat ba93e902a shows only replay tests and this evidence file. No schema, prompt, runtime or UI change in rework. No affected browser E2E. Queue receipt and CI remain pending.
 
 - Probe resolveAnswerSideRoot returned MISSING.
@@ -210,15 +209,12 @@ ESLint ignored JSON and Markdown. The initial mirror was unreachable. Bootstrap 
 - [ ] Original RR273 replay, six live judge runs and live Xiaomi replacement
 
 ## 任务书缺什么、我假设了什么
-
 The rework asks for path coverage. The prior synthetic fixture remains explicitly marked. The new case uses its first paragraph and adds a decoy only in the temporary database. No original wording was inferred. The scripted Command+End response is fault injection.
 
 ## Rework r1 (2026-12-27)
-
 Resumed PR #5459 at 33d471c6839ee90fc54cee5aac2c85a3aa9a8a53. Fetched origin/main ac3ab151be92286f1ec5303160019c35b028828b. No merge. The desktop step loop owns append parsing, so this change crosses the lane boundary to fix the shared parser. Regression scope covers Chinese document input, source lookup, ambiguity, ordinary edits, sticky replay and existing desktop tests.
 
 ## 验收条件对照
-
 The verbatim acceptance items above still apply.
 
 - [ ] G1, 1a–c and 2 on original inputs. The private realrun273 archive was absent. RR273 remains synthetic. No reconstruction of the 168/354-character tasks, source request or AX body. Route this dependency to the archive-equipped worker before acceptance.
@@ -226,7 +222,6 @@ The verbatim acceptance items above still apply.
 - [ ] 3. Live judge and Xiaomi configuration absent. Native TextEdit remains with the separate follow-up.
 
 ## 真实运行
-
 No live calls, decisions or JSON rows. SystemOne 0/6 attempted. Xiaomi replacement pending. No change to the judge task. Run on the configured worker after replacing the synthetic fixture with the authorized recording.
 
 ```sh
@@ -234,7 +229,6 @@ CUA_DESKTOP_REAL_MODELS=1 npx vitest run --maxWorkers=1 tests/unit/agent/runtime
 ```
 
 ## 反向变异
-
 Ran npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts for each variant. Backed up jevCuaAppend.ts, substituted the parser from 33d471c68 for G2, then the English-only file from 19ef6fbe67. Restored with cp and verified with cmp.
 
 G2, prior parser
@@ -294,7 +288,6 @@ Restored from backup
 ```
 
 ## Acceptance self-check
-
 Local results for 1a–g on available fixtures include sticky retry, conflicts, replacements, B7, B9 and CRLF. Existing assertions unchanged. Both lint warnings are ignored Markdown files.
 
 ~~~text
@@ -321,15 +314,12 @@ git diff --stat 33d471c68 covers only the parser, replay tests, prompt note and 
 - [ ] CI including typecheck pending separately. Queue owns prompt receipt generation.
 
 ## 任务书缺什么、我假设了什么
-
 Search and naming terms in the same unquoted clause identify unrelated input. This is a linguistic heuristic. A later typing step is evaluated independently. Evidence tiers are hermetic-protocol and fault-injection. Missing archive and credentials block original-input and live acceptance. No native verification claimed.
 
 ## Rework r2 (2026-12-27)
-
 Started at PR #5459 tip 4727fe66f192880ffeba7ce0b99233c926c44c48. Fetched origin/main ac3ab151be92286f1ec5303160019c35b028828b. No merge. The desktop step loop owns literal extraction, which explains the paths outside the lane. This round changes the parser, production-entry replay tests and documentation only.
 
 ## 验收条件对照
-
 The original verbatim criteria above still apply.
 
 - [x] G2, 1c–e. The same execute_goal calls reproduce the filename write on the PR tip. Quoted and colon forms after 点击搜索框， now require append_literal_missing with zero steps, approvals, writes, judge and quickType calls and an unchanged body when source is absent. With source they require the exact line 活动结束后把桌椅归位。 after three unchanged lines, one approved e2 set_value, done_verified/document_append and no quick typing.
@@ -339,7 +329,6 @@ The original verbatim criteria above still apply.
 - [ ] 3 requires the original inputs and configured live models.
 
 ## 真实运行
-
 SystemOne 0/6 attempted. Xiaomi replacement pending. Neither the judge key file nor Xiaomi configuration was present. No raw JSON, decision or model response available. The original shortcut explanation remains an inference. No judge prompt simplification or fallback routing. Packaged TextEdit remains assigned to the native follow-up.
 
 ~~~sh
@@ -347,7 +336,6 @@ CUA_DESKTOP_REAL_MODELS=1 npx vitest run --maxWorkers=1 tests/unit/agent/runtime
 ~~~
 
 ## 反向变异
-
 Backed up jevCuaAppend.ts with cp. Ran the same new tests with the parser from 4727fe66f, then with chineseAppend returning false in the candidate, then restored the candidate with cp and verified it with cmp. Each run used the scripted judge through CuaStatefulComputerUseHandler.execute.
 
 ~~~text
@@ -380,7 +368,6 @@ Restored
 ~~~
 
 ## Acceptance self-check
-
 Cloud bootstrap used npm ci --ignore-scripts --replace-registry-host=always --no-audit and npm run rebuild-native:system after the original npm ci stalled and the mirror returned HTTP 403. Native SQLite smoke passed. Both ESLint warnings concern ignored Markdown files.
 
 ~~~text
@@ -414,11 +401,9 @@ Tool schema, description and judge text unchanged. No affected browser interacti
 - [ ] CI including typecheck pending separately.
 
 ## 任务书缺什么、我假设了什么
-
 The smallest difference between the previously passing search example and the reported failure is the clause boundary before 输入. The previous parser lost the target there. The new heuristic retains it across punctuation and rows until an explicit document or line instruction. It infers focus from unquoted instructions, without observing native focus. Evidence tiers are hermetic-protocol and fault-injection. The original recording and live configuration remain dependencies.
 
 ## Rework r3 (2026-12-27)
-
 本轮在能读到 realrun273 原始记录的席位上完成，起点 aec8ebafff，合并基线 19ef6fbe67，开工时取到的 origin/main 为 ac3ab151be（与本单文件无交集，没有合并）。这是对已录数据的无头回放，**不是新的真机运行**。证据档位：hermetic-protocol + fault-injection + 真实判官回放（窗口为录制数据）。原生 TextEdit 窗口由 NATIVE-REALRUN 单验收。
 
 改动落在桌面步选环而不在本席位的常规目录，因为缺陷就在这里：是否追加、取哪段文字都由 jevCuaAppend.ts 决定。回归范围：桌面步选环、execute_goal 入口、TextEdit 追加与整篇替换、Calculator 步选。
@@ -443,7 +428,6 @@ task2 chars=354 lines=15 sha256=27082be09eb6446a
 夹具由脚本从上述记录直接写出并回读比对，任务、用户原话、正文、根窗口五项逐字节相等。原文没有凭据、真人姓名或家目录路径，没有做任何替换。子控件坐标在记录里不存在，夹具里就不写，没有编造。旧的 67 / 137 字符合成任务已移除，保留的合成用例名称都以 synthetic 开头。
 
 ## 验收①
-
 > 验收① (Ledger item, code part of ①) Chinese "append at the end" tasks are recognised as appends and yield the exact text; when the task lacks it, the text comes from the user's own words. A recognised append without exact text is handed back, nothing is delivered, and the quick model does not write it. The two original Chinese tasks from this real run are regression cases replayed through the production `execute_goal` entry, asserting that the first three lines are unchanged and exactly one line is added at the end. A file name is never taken as body text, the existing whole-document replacement case is not loosened, and removing the fix turns the cases red. Expected gain: when a user asks Neo in Chinese to add a line at the end of a document, shortcut names no longer end up in the text.
 >
 > 台账原文：①的代码部分：中文「末尾追加」任务能识别为追加，并取到确切文字，任务里没有时从用户原话取；识别为追加但取不到确切文字时交回，不投递，也不让快模型代写。用本次真机的两段中文任务原文做回归用例，走 execute_goal 生产入口回放，断言前三行不变、末尾只新增一行；文件名不得被当成正文，整篇替换的原有用例不放宽；去掉修复后用例变红。预期收益：用中文让 Neo 在文档末尾加一行时，不会再把快捷键名写进正文
@@ -482,13 +466,11 @@ task 306 chars source=False -> done_verified reason=None steps=1 writes=1 approv
 - 「别忘了」「能不能」「一字不差地」原先被当成否定，会落回快模型代写，现在走追加。
 
 ## 验收②
-
 > 验收② Reverse mutation: back up `jevCuaAppend.ts` to a temporary copy, make its Chinese handling inert so it behaves like the original English-only version, and run the replay file. The cases in 1a and 1c go red. Paste the raw red lines under `## 反向变异`, then restore from the backup copy (not `git checkout -- <file>`) and show green.
 
 原始红行见下节。1a 与 1c 的原文用例全部变红，从备份副本恢复后 `cmp` 一致，再跑 73 passed。
 
 ## 反向变异
-
 变异 A：`chineseAppend` 直接返回 false，只剩英文行为。Command+End 是注入间谍的返回值，不代表当时模型的真实回复。
 
 ```text
@@ -547,7 +529,6 @@ exit=0
 ```
 
 ## 验收③
-
 > 验收③ Live judge replay: run each recorded task three times through the same entry with the real judge. Report status, reason, steps and final body for each run. No run may leave any body other than the original or the original plus the new line. Target: 6 of 6 `done_verified`. If any run hands back, paste its decision and apply To do 6, then repeat the 6 runs. The existing live whole-document replacement case must also pass unchanged.
 
 6 / 6 done_verified，没有一次交回，所以 To do 6 的简化任务文本不需要做，判官收到的仍是任务原文。原有的 Xiaomi 整篇替换用例未改动并通过。
@@ -562,7 +543,6 @@ exit=0
 | task2 | 3 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
 
 ## 真实运行
-
 判官 jev-1.16.0（official 路由），快模型 xiaomi / neohorse-1.5-flash-preview。路径：`runFixture` → `CuaStatefulComputerUseHandler` → `runCuaJevStepLoop` 追加分支，标志是 `"judge":"systemOne"` 与 `verified_outcome: document_append`。窗口为录制数据。
 
 ```sh
@@ -589,7 +569,6 @@ output:
 ```
 
 ## r3 检查计数
-
 ```text
 replay file (mq-focus.py)      73 passed, 0 failed, 0 skipped，其余 4 个目录内文件由该脚本委托给 Swarm CI
 RR273 live                     6 passed, 0 failed, 74 skipped (-t 过滤)
@@ -609,7 +588,6 @@ host-chinese-error-ratchet / attention-budget-ratchet  通过
 CI 待核（以最终提交的 Swarm CI 为准）。
 
 ## Siblings
-
 检索：`git grep -n "createJevQuickType\|generateCuTypeValue\|generateTypeValue" -- src`、`git grep -l jevCuaAppend -- src tests`、`git grep -n "calculatorButton" -- src/host`。
 
 - `cuaStatefulComputerUse.ts` 的 executeGoal 与 `jevCuaStep.ts` 的追加分支：都调用同一组解析函数，由 jevCuaAppend.ts 覆盖。
@@ -618,26 +596,22 @@ CI 待核（以最终提交的 Swarm CI 为准）。
 - TextEdit 以外的应用（备忘录等）：追加守卫按应用名精确匹配 TextEdit，任务书不含，未覆盖。
 
 ## Known Limitation
-
 - 冒号后没有引号时，按任务书规则取该行余下全部文字。「追加一行：周三交报告。不要改动原文。」写在同一行时，后半句也会被当成正文。加引号或换行即可避免。
 - 「内容为「…」」不在任务书列出的取字位置内，会改从用户原话取，取不到就交回。
 - 没有发现中文 macOS 把 TextEdit 报成别的名字的证据，本次录制里报的就是 TextEdit。
 
 ## 任务书缺什么、我假设了什么
-
 - AX 记录和数据库转储都没有子控件坐标，假设可以留空。追加路径不读坐标，根窗口边界是录到的真值。
 - 返修单 STEP 5 要求跑 typecheck，施工环境限每单至多一次。之前那次在云端，本机按一次执行。
 - STEP 5 提到的「append parser tests」没有独立文件，按原任务书「不直接测辅助函数」的要求，用 execute_goal 回放文件代替。
 - 原任务书没说冒号前夹说明语、保存面板、否定句怎么处理，假设以不写错正文为先，拿不准就交回。
 
 ## Acceptance self-check
-
 - [x] 验收① 中文末尾追加识别、取字、交回与两段原文回归: 见上文验收① 与 jevCuaDesktopGoalReplay.test.ts
 - [x] 验收② 反向变异变红后恢复变绿: 见上文反向变异
 - [x] 验收③ 真实判官 6 次回放与 Xiaomi 替换: 见上文真实运行
 
 ## Rework r4 (2026-12-27)
-
 预审（第 1 次）指出两处真问题，都已修，起点 d3f8ee86cb，代码提交 aa82131f03。以下结果均在该提交上重跑，仍是录制窗口的无头回放，不是新的真机运行。
 
 - 文件名检查在去引号之前执行，冒号加引号的写法（`按 Command+O，输入：「活动安排.txt」。`）漏过。现在两种写法都在去引号后走同一个 `isFileInput`。打开、保存、查找快捷键以及各种输入框、地址栏也算别的输入位置，没有扩展名的名字同样拦得住。
@@ -646,7 +620,6 @@ CI 待核（以最终提交的 Swarm CI 为准）。
 - 预审 Nit 中「“甲”，只输入“乙”」会忽略冲突的说法不成立，实测两个候选都会取到并交回，已加用例钉住。
 
 ## 验收①
-
 解析改动后，两段原文任务的回放结果不变（脚本判官，quickType 间谍断言零调用）：
 
 ```text
@@ -663,11 +636,9 @@ task 306 chars source=False -> done_verified reason=None steps=1 writes=1 approv
 新增用例均经 execute_goal 回放：Command+O 直接与冒号两种写法、无扩展名、未知输入位置加冒号，不带用户原话时交回且零步、零写入、零审批、零判官与快模型调用，带用户原话时只追加用户那一行；嵌套引号三种、未闭合、跨行各一条，均交回；明确写着「追加一行「活动安排.txt」」时仍照用户要求写入。
 
 ## 验收②
-
 最终代码上重做反向变异，原文用例全部变红，恢复后变绿，见下节。
 
 ## 反向变异
-
 变异 A：`chineseAppend` 直接返回 false，只剩英文行为（列出原文用例的红行）。
 
 ```text
@@ -723,7 +694,6 @@ exit=0
 ```
 
 ## 验收③
-
 最终代码上重跑，6 / 6 done_verified，Xiaomi 整篇替换用例通过，没有启用 To do 6。
 
 | 任务 | 次 | status | reason | steps | 最终正文 |
@@ -736,7 +706,6 @@ exit=0
 | task2 | 3 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
 
 ## 真实运行
-
 判官 jev-1.16.0，快模型 xiaomi / neohorse-1.5-flash-preview，命令与 r3 相同。
 
 output:
@@ -758,7 +727,6 @@ output:
 ```
 
 ## r4 检查计数
-
 ```text
 replay file (mq-focus.py)      89 passed, 0 failed, 0 skipped
 RR273 live                     6 passed, 0 failed, 90 skipped (-t 过滤)
@@ -772,24 +740,20 @@ eslint / 两个 ratchet            exit=0
 证据档位：hermetic-protocol + fault-injection + 真实判官回放。
 
 ## Known Limitation
-
 - 冒号后没有引号时，按任务书规则取该行余下全部文字，写在同一行的后续说明也会进正文。加引号或换行即可避免。
 - 输入位置只能从文字判断。没有扩展名的名字，前面又没有任何搜索、面板、输入框或快捷键字样时，仍会被当成要追加的文字。
 - 直引号互相嵌套且里面的字紧贴引号时，无法从文字上分辨层级，除非出现空引号对。
 
 ## 任务书缺什么、我假设了什么
-
 - 任务书没说引号不成对时怎么办，假设宁可交回也不写入残片。
 - 其余假设沿用 r3 同名小节。
 
 ## Acceptance self-check
-
 - [x] 验收① 中文末尾追加识别、取字、交回与两段原文回归: 见 r3 与 r4 的验收① 及 jevCuaDesktopGoalReplay.test.ts
 - [x] 验收② 反向变异变红后恢复变绿: 见 r4 反向变异
 - [x] 验收③ 真实判官 6 次回放与 Xiaomi 替换: 见 r4 真实运行
 
 ## Rework r5 (2026-12-27)
-
 第 2 次预审又给出同类漏判（快捷键名、值后面才说明是文件名、说明语里夹着搜索框、冒号后第二条指令、未闭合直引号、删掉最后一行）。两轮都是「先收下所有『输入…』，再逐个列例外」造成的，继续补例外只会重复，所以改了规则本身。代码提交 6d4d6c693f，以下结果均在该提交上重跑，仍是录制窗口的无头回放，不是新的真机运行。
 
 - 现在只有两种情况才取字：子句自己说明了这就是要追加的行（追加「…」、输入这一行、在文末输入…、最后一行是…）；或者紧跟在文档内步骤之后的一条普通输入步骤。其余输入一律不当正文，改从用户原话取，取不到就交回。
@@ -806,7 +770,6 @@ eslint / 两个 ratchet            exit=0
 ```
 
 ## 验收①
-
 两段原文任务的回放结果（脚本判官，quickType 间谍断言零调用）：
 
 ```text
@@ -826,11 +789,9 @@ task 306 chars source=False -> done_verified reason=None steps=1 writes=1 approv
 - g：B7、B9、CRLF、Calculator 与整篇替换用例的断言未改，全部通过。
 
 ## 验收②
-
 最终代码上重做反向变异，1a 与 1c 的原文用例全部变红，恢复后变绿，见下节。
 
 ## 反向变异
-
 变异 A：`chineseAppend` 直接返回 false，只剩英文行为（列出原文用例的红行）。
 
 ```text
@@ -898,7 +859,6 @@ exit=0
 ```
 
 ## 验收③
-
 最终代码上重跑，6 / 6 done_verified，Xiaomi 整篇替换用例通过，没有启用 To do 6。
 
 | 任务 | 次 | status | reason | steps | 最终正文 |
@@ -911,7 +871,6 @@ exit=0
 | task2 | 3 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
 
 ## 真实运行
-
 判官 jev-1.16.0，快模型 xiaomi / neohorse-1.5-flash-preview，命令与 r3 相同。
 
 output:
@@ -933,7 +892,6 @@ output:
 ```
 
 ## r5 检查计数
-
 ```text
 replay file (mq-focus.py)      113 passed, 0 failed, 0 skipped
 RR273 live                     6 passed, 0 failed, 114 skipped (-t 过滤)
@@ -947,7 +905,6 @@ eslint / 两个 ratchet            exit=0
 证据档位：hermetic-protocol + fault-injection + 真实判官回放。
 
 ## Known Limitation
-
 - 冒号后没有引号时，按任务书规则取该行余下全部文字，写在同一行的后续说明也会进正文。加引号或换行即可避免。
 - 直引号互相嵌套且里面的字紧贴引号时，除非出现空引号对，否则无法从文字上分辨层级。
 - 「内容为「…」」不在任务书列出的取字位置内，会改从用户原话取，取不到就交回。
@@ -956,18 +913,15 @@ eslint / 两个 ratchet            exit=0
 以上取代 r3、r4 的同名小节。
 
 ## 任务书缺什么、我假设了什么
-
 - 任务书没说哪些「输入」步骤算正文，假设说不清时宁可交回也不写入。
 - 其余假设沿用 r3 同名小节。
 
 ## Acceptance self-check
-
 - [x] 验收① 中文末尾追加识别、取字、交回与两段原文回归: 见 r5 验收① 与 jevCuaDesktopGoalReplay.test.ts
 - [x] 验收② 反向变异变红后恢复变绿: 见 r5 反向变异
 - [x] 验收③ 真实判官 6 次回放与 Xiaomi 替换: 见 r5 真实运行
 
 ## r5 补充用例
-
 把预审里只在单一状态下回放过的写法补齐：引号残片四种和「不要输入一次：标题」现在在不带、带用户原话两种状态下都有用例，「把最后一行删掉并写入…」也加入普通编辑用例。只改了测试，解析器与 6d4d6c693f 相同，所以真实判官回放和反向变异结果沿用。
 
 ```text
@@ -998,3 +952,48 @@ Passed rr-green and rr-detail:4926 via npx vitest run --maxWorkers=2 tests/unit/
 Unrun ③ on this revision, SystemOne 0/6 attempted, Xiaomi pending. No device build/actions or native result. Earlier live evidence remains historical. Prior probe MISSING, NOT_RUN gates:fast / private-inputs / mini. Full gate, mq-focus, CI and queue receipt pending on delivered HEAD.
 ## 任务书缺什么、我假设了什么
 Desktop loop owns input routing outside the lane. A numbered line instruction after a consumed query can resume the document goal (T:428–431). Focus is inferred from text. No private lookup or prompt change. Receipt path resolved by npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path, hash b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.
+
+## Rework r7 · e7bb030e58a4e54d [①]
+## 验收条件对照
+Public Linux Node 24.22.3 headless run. Local run IDs below are log names under /tmp. T = tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts. Frozen blob af1f9fe209324a815a821756bb2538e19b675543 retained as T:1–677. Test commit 39eb74663 uses 3acb6df34e536da96406255c5f6460dbbb617de1 production code. Candidate fdefef052b7c7d3ce282f6b0f129fac7c799a5e8. No main merge.
+Failed r7-red:303–306,332–342,355,378,401,424,452. npx vitest run --maxWorkers=2 T -t 'append operation'. One recorded-window fixture (TextEdit 36951/4454), same 19 synthetic execute_goal cases before and after. Numbering plus prior consumption incorrectly promoted a compound operation. Unlike the earlier single query, this failure requires a second operation.
+~~~text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > append operation modified query without source
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > append operation modified query with source
+- 正文样例
++ 活动安排.txt
+      Tests  9 failed | 10 passed | 135 skipped (154)
+~~~
+Public decision check via node --input-type=module, T:679–690 order. Columns appendLiteral, carryAppendLiteral with T:680, empty source and T:705. Null denotes undefined. Before, rows 1/5/6/7 returned the query as direct text and no recovery. After, all 9 matched expected. Raw stdout follows.
+~~~text
+[null,"正文样例",null,null]
+["周三交报告。",null,null,null]
+[null,"正文样例",null,null]
+["活动安排.txt",null,null,null]
+[null,"正文样例",null,null]
+[null,"正文样例",null,null]
+[null,"正文样例",null,null]
+["明天",null,null,null]
+["明天",null,null,null]
+~~~
+Passed r7-green:4792–4800 without source and 4946–4950,5038–5041 with source, same row order. Modified query, search line, semicolon, same clause and ambiguous action each stopped without source and appended 正文样例 with source. Standalone line, literal filename, explicit return and independent instruction each used the exact T:683,685,689,690 text both ways. Conflicting source stopped (5042). 10/19 → 19/19. T:299–319 checks the body and driver, one approved e2 set_value and document_append or append_literal_missing with zero steps, approvals, judge calls and writes. Neither route called quickType.
+1a–c passed r7-green:393–394,507–509,590–592. T:321–365 and RR273.json:10–18. Both tasks preserved the three lines and added 活动结束后把桌椅归位。 once with source, also task2 without source. Sticky retries within the same incident. Both missing task1 sources returned untouched.
+1d–g passed r7-green:676,899,3117–3118,3387–3394,3819. Conflict stopped. Everyday wording appended. Replacement, negation and last-line rewrite used ordinary editing, one approval and one quickType. B7, B9 and CRLF unchanged.
+## 反向变异
+r7-mut:72740,72742,72765,73295,73522. Temporary backup, forced chineseAppend false, npx vitest run --maxWorkers=2 T. Restored by cp, checked with cmp and git diff. r7-green:5321–5322 via npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/agent/runtime/desktop/jevCua*.test.ts.
+~~~text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 without the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with no user request hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > append operation modified query without source
+      Tests  121 failed | 33 passed (154)
+ Test Files  4 passed (4)
+      Tests  203 passed (203)
+~~~
+## Acceptance self-check
+Passed hermetic-protocol and fault-injection. Replay 154, Step 25, StepCandidates 17, StepQuickType 7, zero failures or skips. npm run typecheck and npx eslint on both TS files exit 0 (r7-type, r7-lint). node scripts/host-chinese-error-ratchet.mjs current=138 baseline=146. node scripts/attention-budget-ratchet.mjs current=86 baseline=86, voice 103/103.
+git diff --stat limited to desktop parser, replay tests and evidence. No UI, schema, gate, prompt or judge changes. Playwright inapplicable. npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path returned the same path as r6.
+## 真实运行
+Unrun ③ for this revision. SystemOne 0/6 attempted, Xiaomi and private replay pending. No native build, device actions or results. Prior probe MISSING. NOT_RUN gates:fast / private-inputs / mini. Collector full gate, mq-focus, receipt and CI including sensitive-data scan pending separately.
+## 任务书缺什么、我假设了什么
+Desktop step routing requires the out-of-lane parser. A complete standalone numbered line can supply the original goal without changing interaction focus. Compound operations need a document target. Earlier evidence retained with heading whitespace compressed to stay within 1000 lines.
