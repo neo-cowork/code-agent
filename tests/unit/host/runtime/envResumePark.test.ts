@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import * as continuation from '../../../../src/host/app/durableRunContinuation';
 import { harness, databasePorts } from './envResumeHarness';
-import { registerEnvResumeContinuer, armEnvResumeOnPark } from '../../../../src/host/runtime/envResumeWaiter';
+import { registerEnvResumeContinuer, armEnvResumeOnPark, clearEnvResumeWaiter } from '../../../../src/host/runtime/envResumeWaiter';
 import { OFFLINE_RESUME_TIMEOUT_MS, ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { assertRunEnvelope, withRunInterruptMetadata } from '../../../../src/shared/contract/durableRun';
@@ -23,6 +23,39 @@ async function setup(write = false) {
   fixture = await harness(workspace, ':memory:', write);
   return fixture;
 }
+
+it('polls Calendar at 120s then 125s and resumes on the first slow tick after a 300_000 ms grant', async () => {
+  vi.useFakeTimers();
+  const start = Date.now();
+  const probes: number[] = [];
+  const resume = vi.fn(async () => {});
+  const scope = { runId: 'calendar-run', sessionId: 'calendar-session' };
+  let granted = false;
+  registerEnvResumeContinuer(resume, () => async () => {
+    probes.push(Date.now() - start);
+    return granted ? 'green' : 'red';
+  });
+  try {
+    armEnvResumeOnPark({
+      ...scope,
+      envBlocked: { class: 'perm_calendars', target: 'calendar', toolCallId: 'calendar-read' },
+    });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(probes.slice(118, 121)).toEqual([119_000, 120_000, 125_000]);
+    expect(probes.at(-1)).toBe(300_000);
+    granted = true;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(resume).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resume).toHaveBeenCalledWith(expect.objectContaining(scope));
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS);
+    expect(probes.at(-1)).toBe(305_000);
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    clearEnvResumeWaiter(scope.runId);
+  }
+});
 
 describe('environment parks through production engine, finalizer, registry and continuation', () => {
   it('route hookup continues once after red -> green with same run/call and no repeated user message', async () => {
