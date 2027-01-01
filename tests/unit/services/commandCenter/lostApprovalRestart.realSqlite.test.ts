@@ -21,7 +21,9 @@ import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel'
 import { createUnavailableNativeRecoveryPorts } from '../../../../src/host/runtime/nativeRecoveryHost';
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { createDurableRecoveryRuntime } from '../../../../src/host/runtime/durableRecoveryRuntime';
-import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
+import * as applicationRegistry from '../../../../src/host/app/applicationRunRegistry';
+import { resolveDurableRunRollout } from '../../../../src/host/app/durableRunRollout';
+import { DurableRunReadService, mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { markSessionCommandTaskRunning, recoverInterruptedSessionCommandTasks, settleSessionCommandTaskMarkerForDeferredProjection } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import type { Message } from '../../../../src/shared/contract';
@@ -333,6 +335,48 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
     expect(broadcast).toHaveBeenCalledWith(SESSION, expect.objectContaining({ id: messages()[0].id }));
     expect(existsSync(file())).toBe(false);
     expect((await runs.get('delete-task'))?.status).toBe('cancelled');
+  });
+
+  it.each(['owned', 'leased'] as const)('settled reply is independent and closes only the %s child when allowed', async mode => {
+    await parkApproval();
+    if (mode === 'owned') {
+      const hydrated = hydrateApprovalGatesAtBoot(approvals, now, {
+        durableRunRepository: runs, loadSessionMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir,
+      });
+      expect(hydrated.survived).toBe(1);
+      await vi.waitFor(async () => expect((await runs.get('delete-task'))?.interruptCause).toBe('guard_halt'));
+      await registry.recoverDurable(now);
+      expect(registry.getDurableEnvelope('delete-task')?.status).toBe('waiting');
+      expect(registry.hasDurableOwner('delete-task')).toBe(true);
+      vi.spyOn(applicationRegistry, 'getConfiguredApplicationRunRegistry').mockReturnValue(registry);
+    } else now = 1050;
+    const before = await runs.get('delete-task');
+    const read = async (pending = false) => {
+      const service = new DurableRunReadService(resolveDurableRunRollout({}), runs, () => true, () => pending);
+      return projectDurableRunToSessionPayload(await service.readSessionReplay(SESSION, () => ({})));
+    };
+    await resumeSurvivingParkedApproval({
+      requestId: 'approval', now, response: 'allow',
+      ports: {
+        repo: approvals, durableRunRepository: runs, loadMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir, now: () => now, executeTool: async () => ({ success: true, output: 'done' }),
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      },
+    });
+    if (mode === 'leased') {
+      expect(await runs.get('delete-task')).toEqual(before);
+      expect(await read(true)).toMatchObject({ durableWaitingInput: true });
+      expect(await read()).toEqual({ status: 'completed' });
+      now = 1500;
+      restart();
+      await recoverInterruptedSessionCommandTasks();
+    }
+    expect((await runs.get('delete-task'))?.terminal?.reason).toBe('parked_approval_closed');
+    expect(registry.hasDurableOwner('delete-task')).toBe(false);
+    expect(await read()).toEqual({ status: 'completed' });
+    expect(messages()).toHaveLength(1);
+    expect(broadcast.mock.calls[0][1].metadata.correlation?.turnId).toBe(messages()[0].id);
   });
 
   it.each(['expired', 'missing directory', 'later expiry'])('closes without execution on %s', async reason => {

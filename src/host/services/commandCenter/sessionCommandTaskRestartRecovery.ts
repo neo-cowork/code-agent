@@ -6,6 +6,7 @@
 // 启动时剩下的标记 = 上个进程没来得及收尾的任务，补一条与正常终态同形的失败消息。
 // 选文件而不是扩账本 store：账本 store 只认终态行，加「运行中」行要动 schema 与查询面，
 // 而这里只需要「进程死了还剩谁」一个事实；每任务一个文件也避开并发读改写。
+import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { PendingApprovalRecord } from '../../../shared/contract/pendingApproval';
 import { holdParkedTask, parkedTaskIdentity, parkedTaskResult, type ParkedTaskDecision } from './parkedTaskResult';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
@@ -290,6 +291,7 @@ async function writeInterruptedMessage(marker: RunningMarker, locale: 'zh' | 'en
 
 function recoveredMetadata(marker: RunningMarker) {
   return {
+    ...(marker.approvalId && marker.terminal ? { parkedApprovalSettled: true } : {}),
     shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId,
     ...(marker.requestedOutputs && { requestedOutputs: marker.requestedOutputs }),
   };
@@ -357,6 +359,8 @@ async function writeDeferredTerminalResultMessage(
   if (marker.approvalId && message.metadata?.backgroundTaskResult) {
     message.role = 'assistant';
     message.content = message.metadata.backgroundTaskResult.summary;
+    // No draft owns this standalone reply. Avoid folding it into a previous tool call.
+    message.metadata = withTurnCorrelation(message.metadata, message.id);
   }
   await getSessionManager().addMessageToSession(marker.sessionId, message);
   if (marker.approvalId) {
@@ -522,7 +526,7 @@ async function settleParkedTask(
     try {
       const database = getDatabase();
       await closeInterruptedCommandTaskChild(
-        database.getDurableRunRepository(), database.getPendingApprovalRepo(), owner.sessionId, owner.taskId, Date.now(),
+        database.getDurableRunRepository(), database.getPendingApprovalRepo(), owner.sessionId, owner.taskId, Date.now(), true,
       );
     } catch (error) {
       logger.warn('Child closure unavailable', { reason: 'parked_child_unavailable', requestId: row.id, error });
@@ -559,17 +563,25 @@ export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
       // The message consumes its marker even when a live lease defers child closure.
       // Rebuild that process-local retry on every boot, without replaying the message.
       const interrupted = db.prepare(`
-        SELECT t.id, t.session_id
+        SELECT t.id, t.session_id, json_extract(t.task_json, '$.failure.reason') AS failure
         FROM background_task_terminal_tasks t
         JOIN durable_runs r ON r.run_id = t.id AND r.session_id = t.session_id
         WHERE t.source = 'session_command_center' AND t.kind = 'session_command_task'
-          AND t.status = 'failed' AND json_extract(t.task_json, '$.failure.reason') = ?
+          AND ((t.status = 'failed' AND json_extract(t.task_json, '$.failure.reason') = ?)
+            OR json_extract(t.task_json, '$.metadata.parkedApprovalSettled') = 1
+            OR EXISTS (
+              SELECT 1 FROM messages m WHERE m.session_id = t.session_id
+                AND m.id = 'session-task-result-' || t.id AND m.role = 'assistant'
+                AND json_extract(m.metadata, '$.backgroundTaskResult.taskId') = t.id
+                AND json_extract(m.metadata, '$.backgroundTaskResult.status') = t.status
+            ))
           AND r.parent_run_id IS NOT NULL AND r.status IN ('running', 'waiting', 'recovering')
-      `).all(SESSION_COMMAND_TASK_INTERRUPTED_REASON) as Array<{ id: string; session_id: string }>;
+      `).all(SESSION_COMMAND_TASK_INTERRUPTED_REASON) as Array<{ id: string; session_id: string; failure: string | null }>;
       const database = getDatabase();
       for (const row of interrupted) {
         await closeInterruptedCommandTaskChild(
           database.getDurableRunRepository(), database.getPendingApprovalRepo(), row.session_id, row.id, Date.now(),
+          row.failure !== SESSION_COMMAND_TASK_INTERRUPTED_REASON,
         );
       }
     }
