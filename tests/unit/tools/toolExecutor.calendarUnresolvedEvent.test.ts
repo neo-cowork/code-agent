@@ -122,10 +122,11 @@ describe('ToolExecutor: calendar update carries the host-read original to the ap
     expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalOriginal');
   });
 
-  it('an approval raised inside the tool body drops a model-supplied original too', async () => {
+  it('an approval raised inside the tool body drops a model-supplied original and snapshot label too', async () => {
     const requestPermission = vi.fn().mockResolvedValue(false);
     const canUseTool = buildCanUseToolFromLegacy({ requestPermission, workingDirectory: '/tmp/workbench' }, 'calendar_update_event');
-    await canUseTool('calendar_update_event', { ...proposed, calendarApprovalOriginal: forged });
+    await canUseTool('calendar_update_event', { ...proposed, calendarApprovalOriginal: forged, calendarApprovalSnapshotFields: ['end_ms'] });
     expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalOriginal');
+    expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalSnapshotFields');
   });
 });
