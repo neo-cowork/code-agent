@@ -2,8 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import type { AppSettings } from '../../../src/shared/contract';
 
-// settings.ipc.ts 的 SETTINGS / WINDOW domain dispatch 覆盖（文档解析 handler 是外部
-// 工具壳，低价值不测）。重点：admin 门控（admin-only action 拦截 + 非 admin 读取脱敏
+// settings.ipc.ts 的 SETTINGS / WINDOW domain dispatch 覆盖。重点：admin 门控（admin-only action 拦截 + 非 admin 读取脱敏
 // sanitizeSettingsForUser）、testApiKey 各 provider/错误分支、service key 掩码、budget
 // payload 归一化。mock adminGuard/secureStorage/budgetService/providerIconAssets/fetch/platform。
 
@@ -107,6 +106,30 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it('keeps preview and text aligned when a workbook declares A1 but starts at B3', async () => {
+  const xlsx = await import('xlsx');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'settings-offset-'));
+  try {
+    const file = join(dir, 'offset.xlsx');
+    const book = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([[], [], [undefined, 'Fee', 1200]]);
+    sheet['!ref'] = 'A1:C3';
+    xlsx.utils.book_append_sheet(book, sheet, 'Data');
+    await writeFile(file, xlsx.write(book, { type: 'buffer', bookType: 'xlsx' }));
+    const extract = (channel: string) => (handlers.get(channel) as unknown as
+      (event: null, path: string) => Promise<unknown>)(null, file);
+    await expect(extract('extract-excel-json')).resolves.toMatchObject({
+      sheets: [{ headers: ['B', 'C'], rows: [['Fee', 1200]], rangeStart: { row: 2, column: 1 } }],
+    });
+    await expect(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('3,Fee,1200') });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe('admin 门控', () => {

@@ -335,6 +335,7 @@
     "diff": "^9.0.0",
     "docx": "^9.6.1",
     "domhandler": "^6.0.1",
+    "domutils": "file:packages/internal/cheerio-domutils",
     "dotenv": "^18.0.10",
     "esbuild": "^0.28.0",
     "eslint": "^10.4.0",
@@ -419,7 +420,6 @@
     "noise-handshake": {
       "sodium-universal": "npm:sodium-javascript@0.8.0"
     },
-    "domutils": "4.1.2",
     "parse5": "8.1.1",
     "exceljs": {
       "unzipper": "0.12.5"

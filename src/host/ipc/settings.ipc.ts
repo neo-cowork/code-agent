@@ -727,10 +727,10 @@ export function registerSettingsHandlers(
     !row || row.length === 0 || row.every((cell) => cell === null || cell === undefined || cell === '');
 
   /**
-   * xlsx sheet → 保留真实行号对齐的行数组：`结果[i]` 就是 xlsx 第 `i+1` 行。
+   * xlsx sheet → 保留真实行号对齐的行数组：`结果[i]` 就是 xlsx 第 `rangeStart.row+i+1` 行。
    *
    * blankrows 必须为 true——中间空行是行号对齐的一部分，丢掉会让后面每行都左移。
-   * 但 `!ref` 常被文件虚标（几行数据声明到几百行），所以尾部空行要裁掉：只裁尾巴。
+   * 但 `!ref` 常被文件虚标（几行数据声明到几百行），所以尾部空行要裁掉。
    */
   const sheetRowsWithRealNumbers = (
     xlsx: typeof import('xlsx'),
@@ -750,7 +750,23 @@ export function registerSettingsHandlers(
     });
     let end = json.length;
     while (end > 0 && isBlankRow(json[end - 1])) end--;
-    return { rows: json.slice(0, end), rangeStart };
+    // SheetJS 0.20 can anchor !ref at A1 even when the first cell is B3.
+    // Discard only absent leading cells. An explicit empty string still owns its column.
+    let start = 0;
+    while (start < end && !json[start].some(cell => cell != null)) start++;
+    const rows = json.slice(start, end);
+    if (!rows.length || rows[0][0] != null) return { rows, rangeStart };
+
+    let left = rows[0].findIndex(cell => cell != null);
+    for (const row of rows) {
+      const first = row.findIndex(cell => cell != null);
+      if (first >= 0) left = Math.min(left, first);
+      if (left === 0) break;
+    }
+    return {
+      rows: left ? rows.map(row => row.slice(left)) : rows,
+      rangeStart: { row: rangeStart.row + start, column: rangeStart.column + left },
+    };
   };
 
   const SHEET_ROWNUM_LEGEND = '第 1 列是 xlsx 真实行号，可直接用于 A1 引用（行号 4 + B 列 = B4）；行号跳号处是空行';
