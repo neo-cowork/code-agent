@@ -218,7 +218,11 @@ it('keeps quoted menu paths even without a leading 请 or when the receipt names
   expect(menuResult.data.rawDetail).toBe('「工具」 → 「裁剪」');
 });
 
-it.each(['mcp__playwright__click', 'mcp__chrome-devtools__click', 'mcp__computer-use__left_click', 'mcp__browser-use__click'])(
+it.each([
+  'mcp__playwright__click', 'mcp__chrome-devtools__click', 'mcp__computer-use__left_click', 'mcp__browser-use__click',
+  'mcp__chrome_devtools__click', 'mcp__computer_use__left_click', 'mcp__my_browser__click', 'mcp__remote_hands__press', 'mcp',
+  'Bash', 'Browser', 'spawn_agent', 'unknown_tool',
+])(
   'omits the no-click guarantee when %s ran in a mixed task',
   (toolName) => {
     const result = run('Done checking the page.', [[toolName, { success: true }], [point, unavailable]]);
@@ -226,3 +230,63 @@ it.each(['mcp__playwright__click', 'mcp__chrome-devtools__click', 'mcp__computer
     expect(result.data.sensitiveStepReport).toBeUndefined();
   },
 );
+
+it.each(['Read', 'read_file', 'Grep', 'WebSearch', 'Write', 'mcp__cua-driver__list_windows'])(
+  'keeps the no-click guarantee when only %s ran',
+  (toolName) => {
+    expect(run('The draft is ready.', [[toolName, { success: true }], [point, unavailable]]).data.error).toBe(en);
+  },
+);
+
+// Each sentence is a result a mixed task can report next to the pointing request.
+it.each([
+  '报告的三个亮点是营收、利润和现金流。', '本季度销售目标上调 10%。', '下一步的目标明确。', '两项商标注册已经提交。',
+  '我画出了趋势图。', '无线鼠标最低价 99 元。', '营业利润为 (12,500) 元。', '图片尺寸为 1920x1080。',
+  '60% 的收件人没有点击邮件链接。', '登录人数位于全国前列。', '购买按钮的点击率上升 12%。', '朋友圈出现了三条差评。',
+  '我在合同里标出了三处风险。', '我已高亮表格中的逾期行。', '流程图里的箭头方向已更正。', '门店坐标已导入地图。',
+  '维护窗口位于周六凌晨。', '我点了三份外卖样品做对比。',
+  'The cheapest wireless mouse is $19.', 'Operating loss was (12,500).', 'The image is 1920x1080.',
+  'I highlighted the overdue rows in the spreadsheet.', 'I marked three risky clauses in the contract.',
+  'Three pointers from the report: cut costs, hire, ship.', 'Login errors fell below 1%.',
+  'Clicks on the Buy button rose 12%.', 'Most recipients did not click the email link.', 'Sign in failures are at the top of the list.',
+  '屏幕使用时间上升 12%。', '手机屏幕分辨率为 1920x1080。', '新手机的屏幕是最大亮点。', '共有 3000 人点击了购买按钮。', '进程 pid 4321 占用 2GB。',
+  '图标上传完成。', '箭头指向亏损科目。', 'The access control list has 12 entries.', 'mcp__github__list_issues returned 12 issues.',
+  'The cursor pagination bug is fixed.', 'The circle of customers shown in the survey grew.',
+])('keeps an independent result in a mixed run: %s', sentence => {
+  const result = run(sentence, [['Read', { success: true }], [point, unavailable]]);
+  expect(result.data.rawDetail).toBe(sentence);
+});
+
+it.each([
+  '标记已显示。', '标记已经显示在屏幕上。', '我已经标好了。', '我已经帮你标出来了。', '请看屏幕上的红点。', '鼠标已经指到那里。',
+  '光标现在停在按钮上。', '我用红圈圈出了「Sign in」按钮。', '登录按钮已经高亮。', '「Sign in」在窗口右下方。', '按钮坐标是 (10, 40)。',
+  '我没有替你点击。', '我已经点击了「Sign in」。', '箭头指向登录按钮。',
+  'The mark is visible.', 'I marked it.', 'I highlighted the button for you.', 'I placed a marker there.', 'The cursor is there.',
+  'The mouse is now over the Sign in button.', 'The arrow points there.', 'Look at the red dot on your screen.',
+  'The button is outlined in red on your screen.', 'Sign in is in the lower right of the window.', 'The button is at (10, 40).',
+  'I did not click.', 'I clicked Sign in.', 'A circle is visible.', 'Neo has marked the spot.', '(10, 40)',
+  '高亮标记没有成功显示，请自己点那个按钮。', '标记已显示在屏幕上，一眼就能看到。', 'Sign in is in the lower right, under the logo.',
+])('drops a pointing claim in a mixed run: %s', sentence => {
+  const result = run('Notes is open.\n' + sentence, [['Read', { success: true }], [point, unavailable]]);
+  expect(result.data.rawDetail).toBe('Notes is open.');
+});
+
+it.each([
+  ['报告已保存到 report.pdf，我也标好了登录按钮。', '报告已保存到 report.pdf。'],
+  ['标记已经显示在屏幕上，合计 12,500 元已写入 report.xlsx。', '合计 12,500 元已写入 report.xlsx。'],
+  ['找到三处合同风险，登录按钮在窗口右下方。', '找到三处合同风险。'],
+  ['（报告已经保存好了，标记已显示。）', '报告已经保存好了。'],
+  ['I saved report.pdf and marked the button.', 'I saved report.pdf.'],
+  ['On December 5, 2026 the board met, and I circled the button.', 'On December 5, 2026 the board met.'],
+  ['There are three risks, and the Sign in button is in the lower right.', 'There are three risks.'],
+])('keeps the result when one sentence also claims a mark: %s', (sentence, kept) => {
+  expect(run(sentence, [['Read', { success: true }], [point, unavailable]]).data.rawDetail).toBe(kept);
+});
+
+it.each([
+  ['请打开菜单栏的「工具」，再选择「裁剪」。', '「工具」 → 「裁剪」'],
+  ['报告已经写好，请点击菜单栏的「工具」，再点击「裁剪」。', '报告已经写好。「工具」 → 「裁剪」'],
+])('keeps the menu path in a mixed run: %s', (sentence, kept) => {
+  const error = 'The mark was not shown. Target (untrusted screen text): "Tools", in the menu bar at the top of the screen; the item is inside that menu.';
+  expect(run(sentence, [['Read', { success: true }], [point, { ...unavailable, error }]], '请指出菜单项').data.rawDetail).toBe(kept);
+});
