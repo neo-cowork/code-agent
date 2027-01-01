@@ -6,6 +6,79 @@
 - d00863680b049ccd [①] runtime | "合并的反馈：FB-2179, FB-2239, FB-2361, FB-2364, FB-2380, FB-2381, FB-2458, FB-2601；逐条对照现状，已不复现的写明，仍在的在共用处一次修掉"
 - fec5ccb5485759cf [②] measure | "Expected gain: 同一屏幕/工具/代码路径的 P3 一次修完，不再逐条立单"
 
+## 返修复验（2027-01-01 UTC）
+
+复验提交 `6a213678adca57e1001b47a9291f3f6e38d86997`。本轮仅更新本文。复验运行 ID 对应本机 `.reports/p3/rework/<ID>`。下文的初次失败保留作对照。
+
+### 亮暗两项的根因与对照
+
+判定为云端浏览器与字体环境差异。固定同一份 dist、同一审批场景、1440×900、同一组 expected，替换运行环境后两主题均通过。未修改产品、测试、遮罩、阈值、截图或基线。用 `git diff --exit-code 3ebb299f0 HEAD -- tests/e2e/visual-shotbase.spec.ts tests/e2e/visual-shotbase.spec.ts-snapshots` 核对与开工基线相同。
+
+|运行 ID 与原始行号|浏览器与字体输入|亮色差异像素|暗色差异像素|观测|
+|---|---|---:|---:|---|
+|原 e2e2:3059,3130|系统 Chromium 156.0.8078.79 和默认字体|5578|5096|侧栏、页头、卡片、输入区都出现字形差异|
+|原 visual:633,696|156，独立字体目录含 Liberation Sans 1.07.4|1097|831|卡片区域分别还差 305、223|
+|本轮 visual:616,679|仅换 Chromium Headless Shell 148.0.7778.0|27|2|两个主题审批卡区域均为零，剩余均在成员条|
+|本轮 verified:583,606,608|148，同一组字体中改用系统 Liberation Sans 2.1.5|通过|通过|两项原始断言均通过，禁用重试|
+
+每项分母为 1,296,000 像素。comparison:1–8 用 pngjs 解码各组 expected、actual、diff。expected 与仓库 PNG 像素全同。使用 Playwright 默认的 pixelmatch 0.2 独立复算，逐点核对 diff 红点，六张失败图的掩码不一致数全为零。统计分区先取 x < 240 侧栏，再取 y < 100 页头和 600 ≤ y < 760 卡片带，其余归入其他。bounds:1–2 最后两张失败图的红点仅在亮色 x=536–546、y=766–775 和暗色 x=539–541、y=766–774。对应 `src/renderer/components/features/expert/SessionMemberBar.tsx:381–389` 的「1 个代理 · 完成」。rowlog:1,12 在 148 独立渲染同一 11px 文本，CDP 报告两版均为 Liberation Sans 与文泉驿各 5 个字符，行宽从 73.34375 变成 73.953125 CSS px。
+
+```text
+light 6de66ae008fc5c0d4ee09a9d5af0a860152beb3e4a3c5c99c9d08af7a9bcded4
+test-results 1440 900 baseline identical true pixelmatch 5578 diff red 5578 mask discrepancies 0 sidebar/header/card/other [ 1675, 1126, 1642, 1135 ]
+.reports/p3/visual-out 1440 900 baseline identical true pixelmatch 1097 diff red 1097 mask discrepancies 0 sidebar/header/card/other [ 281, 197, 305, 314 ]
+.reports/p3/rework/out 1440 900 baseline identical true pixelmatch 27 diff red 27 mask discrepancies 0 sidebar/header/card/other [ 0, 0, 0, 27 ]
+dark 435eb16dd0c645ba3616d41d9b924a177d2f7a0cb421f926eb077e2b4157fcba
+test-results 1440 900 baseline identical true pixelmatch 5096 diff red 5096 mask discrepancies 0 sidebar/header/card/other [ 1844, 1115, 1527, 610 ]
+.reports/p3/visual-out 1440 900 baseline identical true pixelmatch 831 diff red 831 mask discrepancies 0 sidebar/header/card/other [ 401, 175, 223, 32 ]
+.reports/p3/rework/out 1440 900 baseline identical true pixelmatch 2 diff red 2 mask discrepancies 0 sidebar/header/card/other [ 0, 0, 0, 2 ]
+rework/out/visual-shotbase-危险命令审批卡-·-light-chromium/dangerous-command-approval-light-diff.png 27 x 536 546 y 766 775
+rework/out/visual-shotbase-危险命令审批卡-·-dark-chromium/dangerous-command-approval-dark-diff.png 2 x 539 541 y 766 774
+      27 pixels (ratio 0.01 of all image pixels) are different.
+      2 pixels (ratio 0.01 of all image pixels) are different.
+  ✓  1 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · light (47.3s)
+  ✓  2 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · dark (49.2s)
+  2 passed (1.8m)
+```
+
+### 复验环境与命令
+
+Playwright 1.60.0 的 chromium-headless-shell revision 1223 对应 148.0.7778.96。官方 CDN 返回 HTTP 403，本次通过 npm 包 `@sparticuz/chromium@148.0.0` 取得同一主版本的 Linux x64 无头二进制 148.0.7778.0。仅解压 chromium.br，不使用该包提供的启动参数。versions:11–13 记录字体、版本和二进制 SHA-256 `19d04ecc759247c060f0d581afd3b535bcf36570425f32ac7742d9b0be29afd5`。browser 诊断能执行，仍提示官方缓存不全。未伪造安装完成标记。
+
+沿用初次运行的隔离 Fontconfig 配置，在 `lib2.conf` 仅列出系统 `/usr/share/fonts/truetype/liberation` 与临时字体目录的 `truetype/wqy`、`truetype/freefont`、`opentype`，排除旧版 Liberation。其余字体为 fonts-wqy-zenhei 0.9.45-8、fonts-freefont-ttf 20211204+svn4273-2、fonts-ipafont-gothic 00303-21、fonts-unifont 15.1.01-1。使用 RGB 子像素配置与文泉驿 25、64 规则，不加载工作机的 52-orbit-os 替换规则。配置仅用于子进程，未改系统设置或仓库依赖。
+
+```sh
+d=.reports/p3/rework
+export CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 NO_COLOR=1
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/$d/pw" FONTCONFIG_FILE="$PWD/$d/lib2.conf" E2E_DISABLE_VIDEO=1
+# 在 PLAYWRIGHT_BROWSERS_PATH 下将 chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell 指向上述二进制。
+E2E_SKIP_BUILD=1 npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/visual-shotbase.spec.ts --output="$d/verified-out" --reporter=list --retries=0
+npm run verify:browser-runtime && npm run test:swarm:e2e
+TZ=America/New_York npx vitest run tests/unit/host/runtime/envResumePark.test.ts tests/unit/host/runtime/envResumeCalendarAsk.test.ts tests/unit/host/permissions/envAssist/loginExpiredRecovery.test.ts tests/renderer/components/envAssistCard.test.tsx tests/renderer/components/permissionCard.writebackEdit.test.tsx tests/renderer/components/permissionCard.reminderUpdate.test.tsx tests/renderer/components/sessionMemberBar.test.tsx tests/renderer/hooks/useSessionAgentRows.retryReplaced.test.tsx tests/renderer/components/permissionCard.feishuReadAcceptance.test.tsx tests/unit/agent/nativeConnectorPreload.test.ts tests/unit/task/taskManagerBackgroundCompletion.test.ts tests/unit/task/taskManagerApprovalNotification.test.ts --reporter=verbose --maxWorkers=2
+GOMAXPROCS=2 npm run typecheck
+```
+
+regression:248,327,1041–1042,1092,1278–1279,1538–1539 对应五分钟恢复、157 秒只审批一次、夏令时双语起止行、独立登录时限、双语到期提示和总数。35 项为 macOS 专属连接器套件，原 platform 模拟结果单列。swarm 重新构建 web 与 renderer，swarm:2730,2857 中英文日历审批通过，3081,3099 亮暗首轮通过。swarm:1732,3151–3158 长会话滚轮场景首轮预期骨架屏不可见，实际可见，2000 自动重试通过。3179–3185 显示全套退出 0，33 通过、1 flaky、0 失败。axe 报告单列，未声称无违规。types:2–5 类型检查退出 0。
+
+```text
+ Test Files  11 passed | 1 skipped (12)
+      Tests  226 passed | 35 skipped (261)
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit=0
+  ✓  31 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · light (39.5s)
+  ✓  32 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · dark (44.8s)
+  1 flaky
+    [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示）
+  33 passed (18.7m)
+Scans: 39; rules with violations: 5; violating nodes: 503.
+```
+
+本轮按原单在根目录重新执行一次私有输入探针，输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。未加载私有数据，待队列在交付 HEAD 补跑。②③④、原生 macOS、队列提示词门与 CI 均单列待验。
+
+
 ## 验收条件对照
 
 > ① Merged feedback FB-2179, FB-2239, FB-2361, FB-2364, FB-2380, FB-2381, FB-2458, FB-2601: compare each with current behaviour, state which no longer reproduce, and fix the remaining ones once in the shared place. Evidence: an eight-row table with verdict, the anchor re-run on your tree, and the passing test name or item number. If a "fixed" verdict turns out wrong, say so and report it instead of widening the change.
@@ -192,7 +265,7 @@ AssertionError: expected [Function] to throw an error
 Error: Process from config.webServer was not able to start. Exit code: 1
 ```
 
-### 仍失败，阻断推送
+### 首轮浏览器失败记录（返修已通过）
 
 B 的本地 web/renderer 构建，系统 Chromium 156。browser、browser2 诊断成功，Playwright 使用临时目录指向系统 Chromium 和 ffmpeg。第一次启动见上。重建 node-pty 后复用同一份构建，e2e2:2426,2557 日历审批预览两例通过。e2e2:3269,3295–3300 工作台预览首轮超时后自动重试通过，31 passed / 1 flaky / 2 failed。39 次 axe 扫描报告 5 类、514 个节点。未将这些扫描视作零违规。
 
@@ -202,7 +275,7 @@ npm run verify:browser-runtime && npm run test:swarm:e2e
 FONTCONFIG_FILE="$PWD/.reports/p3/fonts.conf" E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO=1 npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/visual-shotbase.spec.ts --output=.reports/p3/visual-out --reporter=list --retries=0
 ```
 
-两主题危险命令审批卡要求匹配仓库截图。e2e2:3059,3130 浅色差 5578 像素，深色差 5096。差异集中在整页文字。拉取 CI 容器 mcr.microsoft.com/playwright:v1.60.0-noble 返回 Forbidden（pull:23），Playwright 148 下载也返回 HTTP 403。临时使用 Playwright 依赖里的文泉驿、IPA、Liberation、FreeFont、Unifont 字体后差异缩小，仍无法通过。未确认所有差异原因。未改快照、阈值或测试。两轮环境修复已用完，无推送或 PR。
+两主题危险命令审批卡要求匹配仓库截图。e2e2:3059,3130 浅色差 5578 像素，深色差 5096。差异集中在整页文字。拉取 CI 容器 mcr.microsoft.com/playwright:v1.60.0-noble 返回 Forbidden（pull:23），Playwright 148 下载也返回 HTTP 403。临时使用 Playwright 依赖里的文泉驿、IPA、Liberation、FreeFont、Unifont 字体后差异缩小，仍无法通过。未确认所有差异原因。未改快照、阈值或测试。初次交付因此停止在本地提交，后续复验见本文开头。
 
 原始失败摘录（visual:628–635,691–698,754，去除 ANSI 颜色）。
 
@@ -234,7 +307,7 @@ FONTCONFIG_FILE="$PWD/.reports/p3/fonts.conf" E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO
 
 ## Acceptance self-check
 
-- [ ] 公开门全部通过。两项截图失败，交付阻断。
+- [x] 公开检查已通过，浏览器 33 通过、1 重试通过。私有输入与真机验收待补。
 
 - [x] ① 八项逐条核对，FB-2601 仅模拟覆盖。原生限制见上。
 - [ ] ② 迟授权真实回复与增益。
