@@ -4,6 +4,8 @@
 // 旧版: src/host/tools/connectors/mailSend.ts (legacy Tool + wrapLegacyTool)
 // ============================================================================
 
+import { isReadableMailAttachment, MailSendFailure } from '../../../connectors/native/mail';
+import { mailHandoff } from '../../../../shared/i18n/mailHandoff';
 import path from 'node:path';
 import { isMailDraftDispatch } from '../../outboundGuard';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
@@ -240,18 +242,27 @@ async function executeMailSend(
 
   const locale = getHostUiLocale();
   const { separator, mail: copy, appleScriptFailure } = getHostConnectorCopy(locale);
+  const handoff = mailHandoff[locale];
   try {
-    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('send_message', args));
+    const requested = taskFolderAttachments(args.attachments, ctx.workingDir);
+    const missing = requested.filter(item => !isReadableMailAttachment(item.file)).map(item => item.asked);
+    if (missing.length) throw new MailSendFailure('MAIL_ATTACHMENT_UNAVAILABLE', handoff.missing + missing.join(', '));
+    const payload = requested.length ? { ...args, attachments: requested.map(item => item.file) } : args;
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('send_message', payload));
     const sent = result.data as {
       subject: string;
       to: string[];
       cc: string[];
       bcc: string[];
       attachments: string[];
-      sent: boolean;
+      sent: false;
+      deliveryState: 'handed_off';
     };
+    const delivery = { sent: sent.sent, deliveryState: sent.deliveryState };
     ctx.logger.debug('mail_send', { subject: sent.subject, toCount: sent.to.length });
-    const output = sentOutput(copy, separator, sent);
+    const output = sentOutput({ sent: handoff.summary }, separator, {
+      ...sent, attachments: sent.attachments.map(file => path.basename(file)),
+    }) + '\n' + handoff.guidance;
 
     return {
       ok: true,
@@ -259,7 +270,7 @@ async function executeMailSend(
       meta: {
         action: 'send_message',
         connector: 'mail',
-        sent: sent.sent,
+        ...delivery,
         subject: sent.subject,
         to: sent.to,
         cc: sent.cc,
@@ -271,7 +282,7 @@ async function executeMailSend(
           kind: 'text',
           role: 'receipt',
           sessionId: ctx.sessionId,
-          name: `${copy.sent}${separator}${sent.subject}`,
+          name: `${handoff.summary}${separator}${sent.subject}`,
           mimeType: 'text/markdown',
           contentLength: output.length,
           preview: output.slice(0, 500),
@@ -279,7 +290,7 @@ async function executeMailSend(
             connector: 'mail',
             action: 'send_message',
             subject: sent.subject,
-            sent: sent.sent,
+            ...delivery,
             toCount: sent.to.length,
             attachmentCount: sent.attachments.length,
           },
@@ -287,7 +298,7 @@ async function executeMailSend(
       },
     };
   } catch (error) {
-    const failure = describeAppleScriptWriteFailure(
+    const failure = error instanceof MailSendFailure ? error.message : describeAppleScriptWriteFailure(
       'Mail',
       'Mail send failed',
       error,
@@ -298,14 +309,15 @@ async function executeMailSend(
     const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
     const title = String(args.subject);
     const failureName = title ? `${copy.sendFailed}${separator}${title}` : copy.sendFailed;
-    const userMessage = error instanceof MailQueueTimeout ? copy.sendBusy
+    const failureText = error instanceof MailQueueTimeout ? copy.sendBusy : failure;
+    const userMessage = error instanceof MailQueueTimeout || error instanceof MailSendFailure ? failureText
       : locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
     const recipientLine = `To: ${to.join(', ')}`;
     return {
       ok: false,
-      error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
+      error: failureText,
       ...(userMessage ? { userMessage } : {}),
-      ...(error instanceof MailQueueTimeout ? { code: error.code } : appleScriptWriteFailureCode(error)),
+      ...(error instanceof MailQueueTimeout || error instanceof MailSendFailure ? { code: error.code } : appleScriptWriteFailureCode(error)),
       meta: {
         action: 'send_message',
         connector: 'mail',
@@ -319,7 +331,7 @@ async function executeMailSend(
           action: 'send_message',
           name: failureName,
           ...(userMessage ? { preview: [`${failureName}${separator}${userMessage}`, recipientLine].join('\n') } : {}),
-          error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
+          error: failureText,
           metadata: { connector: 'mail', subject: args.subject, toCount: to.length },
           detailLines: [recipientLine],
         }),

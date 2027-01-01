@@ -519,7 +519,7 @@ function launchWithChild(events: (child: { stderr: EventEmitter }, finish: () =>
     const running = new Promise<{ stdout: string }>((resolve, reject) => {
       end = () => reject(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: text }));
       setTimeout(end, timeout);
-      events({ stderr }, () => resolve({ stdout: 'Fixture list' }));
+      events({ stderr }, () => resolve({ stdout: _args.includes('return (send newMessage)') ? 'true' : 'Fixture list' }));
     });
     return Object.assign(running, { child: { stderr, kill: () => { kill(); end(); } } });
   });
