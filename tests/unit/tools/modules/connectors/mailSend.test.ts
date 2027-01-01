@@ -109,6 +109,18 @@ describe('mailSendModule (native)', () => {
       expect(result).toMatchObject({ ok: false, code: 'MAIL_ATTACHMENT_UNAVAILABLE', error: expect.stringContaining('missing-a, src, missing-b') });
       expect(execMock).not.toHaveBeenCalled();
     });
+    it('keeps requested paths in the tool error but only file names on the failure card', async () => {
+      const file = join(tmpdir(), 'weekly-report-fixture', 'missing-final.md');
+      const result = await run({ ...validArgs, attachments: [file, 'also-gone.txt'] });
+      expect(result).toMatchObject({
+        ok: false, code: 'MAIL_ATTACHMENT_UNAVAILABLE',
+        error: expect.stringContaining(file), userMessage: expect.stringContaining('missing-final.md, also-gone.txt'),
+      });
+      if (!result.ok) expect(result.userMessage).not.toContain(file);
+      expect(JSON.stringify(result.meta?.artifact)).not.toContain(file);
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
     it('rejects missing subject', async () => {
       const result = await run({ to: ['a@x.com'] });
       expect(result.ok).toBe(false);

@@ -5,7 +5,7 @@
 import { AUTOMATION_BUNDLE_IDS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { isAbsolute } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { mailHandoff } from '../../../shared/i18n/mailHandoff';
 import fs from 'fs';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
@@ -756,7 +756,16 @@ export function isReadableMailAttachment(file: string): boolean {
 }
 
 export class MailSendFailure extends Error {
-  constructor(readonly code: 'MAIL_ATTACHMENT_UNAVAILABLE' | 'MAIL_SEND_REFUSED' | 'MAIL_SEND_UNKNOWN', message: string) {
+  static unavailable(prefix: string, names: string[]) {
+    const displayNames = names.map(name => basename(name.trim()));
+    return new MailSendFailure('MAIL_ATTACHMENT_UNAVAILABLE', prefix + names.join(', '), prefix + displayNames.join(', '));
+  }
+
+  constructor(
+    readonly code: 'MAIL_ATTACHMENT_UNAVAILABLE' | 'MAIL_SEND_REFUSED' | 'MAIL_SEND_UNKNOWN',
+    message: string,
+    readonly userMessage = message,
+  ) {
     super(message);
   }
 }
@@ -770,7 +779,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
   const attachments = normalizeAttachmentList(payload.attachments);
   const copy = mailHandoff[getHostUiLocale()];
   const missing = attachments.filter(file => !isReadableMailAttachment(file));
-  if (missing.length) throw new MailSendFailure('MAIL_ATTACHMENT_UNAVAILABLE', copy.missing + missing.join(', '));
+  if (missing.length) throw MailSendFailure.unavailable(copy.missing, missing);
 
   if (!subject) {
     throw new Error('subject is required for send_message');

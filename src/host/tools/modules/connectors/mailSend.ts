@@ -246,7 +246,7 @@ async function executeMailSend(
   try {
     const requested = taskFolderAttachments(args.attachments, ctx.workingDir);
     const missing = requested.filter(item => !isReadableMailAttachment(item.file)).map(item => item.asked);
-    if (missing.length) throw new MailSendFailure('MAIL_ATTACHMENT_UNAVAILABLE', handoff.missing + missing.join(', '));
+    if (missing.length) throw MailSendFailure.unavailable(handoff.missing, missing);
     const payload = requested.length ? { ...args, attachments: requested.map(item => item.file) } : args;
     const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('send_message', payload));
     const sent = result.data as {
@@ -311,7 +311,8 @@ async function executeMailSend(
     const title = String(args.subject);
     const failureName = title ? `${copy.sendFailed}${separator}${title}` : copy.sendFailed;
     const failureText = error instanceof MailQueueTimeout ? copy.sendBusy : failure;
-    const userMessage = error instanceof MailQueueTimeout || error instanceof MailSendFailure ? failureText
+    const userMessage = error instanceof MailSendFailure ? error.userMessage
+      : error instanceof MailQueueTimeout ? failureText
       : locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
     const recipientLine = `To: ${to.join(', ')}`;
     return {
@@ -325,14 +326,14 @@ async function executeMailSend(
         subject: args.subject,
         to,
         toCount: to.length,
-        failureReason: failure,
+        failureReason: error instanceof MailSendFailure ? error.userMessage : failure,
         artifact: createFailedReceiptArtifact({
           sourceTool: schema.name,
           sessionId: ctx.sessionId,
           action: 'send_message',
           name: failureName,
           ...(userMessage ? { preview: [`${failureName}${separator}${userMessage}`, recipientLine].join('\n') } : {}),
-          error: failureText,
+          error: error instanceof MailSendFailure ? error.userMessage : failureText,
           metadata: { connector: 'mail', subject: args.subject, toCount: to.length },
           detailLines: [recipientLine],
         }),
