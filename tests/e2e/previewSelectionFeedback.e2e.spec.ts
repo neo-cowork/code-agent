@@ -8,6 +8,8 @@ import { l1WebHost } from './fixtures/l1WebHost';
 // every request that reaches it is kept here so the tests can read what the model was told.
 type WireMessage = { role: string; content: unknown };
 const modelRequests: WireMessage[][] = [];
+// A test that needs a run to stay busy makes the model wait here.
+let modelGate: Promise<void> | undefined;
 
 const BOOK_LINE = 42;
 const HOURS_LINE = 95;
@@ -81,24 +83,20 @@ const EXPECTED_SEND_FAILURE = {
 const copy = {
   zh: {
     actions: '会话动作', live: '实时预览', expand: '展开面板', open: '跳转源码', send: '发送', clear: '清除',
-    blue: '把按钮改成蓝色', green: '把按钮改成绿色', next: '继续说说预约流程', hours: '把营业时间加粗', slow: '先慢慢检查一遍', confirm: '确认并重发',
+    blue: '把按钮改成蓝色', green: '把按钮改成绿色', next: '继续说说预约流程', hours: '把营业时间加粗', busy: '先检查一遍', confirm: '确认并重发',
   },
   en: {
     actions: 'Session actions', live: 'Live Preview', expand: 'Expand panel', open: 'Open source code', send: 'Send', clear: 'Clear',
-    blue: 'Make the button blue', green: 'Make the button green', next: 'Tell me about the booking flow', hours: 'Make the opening hours bold', slow: 'Check everything slowly first', confirm: 'Confirm and resend',
+    blue: 'Make the button blue', green: 'Make the button green', next: 'Tell me about the booking flow', hours: 'Make the opening hours bold', busy: 'Check everything first', confirm: 'Confirm and resend',
   },
 } as const;
 type Language = keyof typeof copy;
 
 const test = base.extend<{ project: string }>({
-  baseURL: l1WebHost(({ input, results }) => {
-    const messages = JSON.parse(input) as WireMessage[];
-    modelRequests.push(messages);
-    // Keeps one run busy long enough to send into it. Short steps, because the host moves a long command to the background.
-    const sent = userTexts(messages).join();
-    const asked = (key: 'slow' | 'blue') => Object.values(copy).some((text) => sent.includes(text[key]));
-    const busy = asked('slow') && !asked('blue') && results.length < 10;
-    return busy ? { name: 'Bash', args: { command: `sleep 1.${results.length}` } } : 'Done.';
+  baseURL: l1WebHost(async ({ input }) => {
+    modelRequests.push(JSON.parse(input) as WireMessage[]);
+    await modelGate;
+    return 'Done.';
   }),
   project: async ({ browserName: _browserName }, use) => {
     const parent = await realpath(await mkdtemp(path.join(os.tmpdir(), 'preview-feedback-')));
@@ -118,7 +116,10 @@ const test = base.extend<{ project: string }>({
 // Soft, so one run reports every broken step instead of the first.
 const softly = expect.configure({ soft: true });
 
-test.beforeEach(() => { modelRequests.length = 0; });
+test.beforeEach(() => {
+  modelRequests.length = 0;
+  modelGate = undefined;
+});
 
 interface Preview {
   text: (typeof copy)[Language];
@@ -426,18 +427,18 @@ for (const language of ['zh', 'en'] as const) {
     await runs.at(-1)?.finished;
     expect(lastTurn(text.next)).toEqual({ text: JSON.stringify(text.next), older: 0 });
 
-    // Into a run that is already busy: no new /api/run, same rule for the selection.
-    await composer.fill(text.slow);
+    // Into a run that is still waiting for the model: no new /api/run, same rule for the selection.
+    let answer = () => {};
+    modelGate = new Promise((resolve) => { answer = resolve; });
+    await composer.fill(text.busy);
     await composer.press('Enter');
-    await expect.poll(() => lastTurn(text.slow).text, { timeout: 20_000 }).toContain(text.slow);
-    // The running step brings its own tab to the front.
-    await expect(page.getByRole('tab').filter({ hasText: /localhost/ })).toHaveAttribute('aria-selected', 'false');
-    await backToPreview(page);
+    await expect.poll(() => lastTurn(text.busy).text, { timeout: 20_000 }).toContain(text.busy);
     await select(preview, 'Book', BOOK_LINE);
     await input.fill(text.blue);
     await bar.getByRole('button', { name: text.send, exact: true }).click();
     await expect(input).toHaveValue('');
-    await expect.poll(() => lastTurn(text.blue).text, { timeout: 30_000 }).toContain(text.blue);
+    answer();
+    await expect.poll(() => lastTurn(text.blue).text, { timeout: 20_000 }).toContain(text.blue);
     expectSelection(preview, text.blue, BOOK_LINE, 'button', 'Book');
     expect(runs.map((run) => run.prompt)).not.toContain(text.blue);
     await expect.poll(() => preview.stored(text.blue)).toBe(1);
