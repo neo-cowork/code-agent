@@ -81,23 +81,43 @@ type Interaction = {
   span: string;
 };
 
-type Focus = { field: Field; consumed: boolean };
+type Operation = {
+  numbered: boolean;
+  actions: string;
+  instruction: string;
+};
 
-// A line descriptor identifies the payload, not the field that will receive it.
-function typingTarget(before: string, focus: Focus): Pick<Interaction, 'destination' | 'kind'> | undefined {
-  const clause = lastClause(before);
+const STEP_NUMBER = /^\s*\d+\s*[.、)）]\s*/;
+const INDEPENDENT_LINE = new RegExp('^\\s*(?:请|再|然后|接着|随后|用键盘|直接|只|仅)*\\s*'
+  + TYPE_VERB + '(?:上|了)?\\s*' + LINE + '\\s*$');
+
+function splitOperation(before: string): Operation {
+  const number = STEP_NUMBER.exec(before);
+  const step = before.slice(number?.[0].length ?? 0);
+  const instruction = lastClause(step);
+  return { numbered: !!number, actions: step.slice(0, step.length - instruction.length), instruction };
+}
+
+// A separate line instruction can supply the pending goal's text without
+// claiming that the preceding interaction moved focus back to the document.
+function operationTarget(step: Operation, focus: Field, appendRequested: boolean): Field | 'pending' {
+  const { actions, instruction, numbered } = step;
+  const previous = fieldAfter(actions, focus);
+  if (OTHER_FIELD.test(instruction) || DOCUMENT_FIELD.test(instruction)) return fieldAfter(instruction, previous);
+  if (numbered && !actions.trim() && appendRequested && INDEPENDENT_LINE.test(instruction)) return 'pending';
+  return previous;
+}
+
+function typingTarget(step: Operation, field: Field): Pick<Interaction, 'destination' | 'kind'> | undefined {
+  const clause = step.instruction;
   if (isNegated(clause)) return undefined;
-  const previous = fieldAfter(before.slice(0, before.length - clause.length), focus.field);
-  const field = fieldAfter(clause, previous);
   const inDocument = END.test(clause) || clause.includes('正文');
   const stated = STATES_LINE.test(clause) && (!OTHER_PLACE.test(clause) || inDocument || DOCUMENT_PLACE.test(clause));
-  // A numbered line instruction can resume the append after the preceding query was supplied.
-  const nextStep = focus.consumed && /^\s*\d+\s*[.、)）]/.test(before) && !OTHER_FIELD.test(before);
-  if (field === 'other' && !(nextStep && stated)) {
-    return STATES_LINE.test(clause) || TYPES_TEXT.test(clause) ? { destination: 'other', kind: 'typed' } : undefined;
+  if (field === 'other' || (step.numbered && field === 'unknown' && !inDocument)) {
+    return STATES_LINE.test(clause) || TYPES_TEXT.test(clause) ? { destination: field, kind: 'typed' } : undefined;
   }
   if (stated || (TYPES_TEXT.test(clause) && inDocument)) return { destination: 'document', kind: 'stated' };
-  if (PLAIN_TYPING_STEP.test(clause)) return { destination: previous, kind: 'typed' };
+  if (PLAIN_TYPING_STEP.test(clause)) return { destination: field, kind: 'typed' };
   return undefined;
 }
 
@@ -130,11 +150,12 @@ const INPUT_MARK = new RegExp(QUOTES.source + '|[：:]', 'g');
 function* interactions(task: string): Generator<Interaction> {
   const inline = INLINE_LINE.exec(task)?.[1];
   if (inline) yield { destination: 'document', kind: 'stated', syntax: 'inline', span: inline };
-  let focus: Focus = { field: 'unknown', consumed: false };
+  const appendRequested = isAppendIntent(task);
+  let focus: Field = 'unknown';
   for (const row of task.split(/\r?\n/)) {
     const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
     if (isBadlyQuoted(row, masked)) {
-      focus = { field: fieldAfter(masked, focus.field), consumed: false };
+      focus = fieldAfter(masked, focus);
       continue;
     }
     let cursor = 0;
@@ -147,7 +168,9 @@ function* interactions(task: string): Generator<Interaction> {
       const after = masked.slice(mark.index + mark[0].length);
       const clause = lastClause(before);
       const nextClause = after.split(CLAUSE_BREAK, 1)[0];
-      let target = typingTarget(before, focus);
+      const step = splitOperation(before);
+      const field = operationTarget(step, focus, appendRequested);
+      let target = typingTarget(step, field === 'pending' ? 'document' : field);
       if (!colon) {
         if (OTHER_PURPOSE.test(after)) target = { destination: 'other', kind: 'typed' };
         else if (previous && /^\s*(?:和|或|、|以及)\s*$/.test(before)) target = previous;
@@ -170,15 +193,14 @@ function* interactions(task: string): Generator<Interaction> {
       const span = colon ? rest : mark[0];
       previous = { ...target, syntax: colon ? 'colon' : 'quote', span };
       yield previous;
-      focus = { field: target.destination, consumed: true };
+      if (field !== 'pending') focus = target.destination;
       if (colon && (!quoted || !rest.startsWith(quoted))) {
         cursor = row.length;
         break;
       }
       cursor = quoted ? row.length - rest.length + quoted.length : mark.index + mark[0].length;
     }
-    const tail = masked.slice(cursor);
-    focus = { field: fieldAfter(tail, focus.field), consumed: focus.consumed && !OTHER_FIELD.test(tail) };
+    focus = fieldAfter(masked.slice(cursor), focus);
   }
 }
 
