@@ -53,6 +53,8 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   }),
 }));
 
+import exportBaseline from '../../../scripts/knip-production-export-ratchet-baseline.json';
+import { goalReviewCopy } from '../../../src/shared/i18n/goalReviewGate';
 import { parseVerdict, resolveReviewModelConfig, runReviewGate } from '../../../src/host/agent/goalReviewGate';
 import { REVIEW_SYSTEM_PROMPT } from '../../../src/host/prompts/goalReview';
 import type { Message, ModelConfig, ToolCall } from '../../../src/shared/contract';
@@ -113,12 +115,34 @@ describe('review failure copy', () => {
     expect(executorState.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error }));
   });
 
+  it('uses the final balance error for shared quota copy after an auth retry', async () => {
+    providerResolutionState.resolveProviderApiKey.mockReturnValue('configured');
+    const first = '401 Invalid API Key';
+    const last = 'insufficient balance';
+    executorState.execute.mockRejectedValueOnce(new Error(first))
+      .mockResolvedValueOnce({ success: false, error: last });
+
+    const result = await runReviewGate('check', 'goal', deps);
+    expect(executorState.execute).toHaveBeenCalledTimes(2);
+    expect(goalReviewCopy.quota).toBe(quota);
+    expect(result).toMatchObject({ pass: false, parsed: false, unverifiable: true, reason: goalReviewCopy.quota });
+    for (const error of [first, last]) {
+      expect(result.reason).not.toContain(error);
+      expect(executorState.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error }));
+    }
+  });
+
   it('empty output', async () => {
     executorState.execute.mockResolvedValue({ success: true, output: '   ' });
     const result = await runReviewGate('check', 'goal', deps);
     expect(result.reason).toBe('评审没有给出内容。');
     expect(result.reason).not.toContain('(评审无输出)');
   });
+});
+
+it('keeps the moved reviewer prompt out of the gate export baseline', () => {
+  const gateExports = exportBaseline.symbols.filter(symbol => symbol.file === 'src/host/agent/goalReviewGate.ts');
+  expect(gateExports.map(symbol => symbol.name)).not.toContain('REVIEW_SYSTEM_PROMPT');
 });
 
 describe('reply evidence from gate 0 through the real reviewer prompt builder', () => {
