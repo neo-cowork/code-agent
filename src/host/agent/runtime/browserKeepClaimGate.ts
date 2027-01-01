@@ -5,15 +5,12 @@
 // unless the kept-browser registry actually holds a live entry for the session.
 // Same retry-once-then-warn shape as desktopActionClaimGate.
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { CUA_DRIVER_SERVER_NAME } from '../../mcp/types';
-import { extractComputerTargetApp } from '../../permissions/computerAppTarget';
-import { parseCuaToolName } from '../../permissions/cuaAppTarget';
 import { RELAY_BROWSER_PROVIDER } from '../../services/surfaceExecution/surfaceBrowserRuntimeTypes';
-import { normalizeBrowserComputerCatalogToolName } from '../../../shared/utils/browserComputerActionCatalog';
 import { createLogger } from '../../services/infra/logger';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../shared/i18n/browserKeepClaimGateWarning';
 import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
-import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { collectRecordedCalls, desktopNames, indexManagedPages, isDesktop, isManagedBrowser, storedCalls } from './browserKeepClaimRecords';
+import type { ManagedPageIndex, ManagedPageRef, RecordedMessage } from './browserKeepClaimRecords';
 
 const logger = createLogger('BrowserKeepClaimGate');
 
@@ -42,10 +39,92 @@ const KEEP_CLAIM_RE = new RegExp(KEEP_CLAIM_SRC, 'i');
 const DENIAL_RE =
   /没留着|没有留着|没保留|没有保留|未保留|没能|未能|无法|不能|关了|关掉了|已关|已经关|已被关|被关闭了|不再|没有[^，。]{0,8}(?:开着|还开|仍开|保留|留着)|并没有|could not keep|couldn't keep|unable to keep|not kept|(?<!not )(?:was|is|been|now|already) closed|no longer/i;
 
-function keptClaimSentences(content: string): string[] {
-  return content.split(/[。！？!?;；\n]|\.(?=\s|$)/).filter(
-    (sentence) => KEEP_CLAIM_RE.test(sentence) && !DENIAL_RE.test(sentence),
-  );
+// Every claim pattern needs one of these words, so a reply without them never loads the stored records.
+const MENTIONS_WINDOW_RE = /window|page|tab|browser|\bleft\s+it\b|窗口|页|浏览器/i;
+
+/** The windows and pages a reply can name, from recorded calls and surfaces. */
+interface RecordedNames { desktop: string[]; pages: ManagedPageIndex }
+
+// Stand-ins for a recorded name while the reply is parsed. A page of Neo's browser: PAGE; SHARED when the name
+// also fits a desktop window.
+const PAGE = '\uE003';
+const SHARED = '\uE004';
+const PAGE_MARK = /[\uE003\uE004]/u;
+
+interface KeepClaim {
+  raw: string;
+  /** `raw` with every recorded page name replaced by its stand-in. */
+  marked: string;
+  pages: ManagedPageRef[];
+}
+
+const isFileName = (name: string) => /[^.]\.\p{N}*\p{L}[\p{L}\p{N}]*$/u.test(name);
+const escaped = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const ADDRESS_TAIL = String.raw`(?:[?#][\w%=&+.:/~#?-]*[\w%=&/])?`;
+// The folder or address in front of a file name. It starts only where its word starts, so every word is scanned once.
+const ADDRESS_CHARACTER = String.raw`[^\s"'“”‘’「」『』\x60*<>()（）\[\]，。；：、\p{Script=Han}]`;
+const ADDRESS_HEAD = String.raw`(?:(?<!${ADDRESS_CHARACTER})${ADDRESS_CHARACTER}*/)?`;
+// "old-report.html" and "report.html.bak" are other files; a Chinese character may touch the name.
+const fileNamePattern = (name: string) => String.raw`${ADDRESS_HEAD}(?<![\p{Script=Latin}\p{N}]|[\p{Script=Latin}\p{N}][._-])${escaped(name)}(?![\p{Script=Latin}\p{N}]|[._-][\p{Script=Latin}\p{N}])${ADDRESS_TAIL}`;
+
+/**
+ * Replaces recorded page names before the text is split or classified: the dots, question marks and length of a
+ * file name or address are not sentence structure.
+ */
+function markManagedPages(reply: string, { desktop, pages }: RecordedNames): { text: string; spans: Array<{ raw: string; pages: ManagedPageRef[] }> } {
+  const spans: Array<{ raw: string; pages: ManagedPageRef[] }> = [];
+  const files = [...pages.basenames].filter(([name]) => isFileName(name));
+  if (/[\uE000-\uE004]/u.test(reply) || (pages.exact.size === 0 && files.length === 0)) return { text: reply, spans };
+  const names: Array<{ length: number; pattern: string; mark?: string; pages: ManagedPageRef[] }> = [];
+  for (const [name, refs] of files) {
+    const inTitle = new RegExp(fileNamePattern(name), 'iu');
+    const sharing = desktop.filter((title) => inTitle.test(title));
+    names.push({ length: name.length, pattern: fileNamePattern(name), mark: sharing.length > 0 ? SHARED : PAGE, pages: refs });
+    // "report.html - Editor" in full is the desktop window.
+    for (const title of sharing) if (title.length > name.length) names.push({ length: title.length, pattern: targetPattern(title) ?? '', pages: [] });
+  }
+  for (const [name, refs] of pages.exact) {
+    // The full stop after a title that ends in one still ends the sentence.
+    const pattern = targetPattern(name.replace(/[.。!！?？;；…]+$/u, ''));
+    if (pattern) names.push({ length: name.length, pattern: /^https?:/iu.test(name) ? pattern + ADDRESS_TAIL : pattern, mark: PAGE, pages: refs });
+  }
+  names.sort((a, b) => b.length - a.length);
+  const text = reply.replace(new RegExp(names.map(({ pattern }) => `(${pattern})`).join('|'), 'giu'), (raw: string, ...groups: unknown[]) => {
+    const name = names[groups.findIndex((group) => group !== undefined)];
+    if (!name?.mark) return raw;
+    spans.push({ raw, pages: name.pages });
+    return name.mark;
+  });
+  return { text, spans };
+}
+
+/** The keep claim of a phrase in which a stand-in already carries its page noun. "left report.html open" reads as "left page open". */
+const keepClaimIn = (phrase: string) => KEEP_CLAIM_RE.exec(phrase) ?? KEEP_CLAIM_RE.exec(phrase.replace(/([\uE003\uE004])(page)/gu, '$2$1'));
+
+// A file can be "kept" without any window: "report.html was kept as the main file". Said of a page name, only "open" is a claim.
+const SAYS_OPEN = /(?:open|开着?|关)$/iu;
+
+/** A claim the raw text hides behind the dots of a page name. */
+function claimsAroundPageName(marked: string): boolean {
+  if (!PAGE_MARK.test(marked)) return false;
+  if (SAYS_OPEN.test(KEEP_CLAIM_RE.exec(marked)?.[0] ?? '')) return true;
+  // Without any window or page word the sentence is about files, as before.
+  const sentence = countOnce(marked).search(WINDOW_REFERENCE) >= 0 ? withPageNouns(marked) : marked;
+  return splitConjuncts(sentence).some(({ text }) => PAGE_MARK.test(text) && keepClaimIn(text) !== null);
+}
+
+function keepClaims(reply: string, names: RecordedNames): KeepClaim[] {
+  const { text, spans } = markManagedPages(reply, names);
+  let next = 0;
+  return text.split(/[。！？!?;；\n]|\.(?=\s|$)/).flatMap((marked) => {
+    const pages: ManagedPageRef[] = [];
+    const raw = spans.length === 0 ? marked : marked.replace(/[\uE003\uE004]/gu, () => {
+      const span = spans[next++];
+      pages.push(...span.pages);
+      return span.raw;
+    });
+    return (KEEP_CLAIM_RE.test(raw) || claimsAroundPageName(marked)) && !DENIAL_RE.test(raw) ? [{ raw, marked, pages }] : [];
+  });
 }
 
 const BROWSER_KEEP_CLAIM_REPAIR_PROMPT = [
@@ -75,37 +154,49 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
   const content = input.assistantContent || '';
   const { text, outcome } = extractTaskOutcome(content);
   // A background reply opens with a machine-readable outcome. Its "done" reason is not shown next to a report.
-  const claims = keptClaimSentences(text && outcome?.status === 'done' ? text : content);
-  if (claims.length === 0) return { action: 'none', content };
-
+  const reply = text && outcome?.status === 'done' ? text : content;
+  const unchanged: BrowserKeepClaimGateResult = { action: 'none', content };
   const skip = (reason: string): BrowserKeepClaimGateResult => {
     logger.info(`[BrowserKeepClaimGate] skipped: ${reason}`, { sessionId: input.sessionId });
-    return { action: 'none', content };
+    return unchanged;
   };
   const { current, earlierManaged, relayedDesktop, relayedRunId } = collectRecordedCalls(input.messages);
   const managed = current.filter(isManagedBrowser);
   const desktop = current.filter(isDesktop);
-  if (managed.length === 0) {
+  let names: RecordedNames;
+  let managedEvidence = true;
+  if (managed.length > 0) {
+    names = { desktop: recordedNames(desktop.flatMap(desktopNames)), pages: indexManagedPages(managed) };
+  } else {
     // A desktop-only run stays out of this gate even when the conversation previously used Browser.
-    if (desktop.length > 0) return skip('desktop_control_only');
-    if (current.some(({ tool, engine }) => tool === 'browser_action' && engine === 'relay')) return skip('no_managed_browser_in_current_run');
-    if (!(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return { action: 'none', content };
-    // A background run's own calls stay out of the foreground history; its surface sessions still name the windows.
-    const surfaces = await conversationSurfaces(input.sessionId);
+    const otherOwner = desktop.length > 0 ? 'desktop_control_only'
+      : current.some(({ tool, engine }) => tool === 'browser_action' && engine === 'relay') ? 'no_managed_browser_in_current_run' : undefined;
+    if (otherOwner) return keepClaims(reply, { desktop: [], pages: indexManagedPages([]) }).length > 0 ? skip(otherOwner) : unchanged;
+    if (!MENTIONS_WINDOW_RE.test(reply) || !(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return unchanged;
+    // A background run's own calls stay out of the foreground history; the stored ones and its surface sessions still name the windows.
+    const [surfaces, stored] = await Promise.all([conversationSurfaces(input.sessionId), storedCalls(input.sessionId)]);
+    const ofRelayedRun = ({ runId }: { runId?: string }) => relayedRunId !== undefined && runId === relayedRunId;
     const managedSurfaces = surfaces.filter(({ surface, provider }) => surface === 'browser' && provider !== RELAY_BROWSER_PROVIDER);
-    const relayedNames = [...relayedDesktop.flatMap(desktopNames), ...surfaces.flatMap(({ runId, activeTarget }) => (
-      relayedRunId && runId === relayedRunId && activeTarget && 'appName' in activeTarget ? [activeTarget.appName, activeTarget.title] : []
-    ))];
-    const managedNames = [...earlierManaged.flatMap(managedPageNames), ...managedSurfaces.map(({ activeTarget }) => activeTarget?.title)];
-    if (claimsNameOnlyDesktop(claims, relayedNames, managedNames)) return skip('named_relayed_desktop_window');
-    if (earlierManaged.length === 0 && managedSurfaces.length === 0) return skip('no_managed_browser_evidence');
-  } else if (desktop.length > 0 && claimsNameOnlyDesktop(claims, desktop.flatMap(desktopNames), managed.flatMap(managedPageNames))) {
-    return skip('named_desktop_window');
+    const managedCalls = [...earlierManaged, ...stored.filter(isManagedBrowser)];
+    names = {
+      desktop: recordedNames([
+        ...[...relayedDesktop, ...stored.filter((call) => isDesktop(call) && ofRelayedRun(call))].flatMap(desktopNames),
+        ...surfaces.filter(ofRelayedRun).flatMap(({ activeTarget }) => (activeTarget && 'appName' in activeTarget ? [activeTarget.appName, activeTarget.title] : [])),
+      ]),
+      pages: indexManagedPages(managedCalls, managedSurfaces),
+    };
+    managedEvidence = managedCalls.length > 0 || managedSurfaces.length > 0;
   }
+  const claims = keepClaims(reply, names);
+  if (claims.length === 0) return unchanged;
+  if (claimsNameOnlyDesktop(claims, names)) return skip(managed.length > 0 ? 'named_desktop_window' : 'named_relayed_desktop_window');
+  if (!managedEvidence) return skip('no_managed_browser_evidence');
 
   const { getKeptBrowserRegistry } = await import('../../services/surfaceExecution/keptBrowserRegistry');
-  if (getKeptBrowserRegistry().snapshot(input.sessionId).state === 'kept') return { action: 'none', content };
+  if (getKeptBrowserRegistry().snapshot(input.sessionId).state === 'kept') return unchanged;
 
+  const pages = claims.flatMap((claim) => claim.pages);
+  if (pages.length > 0) logger.info('[BrowserKeepClaimGate] claim names pages of Neo\'s browser', { sessionId: input.sessionId, pages });
   const trigger = managed.length > 0 ? 'browser_tool_used' : 'user_text_keep_intent';
   if (input.retriesDone < 1) {
     return {
@@ -122,110 +213,18 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
   };
 }
 
-type RecordedResult = { toolCallId: string; success?: boolean; metadata?: unknown; output?: unknown };
-type RecordedMessage = {
-  role: string;
-  visibility?: string;
-  content?: unknown;
-  metadata?: { relayedInput?: { source?: string; taskId?: string }; automation?: { automationId?: string } } | null;
-  toolCalls?: ReadonlyArray<{ id: string; name: string; arguments?: unknown; guiTakeoverDisclosure?: { app?: string } }>;
-  toolResults?: ReadonlyArray<RecordedResult>;
-};
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function collectRecordedCalls(messages: ReadonlyArray<RecordedMessage>) {
-  const active = messages.filter((message) => message.visibility !== 'rewound');
-  const boundary = active.findLastIndex((message) => message.role === 'user');
-  const results = new Map(active.flatMap((message) => (message.toolResults ?? []).map((result) => [result.toolCallId, result] as const)));
-  const calls = (turn: ReadonlyArray<RecordedMessage>) => turn.flatMap((message) => (message.toolCalls ?? []).map((call) => {
-    const args = record(call.arguments);
-    const result = results.get(call.id);
-    return {
-      call, args, result,
-      tool: normalizeBrowserComputerCatalogToolName(call.name),
-      engine: record(result?.metadata)?.engine ?? args?.engine,
-      // Both MCP meta tools carry the server in their arguments; only MCPUnified has an action.
-      rawCua: Boolean(parseCuaToolName(call.name))
-        || ((call.name === 'mcp' || (call.name === 'MCPUnified' && args?.action === 'invoke')) && args?.server === CUA_DRIVER_SERVER_NAME),
-    };
-  }));
-  const prior = active.slice(0, Math.max(boundary, 0));
-  const latest = active[boundary];
-  const isWake = latest && (latest.metadata?.relayedInput?.source === 'background-wake' || isBackgroundWakeMessage(latest));
-  // A wake is its own run; only borrow identity from the preceding run, not an older unrelated desktop visit.
-  const relayedDesktop = isWake ? calls(prior.slice(prior.findLastIndex((message) => message.role === 'user') + 1)).filter(isDesktop) : [];
-  return {
-    current: calls(active.slice(boundary + 1)), earlierManaged: calls(prior).filter(isManagedBrowser),
-    relayedDesktop, relayedRunId: isWake ? latest.metadata?.relayedInput?.taskId : undefined,
-  };
-}
-
-type RecordedCall = {
-  tool: ReturnType<typeof normalizeBrowserComputerCatalogToolName>;
-  engine: unknown;
-  rawCua: boolean;
-  call: NonNullable<RecordedMessage['toolCalls']>[number];
-  args: Record<string, unknown> | undefined;
-  result: RecordedResult | undefined;
-};
-
-function isManagedBrowser({ tool, engine }: RecordedCall): boolean {
-  return tool === 'browser_action' && engine === 'managed';
-}
-
-function isDesktop({ tool, rawCua }: RecordedCall): boolean {
-  return tool === 'computer_use' || rawCua;
-}
-
 async function conversationSurfaces(conversationId: string) {
   const { getSurfaceExecutionRuntime } = await import('../../services/surfaceExecution/SurfaceExecutionRuntime');
   return getSurfaceExecutionRuntime().snapshotConversation(conversationId).sessions.map(({ session }) => session);
 }
 
-function observedRoot(result: RecordedResult | undefined) {
-  if (result?.success === false || typeof result?.output !== 'string' || !result.output.startsWith('{')) return;
-  try {
-    const observation = record(JSON.parse(result.output));
-    return record(record(observation?.state ?? record(observation?.result)?.successorState)?.root);
-  } catch {
-    // Some recorded results have been truncated; they do not identify the window.
-    return undefined;
-  }
-}
+const recordedNames = (names: unknown[]) => [...new Set(names.flatMap((name) => (typeof name === 'string' && name.trim() ? [name.trim()] : [])))];
 
-function desktopNames({ call, args, result, rawCua }: RecordedCall): unknown[] {
-  if (result?.success === false) return [];
-  const metadata = record(result?.metadata);
-  const snapshot = record(metadata?.computerSurfaceSnapshot);
-  const root = record(record(metadata?.computerUseStateV1)?.root) ?? observedRoot(result);
-  const native = record(metadata?.mcpStructuredContent);
-  const window = record(native?.window) ?? native;
-  const nativeArgs = parseCuaToolName(call.name) ? args : record(args?.arguments);
-  return [
-    extractComputerTargetApp(call.name, args)?.name,
-    call.guiTakeoverDisclosure?.app,
-    metadata?.targetApp, snapshot?.appName, snapshot?.windowTitle, root?.appName, root?.title,
-    ...(rawCua ? [window?.app_name, window?.title, window?.window_title,
-      (parseCuaToolName(call.name) ?? args?.tool) === 'launch_app' ? nativeArgs?.name : undefined] : []),
-  ];
-}
-
-function managedPageNames({ args, result }: RecordedCall): unknown[] {
-  const session = record(record(result?.metadata)?.surfaceExecutionSessionV1);
-  const target = record(session?.activeTarget);
-  const output = typeof result?.output === 'string' ? result.output : '';
-  return [args?.url, target?.title, /^Title: (.+)$/m.exec(output)?.[1], /^Navigated to: (.+)$/m.exec(output)?.[1]];
-}
-
-function targetPattern(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value.trim()) return;
+function targetPattern(value: string): string | undefined {
+  if (!value.trim()) return;
   const name = value.trim();
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Latin app names need word edges (Notes must not match ReleaseNotes); CJK names need no spaces.
-  return `${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`;
+  return `${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped(name)}${/\w$/.test(name) ? '(?!\\w)' : ''}`;
 }
 
 const BROWSER_APP = 'Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge';
@@ -354,9 +353,9 @@ function besidesWindow(phrase: string): string | undefined {
   return text.slice(0, noun.index) + after;
 }
 
-/** Shares a neighbouring predicate in any grammar: only a window noun, or a pro-form of the predicate. */
+/** Shares a neighbouring predicate in any grammar: only a window noun or page name, or a pro-form of the predicate. */
 function lacksPredicate(phrase: string): boolean {
-  const rest = besidesWindow(phrase);
+  const rest = besidesWindow(phrase)?.replace(/[\uE003\uE004]/gu, '');
   return rest !== undefined && (!hasContent(rest) || REPEATS_PREDICATE.test(phrase));
 }
 
@@ -377,6 +376,8 @@ const ACTION_ZH = /(?:[我你您他她]们?|过(?![程期去渡往])|了(?!解)|
 const ADVERBIAL = new RegExp(String.raw`^\s*(?:(?:right|just|even|shortly)\s+)?(?:${TEMPORAL.source}|\b(?:if|because|although|though|unless|despite|unlike|from|for|on|at|to|in(?!\s+addition)|as(?!\s+well)|now\s+that|(?!\p{L}*thing\b)\p{L}+ing)\b)`, 'iu');
 // "I confirmed A and B are open", 我确认…: what follows is the claim itself, not something acted on.
 const REPORTS = /\b(?:confirm|verif|ensur|made sure|see\b|saw\b|find\b|found\b|know\b|think\b|believe\b|expect|sure\b)|确认|核实|看到|发现|确保|知道|认为/iu;
+
+const REPORTED = new RegExp(String.raw`^.*(?:${REPORTS.source})\p{L}*`, 'iu');
 
 /** The reported subject: "I confirmed the report" → "the report". */
 function withoutReport(phrase: string): string {
@@ -443,7 +444,7 @@ function resolveKeepClaims(sentence: string): { clauses: string[]; sharedSubject
   let first = 0;
   parts.forEach((stated, last) => {
     const from = parts[first].start;
-    const claim = KEEP_CLAIM_RE.exec(sentence.slice(from, stated.end));
+    const claim = keepClaimIn(sentence.slice(from, stated.end));
     if (!claim) return;
     const noun = SUBJECT_NOUN.exec(stated.text);
     const words = wordsOf(stated.text).filter(({ word }) => word.trim());
@@ -505,28 +506,64 @@ function belongsToDesktop(subject: string): boolean {
     && (subject.replace(LANDMARK, '').includes(SUBJECT) || /^\s*(?:its|their|其|它的)/iu.test(subject));
 }
 
-function claimsNameOnlyDesktop(claims: string[], desktopWindows: unknown[], managedPages: unknown[]): boolean {
-  const names = new Set(desktopWindows.filter((name) => typeof name === 'string').map((name) => name.trim()));
+/**
+ * A page name alone is the subject of a claim ("report.html, the Notes window and … are still open"), so it gets a
+ * page noun when it heads its phrase or the phrase says it is open. In "I read report.html" or "Based on
+ * report.html" it stays a mere mention.
+ */
+function withPageNouns(sentence: string, basenames?: ManagedPageIndex['basenames']): string {
+  const chinese = /\p{Script=Han}/u.test(sentence);
+  let result = '';
+  let at = 0;
+  for (const { start, end, text } of splitConjuncts(sentence)) {
+    // An address without a file name ("/dashboard") ends in an everyday word: it is a page name only on its own.
+    const named = basenames?.has(text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').toLowerCase()) ? PAGE : text;
+    const page = chinese
+      ? named.replace(/["'“‘「『]?([\uE003\uE004])["'”’」』]?\s*(?:也(?=[还仍没未开保]))?/gu, '$1页面')
+      : named.replace(/["'“‘]?([\uE003\uE004])["'”’]?/gu, '$1page');
+    const mark = named.search(PAGE_MARK);
+    const lead = (named.slice(0, Math.max(mark, 0)).split(/[:：]/).at(-1) ?? '').replace(REPORTED, '');
+    const claim = keepClaimIn(page)?.[0];
+    const isSubject = mark >= 0 && countOnce(named).search(WINDOW_REFERENCE) < 0 && (claim ? SAYS_OPEN.test(claim) : !hasContent(lead));
+    result += sentence.slice(at, start) + (isSubject ? page : text);
+    at = end;
+  }
+  return result + sentence.slice(at);
+}
+
+/** The phrase claims a page of Neo's browser: its name is attached to the window noun, or stands between the noun and the predicate. */
+function claimsPage(phrase: string, marks: RegExp): boolean {
+  const text = countOnce(phrase);
+  if (namesDesktopSubject(text.replace(/[\uE000-\uE002]/gu, '').replace(marks, SUBJECT))) return true;
+  return (keepClaimIn(text)?.[0] ?? text.slice(Math.max(text.search(WINDOW_REFERENCE), 0))).search(marks) >= 0;
+}
+
+function claimsNameOnlyDesktop(claims: KeepClaim[], { desktop, pages }: RecordedNames): boolean {
+  const names = new Set(desktop);
   // Protect whole recorded names before clause splitting, including punctuation
   // inside titles. Only the matching copy is normalized, never the reply.
-  const targets = [...names].map(targetPattern).filter((name) => name !== undefined).sort((a, b) => b.length - a.length);
+  const targets = desktop.map(targetPattern).filter((name) => name !== undefined).sort((a, b) => b.length - a.length);
   if (!targets.length) return false;
-  const managedTargets = managedPages.map(targetPattern).filter((name) => name !== undefined);
+  const managedTargets = [...pages.exact.keys()].map(targetPattern).filter((name) => name !== undefined);
   // When desktop control worked on a browser, its name also fits the browser Neo opened itself.
-  const nameFitsNeoBrowser = [...names].some((name) => new RegExp(`^(?:${BROWSER_APP})\\b`, 'iu').test(name));
+  const nameFitsNeoBrowser = desktop.some((name) => new RegExp(`^(?:${BROWSER_APP})\\b`, 'iu').test(name));
+  const pageMarks = nameFitsNeoBrowser ? /[\uE003\uE004]/gu : /\uE003/gu;
   const neoOwned = new RegExp(String.raw`(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window|${BROWSER_APP})|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页|${BROWSER_APP})`, 'i');
-  return claims.every((raw) => {
-    const sentence = raw.replace(/(\*{1,3}|`{1,3}|_{1,3})(.+?)\1/gu, '$2');
-    if (neoOwned.test(sentence) || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
-    if ([SUBJECT, FOLDED, WORD].some((mark) => sentence.includes(mark))) return false;
+  return claims.every(({ raw, marked }) => {
+    const plain = (text: string) => text.replace(/(\*{1,3}|`{1,3}|_{1,3})(.+?)\1/gu, '$2');
+    if (neoOwned.test(plain(raw)) || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + plain(raw)))) return false;
+    if (/[\uE000-\uE004]/u.test(raw)) return false;
     // Many app names are everyday words (Notes, Preview), so a loose mention must match the recorded case.
-    const text = withoutTopics(sentence.replace(new RegExp(targets.join('|'), 'giu'), (name) => {
+    const text = withoutTopics(plain(marked).replace(new RegExp(targets.join('|'), 'giu'), (name) => {
+      // A page address can end in the same word; then the name does not tell the two apart.
+      if (pages.basenames.has(name.toLowerCase())) return SHARED;
       if (names.has(name)) return SUBJECT;
       return nameFitsNeoBrowser || /\s/u.test(name) ? FOLDED : WORD;
     }));
-    const { clauses, sharedSubjects } = resolveKeepClaims(text);
+    const { clauses, sharedSubjects } = resolveKeepClaims(withPageNouns(text, pages.basenames));
     // One decision ahead of both attributions below: every claimed window has to be a desktop window.
     if (!sharedSubjects.every(belongsToDesktop)) return false;
+    if ([...clauses, ...sharedSubjects].some((claimed) => claimsPage(claimed, pageMarks))) return false;
     if (nameFitsNeoBrowser && [...clauses, ...sharedSubjects].some((claimed) => NEO_WINDOW.test(claimed))) return false;
     // A mention in another clause does not identify the subject of an open-window claim.
     return (clauses.length > 0 && clauses.every(namesDesktopSubject)) || describesDesktopWindow(text);
