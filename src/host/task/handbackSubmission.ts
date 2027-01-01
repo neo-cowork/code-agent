@@ -18,6 +18,7 @@ const OUTPUT_TRUNCATED_MARKER = '[Output truncated:';
 const MAX_QUOTES = 3;
 const MAX_QUOTE_CHARS = 80;
 
+const PRIVATE_FIELD_LABEL = /密码|口令|验证码|动态码|\b(?:password|passphrase|passcode|code|pin|otp|2fa)\b/iu;
 const INPUT_FIELD_ROLE = /^ax(?:text(?:field|area)|securetextfield|combobox|searchfield)$/i;
 const STATIC_TEXT_ROLE = /^axstatictext$/i;
 const WINDOW_ROLE = /^axwindow$/i;
@@ -43,6 +44,7 @@ interface PrivacyCorpus {
   fieldValues: string[];
   helperFields: Map<string, Set<string>>;
   fieldLabelsLower: Set<string>;
+  filledLabelsLower: Set<string>;
   windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }>;
 }
 
@@ -152,6 +154,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
   const wasTypedHere = (value: unknown, target: DesktopWindowTarget | undefined) =>
     typeof value === 'string' && typed.get(value)?.some(window => sameDesktopWindow(window, target));
   const fieldLabelsLower = new Set<string>();
+  const filledLabelsLower = new Set<string>();
   const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
 
   const addValue = (raw: unknown, label?: string) => {
@@ -211,7 +214,15 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
       }
       if (!call || !bareTool || !CUA_READONLY_TOOLS.has(bareTool)) continue;
       const target = desktopWindowTarget(call, result);
-      const addField = (value: unknown, role: string, label: string) => {
+      const addField = (value: unknown, role: string, label: string, names: unknown[]) => {
+        // A labelled ordinary field that shows what Neo typed into this window
+        // is the only thing the receipts prove Neo filled.
+        if (typeof value === 'string' && value.trim() && wasTypedHere(value, target) && !/^AXSecureTextField$/i.test(role)) {
+          for (const name of names) {
+            const collapsed = typeof name === 'string' ? collapseWhitespace(name).toLowerCase() : '';
+            if (collapsed.length > 1 && !PRIVATE_FIELD_LABEL.test(collapsed)) filledLabelsLower.add(collapsed);
+          }
+        }
         // An unlabeled ordinary control can echo Neo's own successful edit.
         // Secure controls and sensitive labels always take precedence.
         const ordinaryEcho = !label.trim() && wasTypedHere(value, target);
@@ -226,7 +237,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           if (!INPUT_FIELD_ROLE.test(role)) continue;
           addLabel(unescapeQuoted(titleRaw));
           const label = [unescapeQuoted(titleRaw), parenLabelRaw].filter(Boolean).join(' ');
-          addField(unescapeQuoted(valueRaw), role, label);
+          addField(unescapeQuoted(valueRaw), role, label, [unescapeQuoted(titleRaw), parenLabelRaw]);
           addLabel(parenLabelRaw);
         }
       }
@@ -235,7 +246,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           const element = record(item);
           if (typeof element.role !== 'string' || !INPUT_FIELD_ROLE.test(element.role)) continue;
           const label = [element.label, element.title].filter(value => typeof value === 'string').join(' ');
-          addField(element.value, element.role, label);
+          addField(element.value, element.role, label, [element.label, element.title]);
           addLabel(element.label);
           addLabel(element.title);
         }
@@ -257,6 +268,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
     fieldValues: [...rawValues],
     helperFields,
     fieldLabelsLower,
+    filledLabelsLower,
     windowTitlesByTarget,
   };
 }
@@ -447,70 +459,29 @@ function resolveAttemptOutcome(
   return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
 }
 
-// Entry claims in the helper's own words are held to the tool receipts. With
-// no executed text-entry receipt in the run, nothing was typed by Neo, so any
-// clause with an entry verb is removed, whatever its tense, prefix, complement,
-// object or modifier. With such a receipt, "entered the invoice number" names
-// what the receipt covers and stays, while a clause that names nothing ("filled
-// it in twice") is removed. This only shapes the receipt text, never the status.
+// Entry sentences in the helper's own words are held to the tool receipts. A
+// clause that says something was typed, filled in or entered stays only when it
+// names a field the receipts show Neo filled: a successful text entry in that
+// window and a later read showing the value in that labelled field. Tense,
+// prefix, complement, count and other modifiers make no difference, so
+// "autofilled it twice" goes while "entered the invoice number" stays next to
+// its receipt. This only shapes the receipt text, never the task status.
 const ENTRY_VERB_EN = String.raw`(?:(?:auto|pre|re)[-\s]?)?(?:fill(?:ed|ing|s)?|typ(?:e|es|ed|ing)|enter(?:ed|ing|s)?|input(?:s|ted|ting)?|key(?:ed|ing|s)?|punch(?:ed|ing|es)?|populat(?:e|es|ed|ing)|past(?:e|es|ed|ing)|insert(?:ed|ing|s)?|suppl(?:y|ies|ied|ying)|put(?:s|ting)?(?=(?:\s+\w+){0,2}\s+in\b)|wr(?:ite|ites|ote|itten|iting)(?=(?:\s+\w+){0,2}\s+in\b))`;
 const ENTRY_VERB_ZH = '代填|代输|代录|填充|填写|填入|填|输入|输进|键入|录入|打字|打入|打进|敲入|敲进|敲好|敲完|粘贴|贴入|贴进|写入|写进';
 const ENTRY_VERB = new RegExp(String.raw`\b${ENTRY_VERB_EN}\b|${ENTRY_VERB_ZH}`, 'iu');
-const ENTRY_VERB_WORD = new RegExp(`^${ENTRY_VERB_EN}$`, 'iu');
-const ENTRY_VERB_ZH_ALL = new RegExp(ENTRY_VERB_ZH, 'gu');
 const HELPER_ACTOR = /\b(?:neo|i|we|assistant|agent|helper)\b|我们|我|助手/giu;
 const CLAUSE_BREAK = /(\s*[,，;；]\s*|\s+(?:and|but|then|so|while)\s+|并且|然后|而且|同时|接着|但是|不过|并)/iu;
-// Words that refer, qualify or negate but name nothing, plus generic referents
-// ("it", "the field", "the value"). Anything else counts as a named object.
-const FILLER_WORDS = new Set((
-  'a an the it its this that these those them they one ones there here so too also just now then already again still yet once twice'
-  + ' for to of in into on onto at by with from as up out back off over was were is are be been being am has have had having did do does'
-  + ' doing done got get gets getting will would can could shall should may might must you your yours yourself user users me my mine'
-  + ' myself i we us our ours ourselves neo assistant agent helper he she him her all both each every everything anything something'
-  + ' thing things stuff rest part parts bit behalf instead moment moments ago earlier before after afterwards later finally first next'
-  + ' right away straight auto automatic manual hand own time times today and or but while when where which who what per if because'
-  + ' since until though not no never none neither nor without cannot ca wo two three four five six seven eight nine ten several'
-  + ' multiple many few couple double triple ok okay yes fine well good great correct proper same success'
-  + ' successful complete completed completion finished finish ready requested asked needed required instructed expected planned'
-  + ' field fields value values box boxes input inputs text textbox entry entries step steps item items form forms blank blanks data'
-  + ' info information detail details credential credentials secret secrets answer answers content contents character characters'
-  + ' string digits letters keys keystrokes password passwords passphrase passcode pin otp code codes login sensitive secure'
-  + ' protected private hidden masked'
-).split(' '));
-const LY_NOUNS = new Set(['reply', 'family', 'july', 'italy', 'assembly', 'anomaly']);
-const FILLER_ZH = (
-  '这一项 这一步 这个步骤 输入框 文本框 进去 进来 已经 刚刚 刚才 现在 马上 立刻 随后 然后 接着 之后 最后 直接 自动 手动 顺手 顺便 顺利 成功'
-  + ' 完成 完毕 帮忙 代为 代替 这里 那里 这儿 那儿 一下 一次 全部 所有 整个 其余 剩下 部分 亲手 亲自 自己 本人 负责 可以 需要 必须 应该 按照'
-  + ' 要求 指示 所需 正确 相应 对应 相关 同样 没有 并未 尚未 我们 咱们 你们 用户 助手 智能体 该项 该字段 这项 那项 步骤 一步 字段 栏位 空格 表单'
-  + ' 表格 内容 数值 信息 资料 数据 东西 字符 文字 答案 凭据 凭证 密码 口令 验证码 动态码 敏感 隐私'
-  + ' 了 过 的 地 得 着 完 上 下 进 入 写 充 满 妥 好 啦 呢 吧 啊 哦 呀 嘛 是 由 被 把 将 给 为 替 帮 代 让 请 对 向 在 里 中 内 这 那 它 其 该'
-  + ' 此 个 一 两 二 三 四 五 六 七 八 九 十 几 多 回 趟 次 遍 些 全 来 去 会 要 能 按 照 没 不 未 别 无 非 已 刚 先 再 又 也 都 就 才 还 仍 项 步 栏 框 空 值 表 我 咱 你 您'
-).split(' ');
 
-function namesSomething(slot: string): boolean {
-  let rest = slot.toLowerCase().replace(/[a-z][a-z'’-]*/gu, (raw) => {
-    const word = raw.replace(/(?:n['’]t|['’][a-z]+)$/u, '').replace(/^-+|-+$/gu, '');
-    const filler = !word || FILLER_WORDS.has(word) || ENTRY_VERB_WORD.test(word)
-      || (word.length > 4 && word.endsWith('ly') && !LY_NOUNS.has(word));
-    return filler ? ' ' : 'x';
-  });
-  rest = rest.replace(ENTRY_VERB_ZH_ALL, ' ');
-  for (const filler of FILLER_ZH) rest = rest.replaceAll(filler, ' ');
-  // A bare number counts occurrences or echoes a value. It does not name an object.
-  return /\p{L}/u.test(rest);
-}
-
-function isGenericEntryClause(clause: string): boolean {
-  const verb = ENTRY_VERB.exec(clause);
-  if (!verb) return false;
-  const before = clause.slice(0, verb.index);
-  if (namesSomething(clause.slice(verb.index + verb[0].length))) return false;
-  const actor = [...before.matchAll(HELPER_ACTOR)].pop();
-  if (!actor) return !namesSomething(before);
-  // After the subject only a fronted object (把/将) can name something. Adverbs
-  // and auxiliaries there are open-ended and must not let the claim through.
-  const fronted = /(?:把|将)(.*)$/u.exec(before.slice(actor.index + actor[0].length));
-  return !namesSomething(before.slice(0, actor.index)) && !(fronted && namesSomething(fronted[1]));
+function namesFilledField(clause: string, filledLabelsLower: ReadonlySet<string>): boolean {
+  const lower = clause.toLowerCase();
+  for (const label of filledLabelsLower) {
+    for (let at = lower.indexOf(label); at >= 0; at = lower.indexOf(label, at + 1)) {
+      // A Latin label must stand as its own word: "name" is not in "username".
+      const edges = lower.charAt(at - 1) + lower.charAt(at + label.length);
+      if (!/^[\x20-\x7e]+$/u.test(label) || !/[a-z0-9]/u.test(edges)) return true;
+    }
+  }
+  return false;
 }
 
 // A control label such as "Enter code" or 「粘贴」 names a button. It carries no
@@ -521,19 +492,18 @@ function isControlLabel(line: string): boolean {
     || new RegExp(`^(?:自动|重新)?(?:${ENTRY_VERB_ZH})(?!.*(?:[了过好完毕妥已]|成功))`, 'u').test(line);
 }
 
-function withoutEntryClaims(line: string, hasEntryReceipt: boolean): string {
+function withoutEntryClaims(line: string, filledLabelsLower: ReadonlySet<string>): string {
   // Match the visible words even when the helper emphasized them in Markdown.
   const plain = line.replace(/[*_`~]/gu, '');
   if (!ENTRY_VERB.test(plain) || isControlLabel(plain)) return line;
   const parts = plain.split(CLAUSE_BREAK);
   const kept: number[] = [];
   for (let i = 0; i < parts.length; i += 2) {
-    const unproven = hasEntryReceipt ? isGenericEntryClause(parts[i]) : ENTRY_VERB.test(parts[i]);
-    if (!unproven) kept.push(i);
+    if (!ENTRY_VERB.test(parts[i]) || namesFilledField(parts[i], filledLabelsLower)) kept.push(i);
   }
   if (kept.length * 2 > parts.length) return line;
   // A leftover such as a bare "Neo" says nothing on its own.
-  if (!kept.some(i => namesSomething(parts[i]))) return '';
+  if (!kept.some(i => /\p{L}/u.test(parts[i].replace(HELPER_ACTOR, '')))) return '';
   const rebuilt = kept.map((i, n) => (n > 0 ? parts[i - 1] : '') + parts[i]).join('').trim()
     .replace(/^(?:(?:and|but|then|so|while)\s+|并且|然后|而且|同时|接着)/iu, '');
   const end = /[。！？.!?]$/u.exec(plain)?.[0] ?? '';
@@ -566,7 +536,6 @@ export function resolveHandbackSubmissions(
   const attempts: HandbackAttempt[] = [];
   const reads: Array<{ window: DesktopWindowTarget; read: ParsedWindowRead }> = [];
   let current: HandbackAttempt | undefined;
-  let hasEntryReceipt = false;
 
   const latestReadFor = (window: DesktopWindowTarget | undefined): ParsedWindowRead | undefined => {
     if (!window) return undefined;
@@ -609,7 +578,6 @@ export function resolveHandbackSubmissions(
       if (!call) continue;
       const bareTool = parseCuaToolName(call.name);
       if (!bareTool) continue;
-      if (CUA_TEXT_INPUT_TOOLS.has(bareTool) && isExecutedToolResult(result)) hasEntryReceipt = true;
 
       if (WINDOW_READ_TOOLS.has(bareTool)) {
         if (isExecutedToolResult(result) && !result.metadata?.modelGuidanceReplacesOutput) {
@@ -699,7 +667,7 @@ export function resolveHandbackSubmissions(
         // Static window quotes exclude every field. Independent work can name
         // ordinary labeled values, unless another field marks that value private.
         const privateField = [...labels].some(label => !label || isSensitive(label)
-          || /密码|口令|验证码|动态码|\b(?:password|passphrase|passcode|code|pin|otp|2fa)\b/iu.test(label));
+          || PRIVATE_FIELD_LABEL.test(label));
         if (privateField && (line === value || value.length > 1)) return false;
       }
       return true;
@@ -708,7 +676,7 @@ export function resolveHandbackSubmissions(
       if (!detail) return detail;
       return detail
         .split('\n')
-        .map((line) => withoutEntryClaims(line.trim(), hasEntryReceipt))
+        .map((line) => withoutEntryClaims(line.trim(), privacy.filledLabelsLower))
         .filter((line) => {
           if (!line) return false;
           if (!hasSubmission) return true;

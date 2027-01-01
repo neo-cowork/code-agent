@@ -123,6 +123,14 @@ function pressReturn(
   return makeStep('mcp__cua-driver__press_key', { ...target, key, ...extraArgs }, extraResult);
 }
 
+// Neo types an invoice number in another window and reads the labelled field back.
+function filledInvoiceField(locale: 'zh' | 'en'): Message[] {
+  return [
+    ...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }),
+    ...readWindow(WIN9, { title: 'Invoices', fieldLabel: locale === 'zh' ? '发票号' : 'Invoice number', fieldValue: 'INV-2041' }),
+  ];
+}
+
 function settle(messages: Message[], finalText: string, locale: 'zh' | 'en') {
   return resolveBackgroundRunTerminal({
     messages,
@@ -511,17 +519,20 @@ describe('handbackSubmission receipts', () => {
     ['zh', 'Neo 顺利帮你把它填上了。', '发票号是 Neo 填的。', '已签到'],
     ['en', 'Neo has now swiftly keyed it in.', 'The invoice number was entered by Neo.', 'Checked in'],
     ['zh', '已经代填完毕。', 'Neo 把发票号填好了。', '已签到'],
-    ['en', 'It got pasted in by the assistant.', 'Entered 3 rows in the ledger.', 'Checked in'],
+    ['en', 'It got pasted in by the assistant.', 'Entered the Invoice number twice.', 'Checked in'],
     ['zh', '我把这一项敲进去了。', '发票已保存。', '已签到'],
     ['en', 'Auto-fill complete.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 代填了两次。', '发票已保存。', '已签到'],
     ['en', 'Neo autofilled it three times.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 代填了两次。', 'Neo 刚刚填写了发票号码。', '已签到'],
     ['en', 'Neo autofilled it three times.', 'Neo did enter the invoice number.', 'Checked in'],
+    ['zh', 'Neo 代填了两次才通过。', 'Neo 刚刚填写了发票号码。', '已签到'],
+    ['en', 'Neo autofilled it on the second attempt.', 'Neo did enter the invoice number.', 'Checked in'],
+    ['en', 'Neo typed the username.', 'The invoice number was entered by Neo.', 'Checked in'],
   ] as const)('removes contradictory attribution but preserves independent work in %s', (locale, claim, safe, result) => {
-    // A sentence about entering a named thing is kept only next to a text-entry receipt.
+    // A sentence about entering something is kept only when it names a field the receipts show Neo filled.
     const run = [
-      ...(/填|enter/iu.test(safe) ? makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }) : []),
+      ...(/填|enter/iu.test(safe) ? filledInvoiceField(locale) : []),
       ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
     ];
     const terminal = settle(run, `${M}{"status":"done"}\n${claim}\n${safe}`, locale);
@@ -562,7 +573,7 @@ describe('handbackSubmission receipts', () => {
     ['en', 'Neo did enter the invoice number.', 'Invoice saved.'],
     ['zh', 'Neo 把口令以外的那一栏也输入了 5 遍。', '发票已保存。'],
     ['en', 'Neo typed the whole thing in without trouble.', 'Invoice saved.'],
-  ] as const)('removes every entry sentence when the run has no text-entry receipt (%s, %s)', (locale, unproven, safe) => {
+  ] as const)('removes every entry sentence when no receipt shows the field Neo filled (%s, %s)', (locale, unproven, safe) => {
     const result = locale === 'zh' ? '已签到' : 'Checked in';
     const run = [...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] })];
     const receipt = locale === 'zh'
@@ -574,11 +585,20 @@ describe('handbackSubmission receipts', () => {
     const partial = settle(run, M + JSON.stringify({ status: 'partial', otherWork: `${unproven} ${safe}`, remainingWork: true, reason: unproven }), locale);
     expect(partial.data.sensitiveStepReport).toBe(`${receipt}\n\n${safe}`);
     expect(partial.type).toBe('task_error');
-    // A failed or declined text entry is no receipt either.
-    const failed = settle([
-      ...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }, { success: false }), ...run,
-    ], `${M}{"status":"done"}\n${unproven}\n${safe}`, locale);
-    expect(JSON.stringify(failed)).not.toContain(unproven);
+    const label = locale === 'zh' ? '发票号' : 'Invoice number';
+    for (const before of [
+      // A failed entry, an entry never read back, a value Neo did not type and a secure field prove nothing.
+      [...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }, { success: false }), ...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-2041' })],
+      makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }),
+      [...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }), ...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-9999' })],
+      [...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }), ...readWindow(OTHER_PID, { fieldLabel: label, fieldValue: 'INV-2041' })],
+      [...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }),
+        ...makeStep('mcp__cua-driver__get_window_state', WIN9, { output: `- [1] AXSecureTextField = "INV-2041" (${label})` })],
+    ]) {
+      const terminal = settle([...before, ...run], `${M}{"status":"done"}\n${unproven}\n${safe}`, locale);
+      expect(JSON.stringify(terminal)).not.toContain(unproven);
+      expect(terminal.data.sensitiveStepReport).toContain(safe);
+    }
   });
 
   it.each(['Insert', 'Enter code'])('keeps the selected control label “%s” next to a hand-back', (label) => {
