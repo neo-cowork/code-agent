@@ -37,9 +37,18 @@ function truncate(text: string, maxChars: number): string {
 const CONTEXT_RE = /^(?:you are\b|your role\b|(?:current )?(?:working directory|directory|workspace)\b|cwd\b|你是|你现在是|你的角色|(?:当前)?工作(?:目录|区|空间)|可用工具|工具说明|available tools\b|tools?\s*[:：])/i;
 const TOOL_DESCRIPTION_RE = /\b(?:tool|capability)\b.*\b(?:registered|available|named|called|supports)\b|(?:工具|能力).*(?:名为|叫做|已注册|可用于)/i;
 const LABEL_RE = /^(?:requirements?|constraints?|instructions?|steps?|files?|rules?|notes?|context|(?:硬性|具体|任务)?要求|注意事项|步骤|文件|背景|约束|限制|只读)\s*(?:[:：]|$)/i;
-// Only match a whole introduction. A colon can also end a useful job description.
-const ZH_LEAD_IN_RE = /^请?(?:严格)?(?:按(?:照)?|完成|执行|遵循)?(?:以下|下列|如下)(?:的)?(?:任务|步骤|操作|指令|要求)(?:执行|操作)?[:：]$/;
-const EN_LEAD_IN_RE = /^(?:please )?(?:follow |complete |perform |execute )?(?:these|the following) (?:steps|tasks?|instructions)(?: exactly)?[:：]$/i;
+// A heading made entirely of instructions about how to carry out a task
+// has no objective. Keep the original wording if any subject matter remains.
+const ZH_INSTRUCTION_RE = /请|你的|是|说明|严格|依次|按顺序|原样|在后台|按照?|完成|执行|遵循|以下|下列|如下|的|任务|步骤|操作|指令|要求/g;
+const EN_INSTRUCTION_RE = /\b(?:please|your|is|exactly|in order|word for word|in the background|follow|complete|perform|execute|do|these|the following|steps?|tasks?|instructions?)\b/gi;
+
+function isGenericHeading(sentence: string): boolean {
+  if (!/[:：]$/.test(sentence)) return false;
+  const heading = sentence.slice(0, -1);
+  const remaining = heading.replace(ZH_INSTRUCTION_RE, '').replace(EN_INSTRUCTION_RE, '');
+  return !/[\p{L}\p{N}]/u.test(remaining);
+}
+
 const BARE_TOOL_RE = /(?<![\w./-])(?:Read|Write|Edit|Grep|Glob|Bash)(?![\w/-]|\.\w)/g;
 const COMMAND_RE = /(?:^|\s)(?:[$>]\s|--[\w-]+|(?:bash|sh|curl|python3?|node|cat|ls|git|npm|echo|grep|rm|sed|awk)\s+)|\w+\s*=\s*\S|[|&]{2}/;
 const UNKNOWN_TOOL_RE = /\b(?:[Uu]se|[Cc]all|named)\s+[A-Z][a-z]+[A-Z]\w*/;
@@ -88,7 +97,7 @@ export function toPlainTaskGoal(brief: string, maxChars = DEFAULT_MAX_CHARS, fal
       .replace(/\s+/g, ' ').replace(/\s+([，。！？；：、,.!?;:])/g, '$1').trim();
     if (!/[\p{L}\p{N}]/u.test(sentence) || RULE_SENTENCE_RE.test(sentence)
       || CONTEXT_RE.test(sentence) || TOOL_DESCRIPTION_RE.test(sentence) || LABEL_RE.test(sentence)
-      || ZH_LEAD_IN_RE.test(sentence) || EN_LEAD_IN_RE.test(sentence)) continue;
+      || isGenericHeading(sentence)) continue;
 
     const canLabel = first ? fallbackLanguage : undefined;
     first = false;
