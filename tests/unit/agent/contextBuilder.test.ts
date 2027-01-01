@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { withScheduledPromptClock } from '../../../src/host/prompts/promptClock';
 import { formatTodayAnchor } from '../../../src/shared/todayAnchor';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -157,6 +158,42 @@ describe('buildComputerUseBlock — 验证信号独立性', () => {
       delete process.env.CODE_AGENT_ENABLE_CUA;
     }
   });
+
+  it('foreground runtime mode widens native teaching to Mac-app how-to requests with menu and not-open rules', async () => {
+    vi.stubEnv('CODE_AGENT_ENABLE_CUA', '1');
+    vi.stubEnv('CODE_AGENT_CUA_STATE_V2', undefined);
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    try {
+      const { buildRuntimeModeBlock, buildComputerUseBlock } = await import(
+        '../../../src/host/agent/messageHandling/contextBuilder'
+      );
+      const fg = buildRuntimeModeBlock(process.cwd(), true);
+      expect(fg).toContain('in an app on this Mac');
+      expect(fg).toContain('do not answer from memory');
+      expect(fg).toContain('click that app window to bring it to the front');
+      expect(fg).toContain('delegate_task');
+      expect(fg).toContain('General questions (cooking, languages, concepts)');
+      expect(fg).toContain('questions about Neo itself');
+      expect(fg).toContain('web pages');
+      expect(fg).toContain('app is not open');
+      for (const block of [fg, buildComputerUseBlock()]) {
+        expect(block).toContain('if list_windows shows no window of that app, stop and report');
+        expect(block).toContain('Point directly at the control for the requested command itself');
+        expect(block).toContain('If that control sits in a menu');
+        expect(block).toContain('menu title first');
+        expect(block).toContain('frame and window_bounds are both screen coordinates; never add one to the other');
+        expect(block).toContain('If the mark was not shown, describe the control in words');
+        expect(block).toContain('exact on-screen UI labels verbatim');
+        expect(block).toContain('express the returned relative position in the user’s language');
+        expect(block).toContain('do not echo English position phrases into non-English replies');
+        expect(block).toContain('do not recompute it from frame or window_bounds');
+        expect(block).toContain('in both the hand-off and the reply');
+        expect(block).toContain('Use the returned location as the only direction in the background result, task summary and final reply');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 // ============================================================================
@@ -225,9 +262,32 @@ describe('env local date agrees with the system today anchor', () => {
     expect(dateLine()).toBe("Today's date: 2026-12-15 (Tuesday)");
     vi.setSystemTime(new Date(after));
     const next = dateLine();
+    expect(__getContextCacheSizesForTest().environmentBlock).toBe(2);
+    expect(dateLine()).toBe(next);
+    expect(__getContextCacheSizesForTest().environmentBlock).toBe(2);
     expect(next).toBe("Today's date: 2026-12-16 (Wednesday)");
     expect(next).toBe(`Today's date: ${formatTodayAnchor().isoDate} (Wednesday)`);
     expect(formatTodayAnchor(new Date(), undefined, 'en').prompt).toContain('Tomorrow: 2026-12-17');
+  });
+
+  it.each([
+    ['2026-12-24T23:58:00Z', '2026-12-24 (Thursday)', '2026-12-25 (Friday)', '2026-12-26 (Saturday)', '2026-12-27 (Sunday)'],
+    ['2026-01-31T08:01:00Z', '2026-01-31 (Saturday)', '2026-02-01 (Sunday)', '2026-02-02 (Monday)', '2026-02-03 (Tuesday)'],
+    ['2026-12-31T08:01:00Z', '2026-12-31 (Thursday)', '2027-01-01 (Friday)', '2027-01-02 (Saturday)', '2027-01-03 (Sunday)'],
+    ['2026-03-08T08:01:00Z', '2026-03-08 (Sunday)', '2026-03-09 (Monday)', '2026-03-10 (Tuesday)', '2026-03-11 (Wednesday)'],
+    ['2026-11-01T07:01:00Z', '2026-11-01 (Sunday)', '2026-11-02 (Monday)', '2026-11-03 (Tuesday)', '2026-11-04 (Wednesday)'],
+  ])('anchors local relative dates at %s including in a scheduled clock', (instant, today, tomorrow, plusTwo, plusThree) => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(instant));
+    const prompt = withScheduledPromptClock('Pacific/Kiritimati', () =>
+      injectWorkingDirectoryContext('BASE', process.cwd(), false));
+    expect(prompt).toContain(`Host clock for local tool inputs only (use the scheduled date for the report):\nToday's date: ${today}`);
+    const line = prompt.split('\n').find((entry) => entry.startsWith('Local relative dates:'));
+    expect(line).toContain(`Today (今天): ${today}`);
+    expect(line).toContain(`Tomorrow (明天): ${tomorrow}`);
+    expect(line).toContain(`Day after tomorrow (后天): ${plusTwo}`);
+    expect(line).toContain(`Three days from today (大后天): ${plusThree}`);
   });
 
   it('keeps same-day bytes stable from 00:01 to 23:58 across UTC midnight', () => {

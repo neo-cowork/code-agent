@@ -32,6 +32,7 @@ import { goToExpertThread, prepareExpertThread } from '../../../utils/inviteExpe
 import { resolveAgentErrorCopy, WAKE_CARD_CHECK_ACCOUNT_CATEGORIES } from './AgentErrorCard';
 import { MODEL_OVERRIDE_CHANGE_EVENT, OPEN_MODEL_SWITCHER_EVENT } from '../../StatusBar/ModelSwitcher';
 import { hasCalendarSource } from './roleWakeSources';
+import { RoleFirstWakeStateContext } from './roleFirstWakeStateContext';
 import { RoleWakeProposalsCard } from './RoleWakeProposalsCard';
 import { PendingThinkingLine } from './ThinkingDigestBanner';
 
@@ -55,6 +56,7 @@ interface RoleFirstWakeCardProps {
   /** 确认刚成功、快照还没回来时先显示进行中，避免空一拍。 */
   expectLive?: boolean;
   onDismissed?: () => void;
+  onWakeStateChange?: (state: RoleFirstWakeSnapshot['state'] | undefined) => void;
 }
 
 function isActiveState(state: RoleFirstWakeSnapshot['state'] | undefined): boolean {
@@ -70,6 +72,7 @@ const RoleFirstWakeCardBody: React.FC<RoleFirstWakeCardProps> = ({
   framed = false,
   expectLive = false,
   onDismissed,
+  onWakeStateChange,
 }) => {
   const { t, language } = useI18n();
   const copy = t.roleFirstWake;
@@ -142,6 +145,11 @@ const RoleFirstWakeCardBody: React.FC<RoleFirstWakeCardProps> = ({
   useEffect(() => {
     if (snapshot === null || snapshot?.state === 'skipped') onDismissedRef.current?.();
   }, [snapshot]);
+
+  // Visibility stays true when a running wake turns into an introduction.
+  useEffect(() => {
+    onWakeStateChange?.(snapshot?.state);
+  }, [onWakeStateChange, snapshot?.state]);
 
   const live = snapshot ?? (expectLive ? 'optimistic' : null);
   const visible = !dismissed && snapshot !== null && snapshot?.state !== 'skipped' && Boolean(live);
@@ -436,7 +444,7 @@ export function resolveBannerRoleId(
   return typeof roleId === 'string' && roleId ? roleId : undefined;
 }
 
-/** 当前会话是某专家的主 thread 时，把同一张卡放在对话顶部。 */
+/** 当前会话是某专家的主 thread 时，把同一张卡放在对话顶部。其他会话里正由某位专家作答时，只放它建议的新角色。 */
 export const RoleFirstWakeThreadBanner: React.FC<{
   /** 空会话欢迎页已承接同一批 wake proposals 时，不在顶部重复渲染。 */
   suppressWakeProposals?: boolean;
@@ -445,12 +453,18 @@ export const RoleFirstWakeThreadBanner: React.FC<{
   const currentSession = useSessionStore((state) => (
     state.sessions.find((session) => session.id === state.currentSessionId)
   ));
+  const [wakeState, setWakeState] = useState<RoleFirstWakeSnapshot['state']>();
   const roleId = resolveBannerRoleId(currentSession);
-  if (!currentSessionId || !roleId) return null;
+  const speakingRoleId = useAppStore((state) => state.activeAgentId);
+  if (!currentSessionId) return null;
+  if (!roleId) {
+    return speakingRoleId && !suppressWakeProposals
+      ? <RoleWakeProposalsCard roleId={speakingRoleId} framed newRolesOnly /> : null;
+  }
   return (
-    <>
-      <RoleFirstWakeCard roleId={roleId} framed />
+    <RoleFirstWakeStateContext.Provider value={wakeState}>
+      <RoleFirstWakeCard roleId={roleId} framed onWakeStateChange={setWakeState} />
       {!suppressWakeProposals && <RoleWakeProposalsCard roleId={roleId} framed />}
-    </>
+    </RoleFirstWakeStateContext.Provider>
   );
 };

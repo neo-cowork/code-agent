@@ -21,6 +21,8 @@ vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => ({
 }));
 
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
+import { listRoleMemoryCandidates, reviewRoleMemoryCandidate, writeScopedMemoryWithGuard } from '../../../src/host/memory/scopedManualGuard';
+import { getRoleMemoriesDir, getRoleMemoryIndexPath } from '../../../src/host/services/roleAssets/roleAssetPaths';
 import { registerRolesHandlers } from '../../../src/host/ipc/roles.ipc';
 import { readScopedMemory, writeScopedMemory } from '../../../src/host/services/roleAssets/roleAssetService';
 
@@ -105,6 +107,63 @@ describe('roles memory source through public IPC with real scoped files and SQLi
       expect(await readScopedMemory(target, entry.filename)).toContain('Keep successful save.');
       expect(state.warn).toHaveBeenCalledWith('Manual role memory journal append failed (memory write kept)', { roleId, filename: entry.filename, reason: 'append unavailable' });
     } finally { spy.mockRestore(); }
+  });
+
+  it('rotates the previous skill on manual edit, journals restore, and guards it against automatic overwrite', async () => {
+    const filename = 'skill_schedule.md';
+    const key = `role:${roleId}:${filename}`;
+    const payload = { roleId, filename };
+    const read = () => readScopedMemory(target, filename);
+    const automatic = (content: string) => writeScopedMemoryWithGuard({
+      target, entry: { ...entry, filename, content }, journal: { actor: 'role_wake' },
+    });
+    await automatic('First agenda');
+    const first = await read();
+    await automatic('Second agenda');
+    const second = await read();
+    expect(await call('readSkillDiff', payload)).toMatchObject({ data: { previous: first, current: second } });
+    expect(await call('updateMemory', { ...entry, ...payload, content: 'Manual agenda' })).toMatchObject({ success: true });
+    const manual = await read();
+    expect(await call('readSkillDiff', payload)).toMatchObject({ data: { previous: second, current: manual } });
+    expect(await call('restoreSkillVersion', payload)).toMatchObject({ success: true });
+    expect(await read()).toBe(second);
+    const restored = database.listMemoryJournal({ entryId: key })[0];
+    expect(restored).toMatchObject({ actor: 'user_manual', operation: 'update' });
+    expect(JSON.parse(restored.beforeContent!).content).toBe('Manual agenda');
+    expect(JSON.parse(restored.afterContent!).content).toBe('Second agenda');
+    expect((await automatic('New proposal')).outcome).toBe('diverted-to-candidate');
+    expect(await read()).toBe(second);
+    expect(await call('hasSkillHistory', payload)).toMatchObject({ data: false });
+    const [candidate] = (await listRoleMemoryCandidates(roleId)).get(filename)!;
+    expect(await reviewRoleMemoryCandidate({ roleId, candidateId: candidate.candidateId, decision: 'approve' }))
+      .toMatchObject({ ok: true });
+    expect(await call('readSkillDiff', payload)).toMatchObject({ data: { previous: second, current: await read() } });
+    expect(await read()).toContain('New proposal');
+    expect(await call('deleteMemory', payload)).toMatchObject({ success: true });
+    await expect(fs.stat(path.join(getRoleMemoriesDir(roleId), '.history', filename))).rejects.toMatchObject({ code: 'ENOENT' });
+    await automatic('Fresh agenda');
+    expect(await call('hasSkillHistory', payload)).toMatchObject({ data: false });
+  });
+
+  it('replaces the wake attribution on restore and rolls back if journal publication is lost', async () => {
+    const filename = 'skill_report.md';
+    const key = `role:${roleId}:${filename}`;
+    const payload = { roleId, filename };
+    await writeScopedMemory(target, { ...entry, filename });
+    const previous = await readScopedMemory(target, filename);
+    await writeScopedMemory(target, { ...entry, filename, description: 'Costs', content: 'Estimate costs.' });
+    append('role_wake', key);
+    const before = await readScopedMemory(target, filename);
+    const index = await fs.readFile(getRoleMemoryIndexPath(roleId), 'utf8');
+    const spy = vi.spyOn(database, 'appendFileMemoryJournal').mockImplementationOnce(() => undefined);
+    try {
+      expect(await call('restoreSkillVersion', payload)).toMatchObject({ success: false });
+      expect(await readScopedMemory(target, filename)).toBe(before);
+      expect(await fs.readFile(getRoleMemoryIndexPath(roleId), 'utf8')).toBe(index);
+    } finally { spy.mockRestore(); }
+    expect(await call('restoreSkillVersion', payload)).toMatchObject({ success: true });
+    expect(await readScopedMemory(target, filename)).toBe(previous);
+    expect((await detail()).memories.find(m => m.filename === filename)?.lastChange?.actor).toBe('user_manual');
   });
 
   it('a rejected save appends no journal row', async () => {

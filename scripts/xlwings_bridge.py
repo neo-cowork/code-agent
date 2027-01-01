@@ -11,13 +11,19 @@ xlwings Bridge - Excel 自动化桥接脚本
 - list_sheets: 列出所有工作表
 - create_chart: 创建图表
 
-依赖: pip install xlwings
+依赖: Neo 托管环境中的 xlwings
 """
 
 import sys
 import json
 import argparse
 from typing import Any, Dict, List, Optional
+
+def _exception_failure(exc):
+    # Preserve localized library details and filenames in an ASCII diagnostic.
+    detail = str(exc).encode('ascii', 'backslashreplace').decode()
+    return {'success': False, 'error': f'{type(exc).__name__}: {detail}'}
+
 
 def check_xlwings() -> bool:
     """检查 xlwings 是否可用"""
@@ -38,6 +44,21 @@ def check_excel() -> bool:
     except Exception:
         return False
 
+def _no_workbook():
+    return {"success": False, "code": "EXCEL_NO_OPEN_WORKBOOK", "error": "No workbook is open in Excel"}
+
+
+def _resolve_workbook(xw, file_path):
+    if not file_path:
+        return xw.books.active, False
+
+    # Book(path) can attach to a workbook in any Excel instance. xlwings
+    # compares Book wrappers by app and name, even across separate lookups.
+    existing = [book for app in xw.apps for book in app.books]
+    workbook = xw.Book(file_path)
+    return workbook, workbook not in existing
+
+
 def read_range(
     file_path: Optional[str] = None,
     sheet: Optional[str] = None,
@@ -48,12 +69,9 @@ def read_range(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return _no_workbook()
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
         rng = ws.range(range_addr)
@@ -80,13 +98,12 @@ def read_range(
             "cols": rng.columns.count
         }
 
-        # 如果是打开的文件，不关闭
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def write_range(
     file_path: Optional[str] = None,
@@ -99,12 +116,9 @@ def write_range(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return _no_workbook()
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
         ws.range(range_addr).value = data
@@ -119,12 +133,12 @@ def write_range(
             "sheet": ws.name
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def run_macro(
     file_path: Optional[str] = None,
@@ -135,12 +149,9 @@ def run_macro(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return _no_workbook()
 
         macro = wb.macro(macro_name)
 
@@ -156,12 +167,12 @@ def run_macro(
             "workbook": wb.name
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def get_active_info() -> Dict[str, Any]:
     """获取当前活动工作簿信息"""
@@ -170,7 +181,7 @@ def get_active_info() -> Dict[str, Any]:
     try:
         wb = xw.books.active
         if wb is None:
-            return {"success": False, "error": "没有打开的工作簿"}
+            return _no_workbook()
 
         sheets_info = []
         for ws in wb.sheets:
@@ -190,19 +201,16 @@ def get_active_info() -> Dict[str, Any]:
             "active_sheet": wb.sheets.active.name
         }
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def list_sheets(file_path: Optional[str] = None) -> Dict[str, Any]:
     """列出所有工作表"""
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return _no_workbook()
 
         sheets = [ws.name for ws in wb.sheets]
 
@@ -213,12 +221,12 @@ def list_sheets(file_path: Optional[str] = None) -> Dict[str, Any]:
             "count": len(sheets)
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def create_chart(
     file_path: Optional[str] = None,
@@ -232,12 +240,9 @@ def create_chart(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return _no_workbook()
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
 
@@ -273,12 +278,12 @@ def create_chart(
             "data_range": data_range
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _exception_failure(e)
 
 def main():
     parser = argparse.ArgumentParser(description="xlwings Bridge")
@@ -291,6 +296,7 @@ def main():
     # 环境检查
     if args.check:
         result = {
+            "success": True,
             "xlwings_available": check_xlwings(),
             "excel_available": check_excel() if check_xlwings() else False
         }
@@ -298,7 +304,7 @@ def main():
         return
 
     if not args.operation:
-        print(json.dumps({"success": False, "error": "未指定操作"}))
+        print(json.dumps({"success": False, "error": "No operation specified"}))
         return
 
     # 解析参数
@@ -316,7 +322,7 @@ def main():
 
     op_func = operations.get(args.operation)
     if not op_func:
-        print(json.dumps({"success": False, "error": f"未知操作: {args.operation}"}))
+        print(json.dumps({"success": False, "error": f"Unknown operation: {args.operation!a}"}))
         return
 
     result = op_func(**params)

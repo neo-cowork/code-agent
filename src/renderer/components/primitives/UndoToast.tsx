@@ -2,7 +2,12 @@
 // UndoToast - 底部居中浮动提示，支持撤销操作
 // ============================================================================
 
-import React, { useEffect, useState } from 'react';
+import React, { useSyncExternalStore, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+const subscribeNoop = () => () => {};
+const useClientPortalReady = () => useSyncExternalStore(subscribeNoop, () => typeof document !== 'undefined', () => false);
+
 import { useI18n } from '../../hooks/useI18n';
 import { Z_LAYERS } from '../../styles/zLayers';
 
@@ -61,7 +66,7 @@ export const UndoToast: React.FC<UndoToastProps> = ({
     onUndo();
   };
 
-  return (
+  const tree = (
     <div
       className={`fixed ${bottomClass} left-1/2 max-w-sm -translate-x-1/2 transition-all duration-200 ${
         visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
@@ -86,4 +91,6 @@ export const UndoToast: React.FC<UndoToastProps> = ({
       </div>
     </div>
   );
+
+  return useClientPortalReady() ? createPortal(tree, document.body) : tree;
 };

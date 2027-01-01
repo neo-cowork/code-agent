@@ -1,8 +1,11 @@
+import { isUserRequest } from '../../../model/userRequest';
 import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 import { normalizeBackgroundTaskReportText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
+import { createHandoffTailStreamFilter } from '../../../handoff/handoffStream';
+import type { RoleChatProposal } from '../../../services/roleAssets/roleChatProposal';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
 import { isLimitHandoff } from '../maxStepsFallback';
 import { createNarrationHold } from '../narrationSuppression';
@@ -17,6 +20,51 @@ import { extractUserRequestText } from '../../../agent/messageHandling/converter
 import { logger, type ContextAssemblyCtx } from './shared';
 import { emitAssistantMessageDelta } from './inferenceArtifactRepair';
 import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from './systemContextStack';
+
+/** Joins what a stream held back before it broke with what came next, which finishes the block or writes it again. */
+function resumeBlock(proposal: RoleChatProposal, brokenOff: string, next: string): string {
+  return next.toLowerCase().includes(proposal.openTag) ? next : brokenOff + next;
+}
+
+/**
+ * The finished reply only takes the held text back when the two read as one: a whole block, or a code
+ * fence that closes. Otherwise the model answered afresh, and joining them would swallow that answer.
+ */
+function finishResume(proposal: RoleChatProposal, brokenOff: string, next: string): string {
+  if (!brokenOff) return next;
+  const joined = resumeBlock(proposal, brokenOff, next);
+  if (joined === next) return next;
+  if (!joined.toLowerCase().startsWith(proposal.openTag)) return joined.split('```').length % 2 === 1 ? joined : next;
+  const end = joined.indexOf('```', proposal.openTag.length);
+  if (end < 0) return next;
+  try {
+    JSON.parse(joined.slice(proposal.openTag.length, end));
+    return joined;
+  } catch {
+    return next;
+  }
+}
+
+async function takeProposal(proposal: RoleChatProposal, response: ModelResponse, brokenOff: string): Promise<ModelResponse> {
+  const parts = response.contentParts ?? [];
+  const written = response.content || parts.map((part) => part.type === 'text' ? part.text : '').join('');
+  const content = await proposal.takeFrom(finishResume(proposal, brokenOff, written), Boolean(response.toolCalls?.length));
+  if (content === written) return response;
+  // Parts keep their place among the tool calls unless they no longer add up to the reply.
+  const cleaned = parts.map((part) => part.type === 'text' ? { ...part, text: proposal.replaceBlock(part.text) } : part)
+    .filter((part) => part.type !== 'text' || part.text.trim());
+  const squash = (text: string) => text.replace(/\s+/g, '');
+  const inPlace = squash(cleaned.map((part) => part.type === 'text' ? part.text : '').join('')) === squash(content);
+  const contentParts = inPlace ? cleaned
+    : [...(content ? [{ type: 'text' as const, text: content }] : []), ...cleaned.filter((part) => part.type !== 'text')];
+  // The raw provider output repeats the reply. Without it the next request is built from content and toolCalls.
+  const responsesOutput = response.responsesOutput?.filter((item) => (item as { type?: unknown } | null)?.type === 'compaction');
+  return {
+    ...response, content,
+    ...(response.contentParts ? { contentParts } : {}),
+    ...(response.responsesOutput ? { responsesOutput: responsesOutput?.length ? responsesOutput : undefined } : {}),
+  };
+}
 
 export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: ModelMessage[], inferenceAbortController: AbortController) {
   // Reset partial content accumulator for this inference call
@@ -41,6 +89,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   };
   const hostReply = ctx.runtime.turn.activeSkillInvocation?.hostReply;
   let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
+  let commandCenterLocale: 'en' | 'zh' = 'zh';
   // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
   // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
   // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
@@ -48,7 +97,16 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
   const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
 
-  const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
+  const showContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
+  // A new-role suggestion is for the host. Keep it out of deltas, snapshots and partials left by Stop.
+  const roleChatProposal = ctx.runtime.roleChatProposal;
+  const proposalFilter = roleChatProposal && createHandoffTailStreamFilter(showContent, [roleChatProposal.openTag]);
+  const pushContent = (text: string) => {
+    if (!proposalFilter) return showContent(text);
+    noteStreamProgress(ctx.runtime.sessionId);
+    proposalFilter.push(text);
+  };
+  let brokenOff = '';
   // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
   const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
   const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
@@ -90,10 +148,11 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       if (wake) noteStreamThinking(ctx.runtime.sessionId);
       else emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
     } else if (chunk.type === 'tool_call_start') {
-      const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
+      const latestUserMessage = modelMessages.findLast(isUserRequest);
+      commandCenterLocale = getConfigService()?.getSettings?.()?.ui?.language ?? 'zh';
       commandCenterPreannounce = emitCommandCenterToolStart({
         toolName: chunk.toolCall?.name,
-        locale: getConfigService().getSettings().ui?.language ?? 'zh',
+        locale: commandCenterLocale,
         commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
         streamedContent: ctx.runtime.turn.lastStreamedContent,
         existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
@@ -153,6 +212,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       // 续写 delta，续答另起一段不 append 拼缝（D2）。UI 信号是刀 4，这里只落库。
       closePendingStreamedToolCalls(chunk.error || 'stream interrupted');
       closeWakeSegment(true);
+      if (roleChatProposal && proposalFilter) brokenOff = resumeBlock(roleChatProposal, brokenOff, proposalFilter.breakOff());
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, `断流续接：${chunk.error ?? 'unknown'}`);
     } else if (chunk.type === 'reconnecting') {
       // ADR-068 刀 4（D5 UI 信号）：断流续接中——同一轮回答不重置 turn（voiceCall
@@ -208,7 +268,9 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     },
-    async finish(response: ModelResponse): Promise<ModelResponse> {
+    async finish(raw: ModelResponse): Promise<ModelResponse> {
+      proposalFilter?.flush();
+      const response = roleChatProposal ? await takeProposal(roleChatProposal, raw, brokenOff) : raw;
       if (hostReply) {
         if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled && !ctx.runtime.turn.needsReinference) {
           ctx.runtime.turn.appendStreamedContent(hostReply);
@@ -220,7 +282,23 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
       }
       if (!holdContent && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
-      return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
+      return finishCommandCenterPreannounce(
+        response,
+        commandCenterPreannounce,
+        extractUserRequestText(modelMessages.findLast(isUserRequest)),
+        ctx.runtime.turn,
+        ctx.runtime.messages,
+        ctx.runtime.persistMessage,
+        {
+          locale: commandCenterLocale,
+          emitExtra: (delta) => {
+            if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled) {
+              ctx.runtime.turn.appendStreamedContent(delta);
+              emitAssistantMessageDelta(ctx, 'content', delta);
+            }
+          },
+        },
+      );
     },
   };
 }

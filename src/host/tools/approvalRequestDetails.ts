@@ -16,11 +16,15 @@ import { resolveFileTargetKind } from '../permissions/fileTargetKind';
 import { computeDeleteImpact } from './deleteImpact';
 import { getSandboxManager } from '../sandbox';
 import { computeLedgerArgsSurvival } from '../agent/parkedApprovalSurvival';
+import { getConfirmationGate } from '../agent/confirmationGate';
 import {
   resolveOsSandboxDecision,
   type OsSandboxPermissionMode,
 } from '../sandbox/osSandboxPolicy';
 import { isBashToolName } from './toolNames';
+import { canParkUnstartedNativeWrite, parkUnstartedNativeWrite } from '../agent/runtime/envBlockedTurn';
+import { observeNativeAutomation } from '../permissions/envAssist/nativeToolPermission';
+import { withConnectorReconnectGuidance } from './dispatch/connectorReconnectGuidance';
 
 interface ApprovalRequestDetailsInputs {
   params: Record<string, unknown>;
@@ -36,8 +40,9 @@ interface ApprovalRequestDetailsInputs {
   deterministicAskReason: string | undefined;
   bashWorkingDirectory: string;
   effectiveSessionId: string | undefined;
+  effectiveRunId: string | undefined;
   approvalQuoteMessageId: string | undefined;
-  options: Pick<ToolContext, 'currentToolCallId'>;
+  options: Pick<ToolContext, 'currentToolCallId' | 'sourceMessageId' | 'abortSignal'>;
   cuaSensitiveStep: CuaSensitiveStep | null;
   exactCommandTarget: string | null | undefined;
   folderGrant: string | undefined;
@@ -71,6 +76,7 @@ export async function decorateApprovalRequest(
     deterministicAskReason,
     bashWorkingDirectory,
     effectiveSessionId,
+    effectiveRunId,
     approvalQuoteMessageId,
     options,
     cuaSensitiveStep,
@@ -104,7 +110,17 @@ export async function decorateApprovalRequest(
     const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
     try {
-      Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
+      const enriched = await calendarApprovalDetails(executionToolName, params);
+      Object.assign(permissionRequest.details, enriched);
+      // 补齐快照 title/calendar/时间后立即重建 preview，覆写 toolExecutor 在 decorateApprovalRequest 前预挂的初始 confirmationPreview，
+      // 确保 calendar_delete_event / calendar_update_event 不残留旧 UID/Event ID。
+      if (Object.keys(enriched).length > 0) {
+        const rebuilt = getConfirmationGate().buildPreview(
+          executionToolName,
+          permissionRequest.details as Record<string, unknown>,
+        );
+        if (rebuilt) permissionRequest.details.preview = rebuilt;
+      }
     } catch (error) {
       // 要改 / 删的日程找不到：不弹一张说不清是哪条的卡，直接让模型重新 list_events
       return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error), metadata: { code: 'CALENDAR_EVENT_NOT_FOUND' } } };
@@ -112,14 +128,32 @@ export async function decorateApprovalRequest(
   }
   if (executionToolName === 'reminders_update' || executionToolName === 'reminders_delete') {
     if (executionToolName === 'reminders_delete') { delete permissionRequest.details.title; delete permissionRequest.details.remind_at_ms; }
-    const { remindersApprovalDetails, remindersAwaitingPermissionResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
+    const { remindersApprovalDetails, remindersAutomationFailureResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
     // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
-    try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
-    catch (error) {
-      return { kind: 'early', result: remindersAwaitingPermissionResult(executionToolName, error)
-        ?? { success: false, error: error instanceof Error ? error.message : String(error) } };
+    const previewSignal = options.abortSignal ?? new AbortController().signal;
+    const canParkPreview = canParkUnstartedNativeWrite(effectiveRunId);
+    const preview = await observeNativeAutomation(executionToolName, effectiveRunId, previewSignal, async () => {
+      try {
+        return { ok: true as const, details: await remindersApprovalDetails(executionToolName, params, canParkPreview) };
+      } catch (error) {
+        const permission = remindersAutomationFailureResult(executionToolName, error);
+        return permission
+          ? { ok: false as const, code: permission.code, permission, error }
+          : { ok: false as const, error };
+      }
+    }, canParkPreview);
+    if (preview.ok) {
+      Object.assign(permissionRequest.details, preview.details);
+    } else if (!('permission' in preview) || !preview.permission) {
+      return { kind: 'early', result: { success: false, error: preview.error instanceof Error ? preview.error.message : String(preview.error) } };
+    } else {
+      const failure = withConnectorReconnectGuidance(executionToolName, preview.permission);
+      if (failure.ok) throw new Error('Unexpected successful Reminders permission result', { cause: preview.error });
+      await parkUnstartedNativeWrite({ toolName: executionToolName, code: failure.code, runId: effectiveRunId, toolCallId: options.currentToolCallId,
+        sourceMessageId: options.sourceMessageId ?? approvalQuoteMessageId, signal: options.abortSignal });
+      return { kind: 'early', result: { success: false, error: failure.error, userMessage: failure.userMessage, metadata: { ...failure.meta, code: failure.code } } };
     }
   }
   // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。

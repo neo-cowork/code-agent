@@ -620,12 +620,12 @@ export interface CronJobExecution {
   flatFee?: true;
   /** Trigger descriptor: why this run happened (event runs only). */
   trigger?: CronExecutionTrigger;
-  /** Result-push outcome when a push target is configured and nothing failed: pushed, or why nothing was sent. Not a failure. */
+  /** Result-push outcome: acknowledged, unconfirmed, intentionally skipped, or no destination configured. */
   pushNote?: CronPushNote;
 }
 
 export const CRON_PUSH_NOTES = [
-  'pushed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
+  'pushed', 'delivery-unconfirmed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round', 'no_delivery_channel',
 ] as const;
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 
@@ -643,9 +643,32 @@ export interface UnattendedApprovalDenial {
   code: string;
 }
 
-type DeniedApprovalReplayStatus = 'succeeded' | 'failed';
+export type CronApprovalContinuationState =
+  | 'waiting_for_run'
+  | 'running'
+  | 'finished'
+  | 'stopped'
+  | 'declined';
 
-/** Supplementary outcome persisted on the execution record after one-shot replay. */
+export type CronApprovalContinuationStopReason =
+  | 'run_ended'
+  | 'working_directory_unavailable'
+  | 'expert_unavailable'
+  | 'budget_exhausted'
+  | 'interrupted_by_restart'
+  | 'send_failed'
+  | 'step_unavailable'
+  | 'stopped_midway'
+  | 'continuation_failed';
+
+type DeniedApprovalReplayStatus =
+  | 'waiting_for_run'
+  | 'continuing'
+  | 'succeeded'
+  | 'failed'
+  | 'declined';
+
+/** Supplementary outcome persisted on the execution record after late approval & continuation. */
 export interface DeniedApprovalReplayResult {
   approvalId: string;
   tool: string;
@@ -653,6 +676,9 @@ export interface DeniedApprovalReplayResult {
   executedAt: number;
   output?: string;
   error?: string;
+  continuationState?: CronApprovalContinuationState;
+  continuationSummary?: string;
+  continuationReason?: string;
 }
 
 type DeniedApprovalReplayUnavailableReason =
@@ -661,11 +687,17 @@ type DeniedApprovalReplayUnavailableReason =
   | 'args_unavailable'
   | 'ledger_missing'
   | 'fingerprint_mismatch'
-  | 'working_directory_unavailable';
+  | 'working_directory_unavailable'
+  | 'expert_unavailable'
+  | 'budget_exhausted'
+  | 'run_ended';
 
 export type DeniedApprovalReplayOutcome =
+  | { status: 'queued'; replay: DeniedApprovalReplayResult }
+  | { status: 'continuing'; replay: DeniedApprovalReplayResult }
   | { status: 'executed'; replay: DeniedApprovalReplayResult }
   | { status: 'already_replayed'; replay?: DeniedApprovalReplayResult }
+  | { status: 'declined'; replay?: DeniedApprovalReplayResult }
   | { status: 'unavailable'; reason: DeniedApprovalReplayUnavailableReason };
 
 /**

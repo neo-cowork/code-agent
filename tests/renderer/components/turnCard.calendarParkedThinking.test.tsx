@@ -60,7 +60,7 @@ describe('calendar 157s perm_calendars park excludes parked wait from ThinkingDi
   beforeEach(() => {
     vi.useFakeTimers();
     useAppStore.setState({
-      disclosureLevel: 'standard',
+      disclosureLevel: 'advanced',
       language: 'zh',
       processingSessionIds: new Set(),
       isProcessing: false,
@@ -272,19 +272,25 @@ describe('calendar 157s perm_calendars park excludes parked wait from ThinkingDi
     renderTurn(messages, false);
     const zhThinking = thinkingLabel();
     const zhHeader = screen.getByTestId('tool-group-head-label').textContent ?? '';
+    expect(screen.getByText(FINAL_REPLY)).toBeTruthy();
+    cleanup();
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
+    renderTurn(messages, false);
     const zhWorked = screen.getByRole('button', { name: /用时/ }).textContent ?? '';
     process.stdout.write(`CALENDAR_REPLAY_ZH ${JSON.stringify({ zhThinking, zhHeader, zhWorked })}\n`);
     // Segment 1 (a1) ends at a1's tool_call (0ms); Segment 2 (a2-think) runs 163_000 -> 167_000 = 4s (non-overlapping, preserved!).
     expect(zhThinking).toBe('思考 4s · 2 段');
     expect(zhHeader).toBe('日历 · 查询了日程');
     expect(zhWorked).toBe('用时 8 秒');
-    expect(screen.getByText(FINAL_REPLY)).toBeTruthy();
 
     cleanup();
-    useAppStore.setState({ language: 'en' });
+    useAppStore.setState({ disclosureLevel: 'advanced', language: 'en' });
     renderTurn(messages, false);
     const enThinking = thinkingLabel();
     const enHeader = screen.getByTestId('tool-group-head-label').textContent ?? '';
+    cleanup();
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'en' });
+    renderTurn(messages, false);
     const enWorked = screen.getByRole('button', { name: /Worked for/ }).textContent ?? '';
     process.stdout.write(`CALENDAR_REPLAY_EN ${JSON.stringify({ enThinking, enHeader, enWorked })}\n`);
     expect(enThinking).toBe('Thought for 4s · 2 segments');

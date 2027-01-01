@@ -19,6 +19,7 @@ import {
   parseHttpErrorMessage, parseHttpErrorCode,
 } from './httpResponse';
 import { IPC_CHANNELS, SKILL_CHANNELS } from '../../shared/ipc';
+import { SKILL_DRAFT_NAME_CONFLICT } from '../../shared/skillDraftConflict';
 import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import { getRendererInstanceId } from './rendererInstanceId';
 import { createBackgroundRunAdmissions } from './backgroundRunAdmissions';
@@ -746,7 +747,8 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
               // skill caution「待确认」信封同理原样透传（不是传输故障），见 helper 注释。
-              if ((channel === SKILL_CHANNELS.DRAFT_CONFIRM && json.error === 'DEMO_TRIAL_REQUIRED') ||
+              if ((channel === SKILL_CHANNELS.DRAFT_CONFIRM &&
+                  (json.error === 'DEMO_TRIAL_REQUIRED' || json.error === 'DEMO_RECORDING_GAPS' || json.error === SKILL_DRAFT_NAME_CONFLICT)) ||
                   isSkillCautionConfirmationEnvelope(json)) {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }

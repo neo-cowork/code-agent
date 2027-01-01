@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test';
-import base from './playwright.e2e.config';
+import { sharedE2eConfig as base } from './playwright.e2e.config';
 
 // 定时任务确认卡的版式回归：捆绑 Chromium、固定草案，不需要模型或云端服务。
 export default defineConfig(base, {

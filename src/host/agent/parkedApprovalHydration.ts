@@ -1,3 +1,4 @@
+import { resolveParkedTask, watchParkedTask } from '../services/commandCenter/parkedTaskResult';
 import { watchRestoredWake } from '../services/roleAssets/roleWakeStartupRecovery';
 // ============================================================================
 // 停车审批的重启收口（D0 上报的 host 根因，2026-07-27）
@@ -26,10 +27,11 @@ import { RESTART_ORIGIN_PREFIX } from '../../shared/i18n/restartOriginPrefix';
 import { createLogger } from '../services/infra/logger';
 import {
   classifyParkedToolApprovalForSurvival,
+  hasConsistentParkedApprovalRef,
   describeParkedApprovalClosure,
   parseParkedApprovalPayload,
 } from './parkedApprovalSurvival';
-import { closeSessionParkedRun } from './parkedApprovalRunClosure';
+import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
 import { rejectLedgerToolApproval, type LedgerToolExecutionPorts } from '../runtime/ledgerToolExecution';
 
 const logger = createLogger('ParkedApprovalHydration');
@@ -135,11 +137,25 @@ export function hydrateApprovalGatesAtBoot(
       survivors.push(row.id);
       if (verdict.wake) {
         watchRestoredWake(repo, row.id, verdict.wake.runId, (payload?.requestedAt ?? now) + INTERACTION_TIMEOUTS.PARKED_APPROVAL);
-        // A concurrent claim must never be replaced with a fresh pending row.
-        const displayTool = RESTART_ORIGIN_PREFIX + (payload?.displayTool ?? payload?.tool ?? '').replace(RESTART_ORIGIN_PREFIX_RUN, '');
-        repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
-          .run(JSON.stringify({ ...payload, displayTool }), row.id, row.payloadJson);
-      } else markSurvivorRestartOrigin(repo, row, payload);
+      }
+      if (!verdict.wake && sessionId) {
+        const deadline = (payload?.requestedAt ?? row.submittedAt) + INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+        watchParkedTask(repo, row.id, deadline, now, () => {
+          const at = Date.now();
+          try {
+            if (!repo.resolve({ id: row.id, status: 'rejected', resolvedAt: at,
+              feedback: 'Auto-rejected after restart: expired_after_restart_24h' })) return;
+            void resolveParkedTask(repo, row, 'closed');
+            const repository = getRunRepository();
+            if (repository && !sessionHasPendingToolApproval(repo, sessionId)) {
+              void closeSessionParkedRun(repository, sessionId, at, row.submittedAt);
+            }
+          } catch (error) {
+            logger.warn('Could not expire restored approval', { reason: 'parked_expiry_failed', requestId: row.id, error });
+          }
+        });
+      }
+      markSurvivorRestartOrigin(repo, row, payload);
       if (sessionId) {
         survivingSessions.add(sessionId);
         parkSessionDurableRuns(sessionId, now);
@@ -155,6 +171,7 @@ export function hydrateApprovalGatesAtBoot(
       resolvedAt: now,
     });
     parked += changes;
+    if (changes > 0) void resolveParkedTask(repo, row, 'closed');
     if (changes > 0 && verdict.reason === 'run_ended_after_restart') {
       logger.warn('Voided parked approval of unattended run after restart', {
         requestId: row.id,
@@ -164,7 +181,7 @@ export function hydrateApprovalGatesAtBoot(
       });
     }
     // A button request ends with its card. It owns neither a root run nor a tool result.
-    if (changes > 0 && sessionId && !payload?.outsideAgentTurn) {
+    if (changes > 0 && sessionId && !payload?.outsideAgentTurn && hasConsistentParkedApprovalRef(payload)) {
       const requestedAt = payload?.requestedAt ?? row.submittedAt;
       closedSessions.set(sessionId, Math.min(closedSessions.get(sessionId) ?? requestedAt, requestedAt));
       // 台账可读且 toolCall 还悬空时补一条 denied 结果（rejectLedgerToolApproval 按稳定消息 id 幂等）。
@@ -300,15 +317,9 @@ function markSurvivorRestartOrigin(
   const tool = payload?.displayTool ?? payload?.tool ?? '';
   const marked = `${RESTART_ORIGIN_PREFIX}${tool.replace(RESTART_ORIGIN_PREFIX_RUN, '')}`;
   try {
-    repo.insert({
-      id: row.id,
-      kind: 'tool_approval',
-      agentId: row.agentId,
-      agentName: row.agentName,
-      coordinatorId: row.coordinatorId,
-      payload: { ...payload, displayTool: marked },
-      submittedAt: row.submittedAt,
-    });
+    // A claim by another host can land after the boot scan. Only update the title of the same pending snapshot.
+    repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
+      .run(JSON.stringify({ ...payload, displayTool: marked }), row.id, row.payloadJson);
   } catch (err) {
     logger.warn(`Failed to mark surviving parked approval ${row.id}`, err);
   }
@@ -413,6 +424,7 @@ export function closeDeadParkedApproval(requestId: string, now: number = Date.no
     resolvedAt: now,
   });
   if (changes > 0) {
+    void resolveParkedTask(repo, row, 'closed');
     logger.warn('Parked approval rejected on dead resolve', { requestId, kind: row.kind });
     return true;
   }

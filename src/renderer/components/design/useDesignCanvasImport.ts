@@ -10,11 +10,13 @@ import type { CanvasImageNode } from './designCanvasTypes';
 import { loadImageDims, nextVariantNodeId } from './useDesignCanvasGeneration';
 import { placeCanvasNode } from './canvasPlacement';
 
-function readFileAsDataUrl(file: File): Promise<string> {
+class FileReadError extends Error {}
+
+function readFileAsDataUrl(file: File, readErrMsg: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.onerror = () => reject(new FileReadError(readErrMsg));
     reader.readAsDataURL(file);
   });
 }
@@ -50,7 +52,7 @@ export function useDesignCanvasImport(): {
       // 逐张导入（用索引避免同毫秒 id 冲突）。
       for (let i = 0; i < images.length; i++) {
         const file = images[i];
-        const dataUrl = await readFileAsDataUrl(file);
+        const dataUrl = await readFileAsDataUrl(file, t.designCanvas.errReadFileFailed);
         const assetRel = `${DESIGN_WORKSPACE.CANVAS_ASSETS_DIR}/import-${Date.now()}-${i}.${extFromType(file.type)}`;
         const assetAbs = `${runDir}/${assetRel}`;
         const res = await window.domainAPI?.invoke<{ path: string }>(
@@ -84,7 +86,11 @@ export function useDesignCanvasImport(): {
       useDesignCanvasStore.getState().setGenerating(false);
     } catch (e) {
       useDesignCanvasStore.getState().setGenerating(false);
-      useDesignCanvasStore.getState().setError(e instanceof Error ? e.message : t.design.errDispatch);
+      if (e instanceof FileReadError) {
+        useDesignCanvasStore.getState().setErrorDetail({ code: 'errReadFileFailed' });
+      } else {
+        useDesignCanvasStore.getState().setError(e instanceof Error ? e.message : t.design.errDispatch);
+      }
     }
   }, [t]);
 

@@ -17,12 +17,14 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RoleFirstWakeSnapshot, RolePanelEntry } from '../../../src/shared/contract/roleAssets';
+import type { RoleFirstWakeSnapshot, RolePanelEntry, RoleWakeProposal } from '../../../src/shared/contract/roleAssets';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import ipcService from '../../../src/renderer/services/ipcService';
 
 const listRoles = vi.fn<() => Promise<RolePanelEntry[]>>();
-const listWakeProposals = vi.fn<(roleId: string) => Promise<Array<{ title: string; prompt: string }>>>();
+const listWakeProposals = vi.fn<(roleId: string) => Promise<RoleWakeProposal[]>>();
 const acceptWakeProposal = vi.fn<(roleId: string, title: string) => Promise<{ prompt: string } | null>>();
 const dismissWakeProposal = vi.fn<(roleId: string, title: string) => Promise<{ success: boolean }>>();
 const getFirstWake = vi.fn<(roleId: string) => Promise<RoleFirstWakeSnapshot | null>>();
@@ -88,6 +90,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useAppStore.setState({ language: 'zh' });
   useAppStore.setState({ firstWakeCardRoleId: null });
   useSessionStore.setState({ currentSessionId: null, sessions: [] });
@@ -167,6 +170,60 @@ describe('专家空会话：标题写专家名，不再说「继续上次的会�
 });
 
 describe('专家空会话的起手卡：只摆角色既有数据，最多四张', () => {
+  it('refreshes mixed welcome cards once without reviving a dismissed role on scheduled completion', async () => {
+    const listeners = new Set<() => void>();
+    vi.spyOn(ipcService, 'on').mockImplementation((channel, callback) => {
+      const listener = callback as () => void;
+      if (channel === IPC_CHANNELS.CRON_EXECUTION_SETTLED) listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    const settle = () => act(async () => { listeners.forEach(listener => listener()); });
+    const role: RoleWakeProposal = {
+      kind: 'create_role', title: '报价跟进',
+      draft: { name: '采购助理', responsibilities: '跟踪报价', initialRoutine: '每周核对交期' },
+    };
+    const brief = { title: '研究简报', prompt: '起草简报' };
+    const next = { title: '拟定访谈提纲', prompt: '起草提纲' };
+    listRoles.mockResolvedValue([{ ...ROLE, quickPrompts: ['开场一', '开场二', '开场三'] }]);
+    listWakeProposals.mockResolvedValue([role, brief]);
+    const current = expertThreadSession();
+    useSessionStore.setState({ currentSessionId: current.id, sessions: [current] as never });
+    render(<>
+      <RoleFirstWakeThreadBanner suppressWakeProposals />
+      <NewSessionWelcome onFillDraft={vi.fn()} onSend={vi.fn()} session={current} />
+    </>);
+    expect(await screen.findAllByText(role.title)).toHaveLength(1);
+    expect(screen.getAllByText(brief.title)).toHaveLength(1);
+    expect(screen.queryByText('开场三')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '先不' }));
+    await waitFor(() => expect(screen.queryByText(role.title)).toBeNull());
+    expect(dismissWakeProposal).toHaveBeenCalledWith(ROLE.roleId, role.title);
+
+    listWakeProposals.mockClear().mockResolvedValue([brief, next]);
+    await settle();
+    expect(screen.queryByText(role.title)).toBeNull();
+    expect(screen.getAllByText(brief.title)).toHaveLength(1);
+    expect(screen.getAllByText(next.title)).toHaveLength(1);
+    expect(listWakeProposals).toHaveBeenCalledTimes(1);
+
+    // A later wake introduces a different role. One more list request starts before dismissal.
+    const another = { ...role, title: '安排面试', draft: {
+      name: '招聘助理', responsibilities: '联系候选人', initialRoutine: '每周整理面试日程',
+    } };
+    listWakeProposals.mockResolvedValue([brief, another]);
+    await settle();
+    expect(screen.getAllByText(another.title)).toHaveLength(1);
+    const stale = Promise.withResolvers<RoleWakeProposal[]>();
+    listWakeProposals.mockReturnValueOnce(stale.promise);
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: '先不' }));
+    await waitFor(() => expect(screen.queryByText(another.title)).toBeNull());
+    await act(async () => stale.resolve([next, another]));
+    expect(screen.queryByText(another.title)).toBeNull();
+    expect(screen.getAllByText(next.title)).toHaveLength(1);
+    expect(acceptWakeProposal).not.toHaveBeenCalled();
+  });
+
   it('welcome 已展示 wake proposal 时顶部 banner 不重复渲染', async () => {
     listRoles.mockResolvedValue([ROLE]);
     listWakeProposals.mockResolvedValue([{ title: '提议甲', prompt: '提议甲的委托' }]);

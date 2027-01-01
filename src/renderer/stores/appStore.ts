@@ -111,6 +111,16 @@ const ALL_SETTINGS_FOCUS_CLEARED = { ...SETTINGS_MODAL_FOCUS_CLEARED, settingsCa
 
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
+// 通知和审批卡使用同一个终态投影，不依赖两个 IPC 监听器的执行顺序。
+export function selectPermissionsAfterForegroundEnd(state: AppState, sessionId: string) {
+  return buildForegroundRunEndState(
+    state,
+    sessionId,
+    GLOBAL_PERMISSION_REQUEST_SESSION_ID,
+    (runId) => useBackgroundTaskStore.getState().tasks.find((task) => task.id === runId || task.runId === runId)?.status,
+  );
+}
+
 // Default model config — 引用 shared/constants.ts 常量
 const defaultModelConfig: ModelConfig = {
   provider: DEFAULT_PROVIDER,
@@ -874,12 +884,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // 归后台 run，宿主侧在前台 run 结束后仍 pending，要留给用户点
   // （N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。
   clearForegroundPermissionRequestsForSession: (sessionId) =>
-    set((state) => buildForegroundRunEndState(
-      state,
-      sessionId,
-      GLOBAL_PERMISSION_REQUEST_SESSION_ID,
-      (runId) => useBackgroundTaskStore.getState().tasks.find((task) => task.id === runId || task.runId === runId)?.status,
-    )),
+    set((state) => selectPermissionsAfterForegroundEnd(state, sessionId)),
 
   // 后台任务自己的 run 收线（subagent_run_end）：该 lane 未裁决的卡成死卡，按身份收走。
   removePermissionRequestsForBackgroundRun: (identity) =>

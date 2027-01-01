@@ -21,8 +21,8 @@ import {
 import { toRoleBoundaryRunAllowlist } from '../../../../src/host/services/roleAssets/rolePersonalization';
 import { isPlannedSessionWorkDirectory, planSessionWorkDirectory } from '../../../../src/host/config/sessionWorkDirectory';
 import { ROLE_ASSETS } from '../../../../src/shared/constants';
-import { capabilityHubZh } from '../../../../src/renderer/i18n/capabilityHub';
-import { sidebarZh } from '../../../../src/renderer/i18n/sidebar';
+import { capabilityHubEn, capabilityHubZh } from '../../../../src/renderer/i18n/capabilityHub';
+import { sidebarEn, sidebarZh } from '../../../../src/renderer/i18n/sidebar';
 
 /** none 变体指路文案必须逐字复用 UI 词条：侧栏「能力中心」+ hub 内「连接器」tab。 */
 const CONNECT_LOCATION = `${sidebarZh.sidebar.capabilityZone.capabilityHub} → ${capabilityHubZh.capabilityHub.tabConnectors}`;
@@ -290,6 +290,18 @@ describe('提示词变体', () => {
     expect(prompt).toContain('first_wake_suggestions');
     await vi.waitFor(async () => { await expect(readState('lonely-role')).resolves.toMatchObject({ state: 'completed' }); });
     expect(await readState('lonely-role')).toMatchObject({ sourcesMode: 'none', suggestions: [] });
+  });
+
+  it('uses the English connector location for an English no-source introduction', async () => {
+    mockSettings.value = { ui: { language: 'en' } };
+    harness.listCapabilities.mockResolvedValue({ items: [] });
+    await enqueueFirstWake('lonely-role-en', {
+      runner: async (input) => { harness.runnerCalls.push(input); return { finalOutput: suggestionsBlock([]) } },
+    });
+    await vi.waitFor(async () => { await expect(readState('lonely-role-en')).resolves.toMatchObject({ state: 'completed', suggestions: [] }); });
+    const prompt = harness.runnerCalls[0]!.prompt;
+    expect(prompt).toContain(`${sidebarEn.sidebar.capabilityZone.capabilityHub} → ${capabilityHubEn.capabilityHub.tabConnectors}`);
+    expect(prompt).not.toContain(CONNECT_LOCATION);
   });
 
   it('none 模式 host 硬闸：fake runner 给出 3 条建议也不采纳', async () => {
@@ -925,5 +937,141 @@ describe('默认执行器', () => {
     expect(harness.loops[0]!.maxIterations).toBe(ROLE_ASSETS.FIRST_WAKE_MAX_ITERATIONS);
 
     await vi.waitFor(async () => { await expect(readState('cli-role')).resolves.toMatchObject({ state: 'completed' }); });
+  });
+
+  it('围栏解析与落库剥离同源一致：支持前导空白/大写 FIRST_WAKE_SUGGESTIONS 与 json 建议块', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    harness.resolveAgent.mockImplementation((roleId: string) => ({ id: roleId, tools: ['Read'] }));
+    harness.sendMessage.mockResolvedValue(undefined);
+
+    const upperCaseFence = '这是首醒介绍。\n``` FIRST_WAKE_SUGGESTIONS\n[{"title":"看今日日程","prompt":"汇总今天日程"}]\n```';
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm1', role: 'user', content: 'prompt' },
+        { id: 'm2', role: 'assistant', content: upperCaseFence },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-upper-role');
+    await vi.waitFor(async () => { await expect(readState('fence-upper-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-upper-role')).toMatchObject({
+      intro: '这是首醒介绍。',
+      suggestions: [{ title: '看今日日程', prompt: '汇总今天日程' }],
+    });
+    expect(mockSessionManager.updateMessage).toHaveBeenCalledWith('m2', {
+      content: '这是首醒介绍。',
+    });
+
+    mockSessionManager.updateMessage.mockClear();
+    const spacedJsonFence = '日历已连好。\n``` JSON\n[{"title":"整理周报","prompt":"汇总本周会议"}]\n```';
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm3', role: 'user', content: 'prompt' },
+        { id: 'm4', role: 'assistant', content: spacedJsonFence },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-json-role');
+    await vi.waitFor(async () => { await expect(readState('fence-json-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-json-role')).toMatchObject({
+      intro: '日历已连好。',
+      suggestions: [{ title: '整理周报', prompt: '汇总本周会议' }],
+    });
+    expect(mockSessionManager.updateMessage).toHaveBeenCalledWith('m4', {
+      content: '日历已连好。',
+    });
+  });
+
+  it('严禁误删普通书目 JSON（含 title+author 无 prompt）与普通代码围栏', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    harness.resolveAgent.mockImplementation((roleId: string) => ({ id: roleId, tools: ['Read'] }));
+    harness.sendMessage.mockResolvedValue(undefined);
+
+    const bookJsonContent = [
+      '推荐书单如下：',
+      '```json',
+      '[{"title":"三体","author":"刘慈欣"}]',
+      '```',
+      '```',
+      '[{"title":"基地","author":"阿西莫夫"}]',
+      '```',
+    ].join('\n');
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm1', role: 'user', content: 'prompt' },
+        { id: 'm2', role: 'assistant', content: bookJsonContent },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-book-json-role');
+    await vi.waitFor(async () => { await expect(readState('fence-book-json-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-book-json-role')).toMatchObject({ suggestions: [] });
+    expect(mockSessionManager.updateMessage).not.toHaveBeenCalled();
+  });
+
+  it('未闭合 first_wake_suggestions 围栏不误删后续合法正文，且 16k 空格无回溯退化', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    harness.resolveAgent.mockImplementation((roleId: string) => ({ id: roleId, tools: ['Read'] }));
+    harness.sendMessage.mockResolvedValue(undefined);
+
+    const unclosedWithProse = [
+      '已连上日历。',
+      '```first_wake_suggestions',
+      '[{"title":"看日程","prompt":"查今天日程"}]',
+      '如果你有其他需要随时告诉我。',
+    ].join('\n');
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm1', role: 'user', content: 'prompt' },
+        { id: 'm2', role: 'assistant', content: unclosedWithProse },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-unclosed-prose-role');
+    await vi.waitFor(async () => { await expect(readState('fence-unclosed-prose-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-unclosed-prose-role')).toMatchObject({
+      suggestions: [{ title: '看日程', prompt: '查今天日程' }],
+    });
+    expect(mockSessionManager.updateMessage).toHaveBeenCalledWith('m2', {
+      content: '已连上日历。\n如果你有其他需要随时告诉我。',
+    });
+
+    mockSessionManager.updateMessage.mockClear();
+    const stressOutput = `已就绪。\n\`\`\`${' '.repeat(16_000)}json\n[{"title":"书名","author":"作者"}]\n\`\`\``;
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [{ id: 'm3', role: 'assistant', content: stressOutput }],
+    }));
+
+    const startedAt = performance.now();
+    await enqueueFirstWake('fence-redos-role');
+    await vi.waitFor(async () => { await expect(readState('fence-redos-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(mockSessionManager.updateMessage).not.toHaveBeenCalled();
+  });
+
+  it('I3: 末条助手消息无建议块时绝不向前误删历史助手消息', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    harness.resolveAgent.mockImplementation((roleId: string) => ({ id: roleId, tools: ['Read'] }));
+    harness.sendMessage.mockResolvedValue(undefined);
+    mockSessionManager.updateMessage.mockClear();
+
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm1', role: 'user', content: 'prompt' },
+        { id: 'm2', role: 'assistant', content: '历史示例：\n```json\n[{"title":"旧示例","prompt":"旧提示"}]\n```' },
+        { id: 'm3', role: 'assistant', content: '已就绪，随时告诉我你需要整理的事项。\r\n' },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-last-msg-only-role');
+    await vi.waitFor(async () => { await expect(readState('fence-last-msg-only-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-last-msg-only-role')).toMatchObject({ suggestions: [] });
+    expect(mockSessionManager.updateMessage).not.toHaveBeenCalled();
   });
 });

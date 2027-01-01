@@ -84,6 +84,44 @@ describe('EnvAssistCard', () => {
     expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.calendar + t.env.askAgain);
     expect(screen.queryByRole('button')).toBeNull();
   });
+  it.each(['zh', 'en'] as const)('renders Photos automation card across prompt, denied, and resolved states (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    const allow: EnvAssistNotice = {
+      ...notice,
+      id: 'run|perm_automation|photos',
+      class: 'perm_automation',
+      target: { id: 'photos', labelKey: 'env.target.photos' },
+      sentenceKey: 'env.sentence.photos',
+      action: { kind: 'request_grant', labelKey: 'env.allow.photos', payload: { pane: 'automation' } },
+    };
+    const denied: EnvAssistNotice = {
+      ...allow,
+      updatedAt: 2,
+      sentenceKey: 'env.sentence.photosDenied',
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane: 'automation' } },
+    };
+    const granted: EnvAssistNotice = {
+      ...denied,
+      updatedAt: 3,
+      phase: 'resolved',
+      doneKey: 'env.done.photos',
+      action: undefined,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (action === 'getAvailability'
+      ? { available: true }
+      : action === 'act'
+        ? { status: 'checked', outcome: { status: 'denied' }, notice: denied }
+        : { status: 'checked' }));
+    render(<EnvAssistCard notice={allow} />);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')?.textContent).toBe(t.env.sentence.photos);
+    fireEvent.click(await screen.findByRole('button', { name: t.env.allow.photos }));
+    expect((await screen.findByRole('button', { name: t.env.allow.openSettings }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')?.textContent).toBe(t.env.sentence.photosDenied + t.env.askAgainAfterAllowing);
+    act(() => useEnvAssistStore.getState().report(granted));
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.photos + t.env.askAgain);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
   it('a card resolved elsewhere while the chat missed the broadcast (settings page open) turns done on remount, no button', async () => {
     const resolved: EnvAssistNotice = { ...notice, phase: 'resolved', doneKey: 'env.done.calendar', updatedAt: 2, action: undefined };
     mocks.invoke.mockImplementation(async (_domain, action) => action === 'getAvailability' ? { available: true }
@@ -103,6 +141,28 @@ describe('EnvAssistCard', () => {
     fireEvent.click(await screen.findByRole('button'));
     await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
     expect(screen.getByTestId('env-assist-card').textContent).toBe('要看你的日程，需要你允许 Neo 访问「日历」。');
+  });
+  it.each([
+    ['still open, so nothing reads through it', { status: 'unavailable', reason: 'probe_unavailable:automation:native_error' }],
+    ['not answered yet', { status: 'undecided' }],
+  ] as const)('keeps the button and the focus recheck after a request whose system dialog is %s', async (_case, outcome) => {
+    // 2026-12-26 real run: the card button raised the macOS dialog and the click came back with no answer. Retiring the
+    // card then left the parked run with no way to pick up the later Allow.
+    const allow: EnvAssistNotice = { ...notice, target: { id: 'mail', labelKey: 'env.target.mail' }, sentenceKey: 'env.sentence.mail',
+      parkedToolCallId: 'call',
+      action: { kind: 'request_grant', labelKey: 'env.allow.mail', payload: { pane: 'automation' } } };
+    const accepted = { status: 'checked', outcome };
+    mocks.invoke.mockImplementation(async (_domain, action) => action === 'getAvailability' ? { available: true }
+      : action === 'act' ? accepted : { status: 'checked' });
+    render(<EnvAssistCard notice={allow} />);
+    fireEvent.click(await screen.findByRole('button', { name: zh.env.allow.mail }));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act',
+      { noticeId: allow.id, actionKind: 'request_grant', payload: { pane: 'automation' } }));
+    await waitFor(() => expect((screen.getByRole('button', { name: zh.env.allow.mail }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(zh.env.sentence.mail);
+    mocks.invoke.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'recheck', { noticeId: allow.id });
   });
   it.each([['zh', '已允许 Neo 访问「日历」。'], ['en', 'Neo can now access Calendar.']] as const)('a resolved notice shows the done sentence and no button, also after reload (%s)', async (language, done) => {
     mocks.language = language;
@@ -151,7 +211,7 @@ describe('EnvAssistCard', () => {
     mocks.language = language;
     const t = language === 'zh' ? zh : en;
     const helperScreenNotice: EnvAssistNotice = {
-      ...notice, id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
+      ...notice, updatedAt: Date.now(), id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
       target: { id: 'helperScreen', labelKey: 'env.target.helperScreen' }, sentenceKey: 'env.sentence.helperScreen',
       action: { kind: 'request_grant', labelKey: 'env.allow.helperScreen', payload: { pane: 'screenCapture' } },
     };
@@ -192,6 +252,26 @@ describe('EnvAssistCard', () => {
     expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
     useSessionStore.setState({ sessions: [] });
   });
+  it.each(['zh', 'en'] as const)('replaces the parked promise at the notice deadline (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    vi.useFakeTimers();
+    try {
+      const durableResume = { runId: 'run', interruptCause: 'env_blocked' };
+      useSessionStore.setState({ sessions: [{ id: 'session', durableResume }] as never });
+      const card = render(<EnvAssistCard notice={{ ...notice, updatedAt: Date.now() - 150_000 }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(449_999); });
+      expect(card.container.textContent).toContain(t.env.autoResume);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(card.container.textContent).not.toContain(t.env.autoResume);
+      expect(card.container.textContent).toContain(t.env.returnAfterAllow);
+      card.unmount();
+    } finally {
+      vi.useRealTimers();
+      useSessionStore.setState({ sessions: [] });
+    }
+  });
+
   // N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT：停车等授权的那一轮，卡上说清「允许后会自动接着做」，
   // 输入框上方不再另起一行重复；不属于停车 run 的卡（不会自动续做的失败路径）不许这么说。
   it.each(['zh', 'en'] as const)('says the task picks back up by itself only for the parked run (%s)', async (language) => {
@@ -200,12 +280,24 @@ describe('EnvAssistCard', () => {
     const parked = { runId: 'run', mode: 'continue', interruptCause: 'env_blocked', autoResumeCount: 0, maxAutoResumeCount: 3, canContinue: true,
       envBlocked: { class: 'perm_automation', target: 'calendar', toolCallId: 'c1' } };
     useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: parked }] as never });
-    const { unmount } = render(<EnvAssistCard notice={notice} />);
+    const allow: EnvAssistNotice = {
+      ...notice, updatedAt: Date.now(), parkedToolCallId: 'c1',
+      action: { kind: 'request_grant', labelKey: 'env.allow.calendar', payload: { pane: 'calendars' } },
+    };
+    const { unmount, rerender } = render(<EnvAssistCard notice={allow} />);
+    await screen.findByRole('button');
     expect(screen.getByTestId('env-assist-card').textContent).toContain(`${t.env.sentence.calendar}${t.env.autoResume}`);
+    expect(screen.getByText(t.env.hiddenWindow)).toBeTruthy();
+    rerender(<EnvAssistCard notice={{ ...allow, sentenceKey: 'env.sentence.calendarDenied' }} />);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
+    rerender(<EnvAssistCard notice={{ ...allow, phase: 'resolved', doneKey: 'env.done.calendar' }} />);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
     unmount();
     useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: { ...parked, runId: 'other' } }] as never });
-    render(<EnvAssistCard notice={notice} />);
+    render(<EnvAssistCard notice={allow} />);
+    await screen.findByRole('button');
     expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
     useSessionStore.setState({ sessions: [] });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
   });

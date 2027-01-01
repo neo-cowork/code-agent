@@ -6,6 +6,8 @@ import {
   type RunInterruptCause,
   type RunStatus,
 } from '../../shared/contract/durableRun';
+import { SESSION_COMMAND_TASK_INTERRUPTED_REASON } from '../../shared/constants/sessionCommandCenter';
+import { getBackgroundTaskLedger } from '../task/backgroundTaskLedger';
 import { wakeIdentity } from '../agent/wakeRejoin';
 import type { DurableResumeState, SessionStatus, SessionOrigin } from '../../shared/contract/session';
 import { isDurableResumeQueued } from '../runtime/durableRecoveryQueueState';
@@ -34,6 +36,8 @@ export interface DurableRunView {
   terminal: boolean;
   abandonedParked?: true;
   sessionFailedAfterChild?: true;
+  interruptedCommandChild?: true;
+  settledCommandChild?: 'completed' | 'error' | 'cancelled';
   attempt?: number;
   updatedAt?: number;
   interruptCause?: RunInterruptCause;
@@ -91,6 +95,22 @@ export class DurableRunReadService {
     if (consumer === 'session_replay' && this.hasActionablePendingInput) {
       view.hasActionablePendingInput = this.hasActionablePendingInput(sessionId);
     }
+    // A replay opened before lease expiry otherwise hydrates a streaming turn
+    // that stays busy even after the deferred close. Never change run ownership.
+    if (consumer === 'session_replay' && run.parentRunId && !view.hasActionablePendingInput
+      && (run.status === 'running' || run.status === 'recovering' || run.status === 'waiting'
+        || (run.status === 'cancelled' && run.terminal?.reason === 'parked_approval_closed'))) {
+      const task = getBackgroundTaskLedger().getTask(run.runId);
+      if (task?.sessionId === sessionId && task.kind === 'session_command_task'
+        && task.status === 'failed' && task.failure?.reason === SESSION_COMMAND_TASK_INTERRUPTED_REASON) {
+        view.interruptedCommandChild = true;
+      } else if (task?.sessionId === sessionId && task.kind === 'session_command_task'
+        && task.source === 'session_command_center'
+        && (task.metadata?.parkedApprovalSettled === true || run.terminal?.reason === 'parked_approval_closed')
+        && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled')) {
+        view.settledCommandChild = task.status === 'failed' ? 'error' : task.status;
+      }
+    }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
   }
 
@@ -102,8 +122,12 @@ export class DurableRunReadService {
     return this.read('native_control', sessionId, legacy);
   }
 
-  async hasActiveSessionRoot(sessionId: string): Promise<boolean | undefined> {
+  /** excludeParked: a root that is paused, or stopped until the user continues, does not count. */
+  async hasActiveSessionRoot(sessionId: string, options?: { excludeParked?: boolean }): Promise<boolean | undefined> {
     const root = await this.reader?.getLatestActiveRootBySession?.(sessionId);
+    if (root && options?.excludeParked) {
+      return root.status !== 'paused' && !isParkedNativeWaitingRun(mapDurableRunView('session_replay', root));
+    }
     return root === undefined ? undefined : root !== null;
   }
 
@@ -192,6 +216,8 @@ export function projectDurableRunToSessionPayload(view: DurableRunView, origin?:
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
+  if (view.settledCommandChild && !view.hasActionablePendingInput) return { status: view.settledCommandChild };
+  if (view.interruptedCommandChild && !view.hasActionablePendingInput) return { status: 'interrupted' };
   if (view.sessionFailedAfterChild) return { status: 'error' };
   // The approval card is the only valid continuation control for an expert wake.
   const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);

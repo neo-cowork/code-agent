@@ -1,0 +1,19 @@
+{
+  "id": "F02",
+  "title": "修改日程",
+  "index": {
+    "prompt": "「把评审会改到四点」",
+    "surface": "shell",
+    "automation": "none",
+    "evidence": "真机批"
+  },
+  "card": {
+    "preconditions": "surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；日历里已有带本次标记的评审会事件（挂靠脚本经同一聊天 + 审批路径先创建）。",
+    "steps": "1. 说「把评审会改到四点」。2. 审批卡点「更新」。",
+    "selectors": "`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`optionUpdate`）。",
+    "expectedUi": "卡片展示改前 / 改后时间；确认后回复写明新时间。",
+    "observable": "`tool_execution_events.tool_name='calendar_update_event'` complete success；日历事件开始时间 = 16:00。",
+    "failureLooksLike": "改成了新增一条（出现两条评审会）；改错了事件；没经审批就改。",
+    "proof": "真机批（EventKit）。"
+  }
+}

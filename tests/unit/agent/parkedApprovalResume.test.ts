@@ -130,6 +130,15 @@ describe('parked approval resume from message ledger', () => {
     });
   }
 
+  it('preserves an actual failed tool result through competing approval replies', async () => {
+    seedSurvivorRow();
+    const ports = resultPorts({ success: false, error: 'disk full' });
+    await Promise.all([resume('allow', ports), resume('allow', ports)]);
+    expect(executions).toBe(1);
+    expect(persistedMessages).toHaveLength(1);
+    expect(persistedMessages[0].toolResults).toMatchObject([{ success: false, error: 'disk full' }]);
+  });
+
   it('批准：从台账执行一次，结果消息落回原会话（稳定 id），行收口 approved', async () => {
     seedSurvivorRow();
 
@@ -362,6 +371,30 @@ describe('parked approval resume from message ledger', () => {
     const outcome = await resume('allow');
 
     expect(outcome).toEqual({ handled: false });
+    expect(executions).toBe(0);
+  });
+
+  it.each(['null', 'throw'])('preserves pending on %s message read failure', async fault => {
+    seedSurvivorRow();
+    const loadMessages = () => {
+      if (fault === 'throw') throw new Error('SQLITE_BUSY');
+      return null;
+    };
+    expect(await resume('allow', { ...buildPorts(), loadMessages })).toEqual({ handled: true, status: 'retry' });
+    expect(repo.getById('resume-1')?.status).toBe('pending');
+    expect(persistedMessages).toHaveLength(0);
+    expect(executions).toBe(0);
+    expect(await resume('allow')).toMatchObject({ status: 'executed' });
+    expect(executions).toBe(1);
+  });
+
+  it('台账开着却读失败（被锁）→ 请用户再点一次，不当成 run 已结束', async () => {
+    seedSurvivorRow();
+    const locked = { ...repo, getById: () => { throw new Error('database is locked'); } } as unknown as PendingApprovalRepository;
+
+    expect(await resumeSurvivingParkedApproval({ requestId: 'resume-1', response: 'allow', now, ports: { ...buildPorts(), repo: locked } }))
+      .toEqual({ handled: true, status: 'retry' });
+    expect(repo.getById('resume-1')?.status).toBe('pending');
     expect(executions).toBe(0);
   });
 });

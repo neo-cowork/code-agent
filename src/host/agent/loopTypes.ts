@@ -104,6 +104,8 @@ export interface AgentLoopConfig {
   unattendedTurn?: boolean;
   /** runRegistration === auxiliary. */
   auxiliaryRun?: boolean;
+  /** See AgentRunOptions.approvedStepFiles. */
+  approvedStepFiles?: readonly string[];
   /** Original request for helper display names in an auxiliary run; never a permission input. */
   spawnNamingUserPrompt?: string;
   /**
@@ -279,6 +281,7 @@ export interface ModelToolCall {
  */
 export interface ModelMessage {
   role: string;
+  delegatedToolImages?: boolean;
   content: string | MessageContent[];
   /** assistant 消息的结构化工具调用 */
   toolCalls?: ModelToolCall[];

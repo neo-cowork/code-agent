@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import {
   buildE2ELocalAgentModelResponse,
   shouldUseE2ELocalAgentModelForMessages,
@@ -7,6 +8,8 @@ import {
 import type { ModelConfig, ToolDefinition } from '../../../src/shared/contract';
 import { ASK_USER_QUESTION_DECLINED_OUTPUT } from '../../../src/shared/contract/askUserQuestion';
 import type { ModelMessage } from '../../../src/host/model/types';
+
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn(() => 'zh') }));
 
 const config: ModelConfig = {
   provider: 'openai',
@@ -91,6 +94,45 @@ const wakeNoopTool: ToolDefinition = {
 };
 
 describe('e2eLocalAgentModel', () => {
+  it.each([
+    ['zh', '三周询价', '安排专人跟进供应商', '供应商联络员', '追踪供应商报价和交付承诺', '每周核对待回复的报价',
+      '每周五核对待回复的报价', '改为下午', '每周五下午核对待回复的报价'],
+    ['en', 'Three weeks of quote requests', 'Assign a dedicated supplier liaison', 'Supplier Liaison',
+      'Track supplier quotes and delivery commitments', 'Check outstanding quotes weekly',
+      'Check outstanding quotes every Friday', 'Move it to the afternoon', 'Check outstanding quotes every Friday afternoon'],
+  ] as const)('localizes the %s wake proposal and revision', (locale, evidence, title, name, responsibilities, initialRoutine, friday, revision, afternoon) => {
+    const respond = (content: string) => {
+      vi.mocked(getHostUiLocale).mockReturnValueOnce(locale);
+      return buildE2ELocalAgentModelResponse([{ role: 'user', content }], [], config, undefined, {
+        CODE_AGENT_E2E: '1', CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1', CODE_AGENT_E2E_WAKE_ROLE: '1',
+      });
+    };
+    const proposal = respond(`wake_proposals ${evidence}`);
+    expect(proposal.type).toBe('text');
+    expect(proposal.content).toContain(JSON.stringify([{
+      kind: 'create_role', title, draft: { name, responsibilities, initialRoutine },
+    }]));
+    expect(proposal.content).toContain('<decision>');
+    const chat = respond(`<new_role_suggestion> wake_proposals ${evidence}`);
+    // In a chat the case for the role is in the block, so the host can leave it out with the card.
+    const [answer, block] = (chat.content ?? '').split('\n```wake_proposals\n');
+    const [item] = JSON.parse(block.replace('```', '')) as Array<{ reason: string }>;
+    expect(item).toEqual({ kind: 'create_role', title, reason: expect.any(String), draft: { name, responsibilities, initialRoutine } });
+    expect(proposal.content).toContain(item.reason);
+    expect(answer).toBeTruthy();
+    expect(answer).not.toContain(item.reason);
+    expect(chat.content).not.toContain('<decision>');
+    const blockOnly = locale === 'zh' ? '只写建议' : 'Suggestion only';
+    expect(respond(`<new_role_suggestion> wake_proposals ${evidence} ${blockOnly}`).content).toMatch(/^```wake_proposals\n/);
+    const prompt = `${name} ${friday}`;
+    expect(respond(prompt).toolCalls).toMatchObject([{
+      name: 'propose_role', arguments: { roleId: name, description: friday },
+    }]);
+    expect(respond(`${prompt} ${revision}`).toolCalls).toMatchObject([{
+      name: 'propose_role', arguments: { roleId: name, description: afternoon },
+    }]);
+  });
+
   it('requires both E2E env guards', () => {
     expect(shouldUseE2ELocalAgentModelForMessages([], { CODE_AGENT_E2E: '1' })).toBe(false);
     expect(shouldUseE2ELocalAgentModelForMessages([], { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' })).toBe(false);
@@ -484,6 +526,8 @@ describe('e2eLocalAgentModel', () => {
     );
     // Read 工具在场但 WRITE marker 优先：不许被默认 Read 路由截胡
     expect(first.type).toBe('tool_use');
+    expect(first.content).toBe('Writing the snapshot note through the real Write tool.');
+    expect(first.contentParts).toEqual([{ type: 'tool_call', toolCallId: 'e2e-snapshot-replay-write' }]);
     expect(first.toolCalls?.[0]).toMatchObject({
       id: 'e2e-snapshot-replay-write',
       name: 'Write',

@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { normalizeDeliverablePath, resolveClaimedPath } from '../agent/runtime/deliverablePath';
 import type { Message } from '../../shared/contract/message';
 import type { CronRunDigest } from '../../shared/cronRunDigest';
 
@@ -14,7 +16,8 @@ const FILE_READ_TOOLS = new Set(['read', 'read_file', 'readdocument', 'read_pdf'
 
 /** New run settlement only: keep model text and historical stored digests intact. */
 export function filterReadOnlyCronArtifacts(digest: CronRunDigest, context: CronRunArtifactContext): CronRunDigest {
-  const canonicalPath = (value: string): string => path.resolve(context.workingDirectory ?? '.', value);
+  const cwd = path.resolve(context.workingDirectory ?? '.');
+  const canonicalPath = (value: string): string => path.resolve(normalizeDeliverablePath(value, cwd));
   const calls = new Map(context.messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call]));
   const reads = new Set<string>((context.inputFiles ?? []).map((file) => canonicalPath(file)));
   const writes = new Set<string>();
@@ -36,15 +39,24 @@ export function filterReadOnlyCronArtifacts(digest: CronRunDigest, context: Cron
       }
     }
   }
+  const written = [...writes];
   return {
     ...digest,
-    artifacts: digest.artifacts.filter((artifact) => {
-      if (hasUntrackedShellWrite) return true;
-      if (/^[a-z][a-z\d+.-]*:\/\//i.test(artifact)) return true;
+    artifacts: digest.artifacts.flatMap((artifact) => {
+      if (/^[a-z][a-z\d+.-]*:\/\//i.test(artifact)) return [artifact];
       // Models sometimes append an explanatory parenthesis to the artifact path.
       const unquoted = artifact.replace(/^`(.*)`$/, '$1');
       const candidates = [unquoted, unquoted.replace(/\s*(?:（[^）]*）|\([^)]*\))$/, '')];
-      return !candidates.some((candidate) => reads.has(canonicalPath(candidate)) && !writes.has(canonicalPath(candidate)));
+      // Every view joins a relative name to the task folder. A file written elsewhere is stored with
+      // its full path, by the same rule that let the reply name it that way.
+      const inTaskFolder = (candidate: string): boolean => writes.has(canonicalPath(candidate))
+        || (hasUntrackedShellWrite && existsSync(canonicalPath(candidate)));
+      if (!candidates.some(inTaskFolder)) {
+        const elsewhere = candidates.map((candidate) => resolveClaimedPath(candidate, written, cwd)).find((file) => writes.has(file));
+        if (elsewhere) return [elsewhere];
+      }
+      if (hasUntrackedShellWrite) return [artifact];
+      return candidates.some((candidate) => reads.has(canonicalPath(candidate)) && !writes.has(canonicalPath(candidate))) ? [] : [artifact];
     }),
   };
 }

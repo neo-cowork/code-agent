@@ -52,22 +52,31 @@ export function hasImageReadSubject(details: {
 
 /**
  * Single-path display pipeline for DetailItem and batch picture rows: match the host place word on the original
- * entry, then mask credentials; with no host match, mask and fold workspace/home.
+ * entry, then mask credentials; with no host match, mask and apply humanizeToolPath shortening (when requested)
+ * or workspace/home folding.
  */
 export function presentApprovalPath(
   rawPath: string,
   language: Language,
   pathDisplay?: ToolPathDisplay,
   pathContext?: ApprovalPathContext,
+  options?: { shorten?: boolean },
 ): string {
   const placed = humanizeToolPath(rawPath, language, pathDisplay);
-  return placed === rawPath
-    ? formatFilePath(redactCredentialText(rawPath), pathContext)
-    : redactCredentialText(placed);
+  if (placed !== rawPath) return redactCredentialText(placed);
+  const redacted = redactCredentialText(rawPath);
+  if (options?.shorten) {
+    return humanizeToolPath(redacted, language, undefined, {
+      shorten: true,
+      workspaceRoot: pathContext?.workspaceRoot,
+      homeDir: pathContext?.homeDir,
+    });
+  }
+  return formatFilePath(redacted, pathContext);
 }
 
 /**
- * One line per path, each through the shared single-path pipeline.
+ * One line per path, each through the shared single-path pipeline with default shortening.
  * DetailItem only looks at how the joined value starts, so this runs first.
  */
 export function presentImageBatchPaths(
@@ -75,7 +84,14 @@ export function presentImageBatchPaths(
   language: Language,
   pathContext?: ApprovalPathContext,
 ): string {
-  return entries.map(({ path, display }) => presentApprovalPath(path, language, display, pathContext)).join('\n');
+  return entries
+    .map(({ path, display }) => presentApprovalPath(path, language, display, pathContext, { shorten: true }))
+    .join('\n');
+}
+
+/** Full credential-redacted lines for click-to-expand verification on batch image approvals. */
+export function presentImageBatchFullPaths(entries: readonly ImageBatchEntry[]): string {
+  return entries.map(({ path }) => redactCredentialText(path)).join('\n');
 }
 
 /** The batch question names only the count, never a path. */

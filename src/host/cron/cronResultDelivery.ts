@@ -1,3 +1,4 @@
+import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '../../shared/i18n/storedLabels';
 import { createHash } from 'node:crypto';
 import type { JevSystemOneCall } from '../../shared/constants/jevQuestions';
 import { guardLongReport, isCronPushUnchanged } from './cronPushChangeGate';
@@ -17,7 +18,7 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CronResultDelivery');
 import { guardOutboundText } from '../security/sensitiveDataGuard';
-import { saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
+import { loadCronExecutionById, reserveCronResultPush, saveCronExecution, upsertCronExecutionInMemory } from './cronPersistence';
 import { resolveCronReplyLanguage, truncateUtf8Snapshot } from './cronAgentPrompt';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { CRON_SUMMARY_TAG_PATTERN, extractCronAlertText, isIncompleteCronResult, parseCronRunDigest, stripCronOutcomeLine } from '../../shared/cronRunDigest';
@@ -26,13 +27,13 @@ import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode
 
 interface CronResultDeliveryOutcome {
   delivered: boolean;
-  /** 没有配置推送目标或内容重复时为 undefined——那不是失败，是没东西要发。 */
+  /** 仅记录实际推送失败的原因。 */
   reason?: string;
   /** 真推成功时回传用于写回 lastPushed 的去重键（按 CRON_AGENT_SNAPSHOT.MAX_BYTES 截断；≤8KB 时与发出正文一字不差）。 */
   pushedBody?: string;
   /** 观察档（N-TRIGGER-OBSERVE-MODE）：本会推送，已拦下记 would_act，什么都没发。 */
   observed?: boolean;
-  /** 配置了推送目标时的去向码（含「没推」的原因）；没配目标为 undefined。不是失败，不进 error。 */
+  /** 推送去向码（含「没推」的原因）。不是失败，不进 error。 */
   note?: CronPushNote;
 }
 
@@ -482,10 +483,11 @@ async function pushCronResult(
   executionId: string | undefined,
   targetChannel: string | undefined,
   incomplete: boolean,
-  call?: JevSystemOneCall,
-  executionSessionId?: string,
+  call: JevSystemOneCall | undefined,
+  executionSessionId: string | undefined,
+  beforeSend?: () => CronResultDeliveryOutcome | undefined,
 ): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
-  if (!targetChannel) return { delivered: false };
+  if (!targetChannel) return { delivered: false, note: 'no_delivery_channel' };
   if (!result) return { delivered: false, note: 'empty-result' };
 
   const { action } = definition;
@@ -559,14 +561,13 @@ async function pushCronResult(
       ? (result as { sessionId: string }).sessionId
       : undefined;
     const sessionId = resultSessionId || executionSessionId;
-    const sent = await channelManager.sendMessage(
-      targetAccount.id,
-      chatId,
-      guardOutboundText(body, sessionId ? { sessionId } : undefined).text,
-    );
+    const outboundText = guardOutboundText(body, sessionId ? { sessionId } : undefined).text;
+    const blocked = beforeSend?.();
+    if (blocked) return blocked;
+    const sent = await channelManager.sendMessage(targetAccount.id, chatId, outboundText);
     // 🔴 返回值必须看：原实现忽略它，发送被平台拒绝（无效 receive_id / 不在出站白名单）时
     // 表现为「任务成功、结果没到」，而无人值守场景没有人会发现。
-    if (!sent.success) return fail(`channel rejected the message: ${sent.error ?? 'unknown error'}`);
+    if (!sent.success) return fail(`channel did not confirm delivery: ${sent.error ?? 'unknown error'}`);
 
     logger.info('Job result pushed to channel', { jobId: definition.id, executionId });
     return {
@@ -599,26 +600,63 @@ export async function deliverCronResultToChannel(
   gate?: CronResultDeliverySkip,
   call?: JevSystemOneCall,
 ): Promise<CronResultDeliveryOutcome> {
-  const executionsForJob = executions.get(definition.id) ?? [];
-  const execution = executionId
-    ? executionsForJob.find((candidate) => candidate.id === executionId)
-    : undefined;
-  // Capture the actual destination before asynchronous comparison and send.
+  // Capture the destination before asynchronous comparison and channel readiness.
   const targetChannel = resolveTargetChannel(definition);
+  const execution = executionId
+    ? executions.get(definition.id)?.find((candidate) => candidate.id === executionId)
+      ?? loadCronExecutionById(executionId)
+    : undefined;
+  const readAttemptNote = (): 'pushed' | 'delivery-unconfirmed' | undefined => {
+    if (!executionId) return undefined;
+    const persisted = loadCronExecutionById(executionId);
+    const note = persisted?.jobId === definition.id ? persisted.pushNote : execution?.pushNote;
+    return note === 'pushed' || note === 'delivery-unconfirmed' ? note : undefined;
+  };
+  const readPreviousAttempt = (): CronResultDeliveryOutcome | undefined => {
+    const note = targetChannel ? readAttemptNote() : undefined;
+    return note ? { delivered: false, note } : undefined;
+  };
+  const previous = readPreviousAttempt();
+  if (previous) return previous;
+  // A send already on record stays there when the destination has since been removed.
+  if (!targetChannel && readAttemptNote()) return { delivered: false };
+
+  let attempted = false;
+  const beforeSend = executionId ? () => {
+    if (execution?.jobId !== definition.id || !reserveCronResultPush(execution)) {
+      return readPreviousAttempt() ?? { delivered: false, reason: 'could not record the result push attempt' };
+    }
+    execution.pushNote = 'delivery-unconfirmed';
+    attempted = true;
+    return undefined;
+  } : undefined;
   const { longBody, ...outcome }: CronResultDeliveryOutcome & { longBody?: string } = gate && 'skip' in gate
     ? { delivered: false, ...(targetChannel ? { note: gate.skip } : {}) }
-    : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call, execution?.sessionId);
+    : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call, execution?.sessionId, beforeSend);
+
+  if (!attempted) {
+    // A concurrent attempt may have claimed the run while this call awaited readiness.
+    const concurrent = readPreviousAttempt();
+    if (concurrent) return concurrent;
+  } else if (!outcome.delivered) {
+    // The channel's failure result can also represent an exception after acceptance.
+    outcome.note = 'delivery-unconfirmed';
+  }
+  if ((outcome.reason || outcome.note) && execution?.jobId === definition.id) {
+    if (outcome.delivered && execution.error) {
+      execution.error = execution.error.split('\n').filter((line) => !line.startsWith(CRON_RESULT_PUSH_FAILURE_PREFIX)).join('\n') || undefined;
+    }
+    if (outcome.note) execution.pushNote = outcome.note;
+    if (outcome.reason) {
+      const note = CRON_RESULT_PUSH_FAILURE_PREFIX + outcome.reason;
+      execution.error = execution.error ? `${execution.error}\n${note}` : note;
+    }
+    upsertCronExecutionInMemory(executions, execution);
+    await saveCronExecution(execution);
+  }
   if (outcome.delivered) {
     await rememberPushedBody(definition, targetChannel, outcome.pushedBody, longBody, persistence);
   }
-  if ((!outcome.reason && !outcome.note) || !execution) return outcome;
-  if (outcome.note) execution.pushNote = outcome.note;
-  if (outcome.reason) {
-    const note = `结果推送失败：${outcome.reason}`;
-    execution.error = execution.error ? `${execution.error}\n${note}` : note;
-  }
-  upsertCronExecutionInMemory(executions, execution);
-  await saveCronExecution(execution);
   return outcome;
 }
 

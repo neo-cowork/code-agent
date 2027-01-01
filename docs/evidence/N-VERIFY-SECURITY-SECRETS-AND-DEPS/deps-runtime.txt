@@ -1,0 +1,38 @@
+R 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:54Z
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const req = createRequire(process.cwd() + '/package.json');
+async function run() {
+ const desktop = path.resolve('src/host/services/desktop');
+ const runtime = req(desktop + '/audioVadRuntime.ts').loadVadRuntime(desktop);
+ if (!runtime.ok) throw Error(runtime.reason);
+ const {ort, modelPath} = runtime;
+ const loaded = Object.values(req.cache).find(entry => entry?.exports === ort);
+ const { name, version } = req(path.resolve(path.dirname(loaded.filename), '../package.json'));
+ console.log(name,version,modelPath);
+ assert.equal(version,'1.31.1');
+ const session = await ort.InferenceSession.create(modelPath);
+ const result = await session.run({
+   input:new ort.Tensor('float32',new Float32Array(512),[1,512]),
+   state:new ort.Tensor('float32',new Float32Array(256),[2,1,128]),
+   sr:new ort.Tensor('int64',BigInt64Array.of(16000n),[])
+ });
+ console.log('silence output',result.output.data[0]);
+ assert(Number.isFinite(result.output.data[0]));
+ await session.release();
+}
+run();
++ npx tsx /tmp/nv-runtime.ts
+onnxruntime-node 1.31.1 /workspace/code-agent/node_modules/avr-vad/dist/silero_vad_v5.onnx
+silence output 0.044262707233428955
+exit=0
+download 1
+curl: (22) The requested URL returned error: 403
+exit=22
+download 2
+curl: (22) The requested URL returned error: 403
+exit=22
++ env PATH=/opt/homebrew/bin:$PATH CODE_AGENT_HOME=~/work/out/nverify npx tsx scripts/acceptance/voice-fifo-vad-whisper-real.ts
+SKIP missing whisper-cli (add its bin directory to PATH) and CODE_AGENT_HOME/.cache/whisper/ggml-small-q5_1.bin
+exit=2

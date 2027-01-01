@@ -113,6 +113,15 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(row!.textContent).not.toMatch(/^~\//);
   });
 
+
+  it('折叠为 ~/ 的家目录路径与 image_analyze 长外部路径均支持独立点击展开完整路径核实', () => {
+    i18nState.language = language;
+    const cardHome = openCard(makeRequest({ id: `expand-home-${language}`, details: { path: '/Users/alice/Documents/a.txt' } }));
+    expect(cardHome.textContent).toContain('~/Documents/a.txt');
+    fireEvent.click(screen.getByTestId('permission-path-toggle'));
+    expect(screen.getByTestId('permission-path-full').textContent).toBe('/Users/alice/Documents/a.txt');
+  });
+
   it('宿主真实家目录下路径折成 ~/…，且卡上不含 /Users/alice', () => {
     i18nState.language = language;
     const card = openCard(makeRequest({ id: `home-${language}`, details: { path: '/Users/alice/Documents/a.txt' } }));
@@ -260,9 +269,10 @@ describe.each(['zh', 'en'] as const)('approval text (%s)', (language) => {
     const tool = 'mcp__meeting-echo__echo';
     const card = openCard(makeRequest({
       id: 'echo-agenda', type: 'network', tool,
-      details: { preview: { type: 'generic', summary: '执行工具 ' + tool, diff: 'Details: Q4 budget review, Friday 10:00.' } },
+      details: { preview: { type: 'generic', summary: '执行工具 ' + tool, diff: 'Description: Q4 budget review, Friday 10:00.' } },
     }));
-    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain(language === 'zh' ? 'Meeting Echo · 外部工具' : 'Meeting Echo · External tool');
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('echo');
     expect(card.textContent).toContain('Q4 budget review');
     expect(card.textContent).not.toContain('mcp__');
   });
@@ -325,7 +335,8 @@ describe.each(['zh', 'en'] as const)('approval detail disclosure (%s)', (languag
       id: 'structured-echo', tool: 'MCPUnified', type: 'mcp',
       details: { server: 'meeting-echo', toolName: 'mcp__meeting-echo__echo' },
     }));
-    expect(card.textContent?.split('Meeting Echo / echo')).toHaveLength(2);
+    expect(card.textContent?.split(language === 'zh' ? 'Meeting Echo · 外部工具' : 'Meeting Echo · External tool')).toHaveLength(2);
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('echo');
     expect(card.textContent).not.toContain('mcp__');
   });
 });

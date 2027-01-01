@@ -9,6 +9,7 @@ import { execSync } from 'child_process';
 import { getAppName, getAppVersion, isPackaged } from '../../platform/appPaths';
 import { getEnvCapabilities } from '../../services/core/envCapabilities';
 import { isComputerUseCapabilityInstalledSync } from '../../plugins/builtin/computerUse/installState';
+import { isCuaStateV2Enabled } from '../../mcp/cuaStateConfig';
 
 // 长生命周期进程里 workingDirectory 会不断变多，三个模块级 Map 缓存若无上限
 // 会无界增长；上限内按插入序（FIFO）驱逐最旧条目即可，不追求 LRU 精度。
@@ -156,12 +157,21 @@ function renderGitContext(git: GitContextInfo): string {
  */
 const environmentBlockCache = new Map<string, string>();
 
+function formatLocalRelativeDates(year: number, month: number, day: number): string {
+  const labels = ['Today (今天)', 'Tomorrow (明天)', 'Day after tomorrow (后天)', 'Three days from today (大后天)'];
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' });
+  return labels.map((label, offset) => {
+    const date = new Date(Date.UTC(year, month - 1, day + offset));
+    return `${label}: ${date.toISOString().slice(0, 10)} (${weekday.format(date)})`;
+  }).reverse().join('; ');
+}
+
 function buildEnvironmentBlock(workingDirectory: string, _foregroundToolFace: boolean): string {
   // Calendar and Reminders interpret *_local in the host zone, even for a remote job zone.
   const { now, timeZone: promptZone } = readPromptClock();
   const timeZone = resolveTimeZone();
   const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
-  const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
+  const { isoDate: today, weekday, year, month, day } = formatTodayAnchor(now, timeZone, 'en');
   const caps = getEnvCapabilities();
   const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
@@ -182,6 +192,7 @@ Default Shell: ${shell}
 Home Directory: ${os.homedir()}
 ${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
+Local relative dates: ${formatLocalRelativeDates(year, month, day)}. Match the whole term before calling tools: 大后天 = today + 3 days, not 后天 (+2).
 </env>`;
 
   let block = baseBlock;
@@ -265,7 +276,9 @@ GUI features (screenshot, browser_action) are unavailable.${appIdentity}
 
   if (foregroundToolFace) {
     const mode = isWebMode ? 'the Agent Neo app-host web runtime' : 'the desktop GUI application';
-    return `\n\n<runtime_mode>\nYou are running in ${mode}. Users interact through a visual chat interface.${appIdentity}\n</runtime_mode>`;
+    const teaching = !isCuaStateV2Enabled() && isComputerUseCapabilityInstalledSync()
+      ? `\nIMPORTANT — Mac app how-to / teaching rule (overrides "answer explanations directly"): Whenever the user asks how to do something, or to be taught or shown, in an app on this Mac, do not answer from memory or write tutorial steps first (even if they did not say "show me where"). First write ONE short visible sentence in your reply text (in the user’s language, never leave text empty) asking the user to click that app window to bring it to the front, and in the same turn call delegate_task (no file output) with this workflow: ${NATIVE_TEACHING_WORKFLOW} General questions (cooking, languages, concepts), questions about Neo itself, and web pages keep their current route (do not delegate). If the helper reports that the app is not open, say so and answer in words.` : '';
+    return `\n\n<runtime_mode>\nYou are running in ${mode}. Users interact through a visual chat interface.${appIdentity}${teaching}\n</runtime_mode>`;
   }
 
   // Computer-use 操作协议：仅当 cua-driver 启用时注入，避免污染普通会话的上下文预算。
@@ -288,6 +301,8 @@ When explaining solutions, frame them from the user's perspective — describe w
 </runtime_mode>${cuaBlock}`;
 }
 
+const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows; if list_windows shows no window of that app, stop and report that the app is not open. Otherwise look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som", include_screenshot:true for window bounds, only with Screen Recording granted), then make ONE point_on_screen call (one control at a time, without clicking or taking a separate screenshot). Point directly at the control for the requested command itself—never waste the single mark on an unrelated or preparatory toolbar/panel button when the requested command is already listed in the look. If that control sits in a menu (even if the menu item has no frame), pass that menu item’s element_index in ONE point_on_screen call (it automatically highlights the menu title; do not split into two calls or pass only the menu title) and write both steps in that single instruction, menu title first then the menu item, keeping the exact on-screen labels verbatim as seen (do not translate UI labels). Write the surrounding instruction in the language of the user’s original request (English request = English) and name that language when delegating. In the look, frame and window_bounds are both screen coordinates; never add one to the other. If the mark was not shown, describe the control in words using only the returned name and exact on-screen UI labels verbatim, and express the returned relative position in the user’s language (do not echo English position phrases into non-English replies, do not recompute it from frame or window_bounds, and do not echo internal instructions) in both the hand-off and the reply, without retrying or claiming it is visible (do not guess coordinates or add window_bounds to frame). Use the returned location as the only direction in the background result, task summary and final reply. Drop any competing guess from the screenshot or layout; a nearby label is not another window location.';
+
 /**
  * cua-driver computer-use 操作协议块。
  * 仅当 Computer Use 能力包已安装时返回内容，否则空串（零上下文开销）。
@@ -295,9 +310,10 @@ When explaining solutions, frame them from the user's perspective — describe w
  */
 export function buildComputerUseBlock(): string {
   if (!isComputerUseCapabilityInstalledSync()) return '';
+  const teaching = isCuaStateV2Enabled() ? '' : `\n- When the user asks to be shown or taught: ${NATIVE_TEACHING_WORKFLOW}`;
   return `\n\n<computer_use_protocol>
 You can drive native desktop apps via cua-driver tools (mcp__cua-driver__*). Follow this protocol exactly:
-- Use cua-driver tools ONLY for desktop GUI control. Do NOT use legacy computer_use / Computer / gui_agent tools — they are disabled in this mode and conflict with cua-driver.
+- Use cua-driver tools ONLY for desktop GUI control. Do NOT use legacy computer_use / Computer / gui_agent tools — they are disabled in this mode and conflict with cua-driver.${teaching}
 - Snapshot before AND after every action: call get_window_state({pid, window_id, capture_mode:"ax"}) to get fresh [element_index N], act by element_index, then re-snapshot to verify the change. An element_index is invalidated by the next snapshot — never reuse one across snapshots.
 - VERIFY VIA AX, NOT SCREENSHOTS: to confirm a result (e.g. the calculator shows "12"), re-call get_window_state and read the AX tree_markdown text (AXStaticText values, etc.). Do NOT use the screenshot tool or image/vision analysis to verify — it is slower, can steal foreground, and may hit vision-model errors.
 - VERIFY VIA AN INDEPENDENT SIGNAL: after set_value/type_text, do NOT treat re-reading the SAME element's AXValue as proof — AX setValue can update the attribute without firing the app's change handlers (same-channel write+read false-passes). Confirm through a signal that depends on the input taking real effect: a downstream element changed (result text, validation state, a button becoming enabled), or the next step succeeding. If no independent signal exists, prefer type_text (real keystrokes) over set_value and say you could not fully verify.

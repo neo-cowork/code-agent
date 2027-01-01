@@ -39,4 +39,23 @@ describe('backgroundTaskLabel', () => {
     expect(backgroundTaskLabel(task('提炼合同关键条款'), languages.en)).toBe('Background assistant');
     expect(backgroundTaskLabel(task('Extract and summarize contract.pdf'), languages.en)).toBe('Extract and summarize contract.pdf');
   });
+  it('humanizes internal tool names in generated titles while preserving user-typed titles and literal paths', () => {
+    expect(backgroundTaskLabel(
+      task('核对周报数据：read_xlsx、mcp__acme-crm__close_deal、MemoryWrite'),
+      languages.zh,
+    )).toBe('核对周报数据：读取表格、Acme Crm · 外部工具、保存到记忆');
+    expect(backgroundTaskLabel(
+      task('Check weekly totals with read_xlsx, mcp__acme-crm__close_deal and MemoryWrite'),
+      languages.en,
+    )).toBe('Check weekly totals with Read spreadsheet, Acme Crm · External tool and Save to memory');
+    expect(backgroundTaskLabel(
+      task('核对 /Users/me/reports/weekly.md 的 read_xlsx 数据'),
+      languages.zh,
+    )).toBe('核对 /Users/me/reports/weekly.md 的 读取表格 数据');
+    expect(backgroundTaskLabel({
+      source: 'session_command_center',
+      title: 'Check MemoryWrite in /Users/me/reports/weekly.md',
+      metadata: { titleFromUser: true },
+    }, languages.en)).toBe('Check MemoryWrite in /Users/me/reports/weekly.md');
+  });
 });

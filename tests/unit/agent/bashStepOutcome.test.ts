@@ -63,6 +63,12 @@ describe('withToolCallOutcome lastToolStep failure outcome', () => {
     expect(outcome?.lastToolStep?.notRun).toBeUndefined();
   });
 
+  it.each(['Write', 'Edit', 'Append', 'ExcelAutomate'])('marks a declined %s without adding Bash history', (tool) => {
+    const outcome = withToolCallOutcome(progressFor(tool), deniedResult());
+    expect(outcome?.lastToolStep).toEqual({ ...progressFor(tool).lastToolStep, notRun: true });
+    expect(outcome?.bashSteps).toBeUndefined();
+  });
+
   it('leaves failed unset when the same callId succeeds', () => {
     const outcome = withToolCallOutcome(progressFor('Read'), resultFor({ success: true }));
     expect(outcome?.lastToolStep?.failed).toBeUndefined();

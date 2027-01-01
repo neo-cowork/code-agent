@@ -683,3 +683,44 @@ function Start-StandalonePackagedDaemon {
   }
   throw 'Timed out waiting for standalone packaged resident daemon health'
 }
+
+function Get-ResidentStep {
+  param([string]$Id)
+  $found = @($spec.scenarios.$Scenario.steps | Where-Object { $_.id -eq $Id })
+  if ($found.Count -ne 1) { throw "Missing or duplicate step $Id" }
+  return $found[0]
+}
+
+function Save-CompletedRequest {
+  param($Task, [string]$Action)
+  $response = Invoke-WebRequest -Uri "$LoopbackStubUrl/__stub/status" -UseBasicParsing -TimeoutSec 5
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "task-request-$Action.json") -Content $response.Content
+  $status = $response.Content | ConvertFrom-Json
+  $done = @($status.completedRequests | Where-Object { $_.requestId -eq $Task.requestId -and $_.outcome -eq 'completed' })
+  if ($done.Count -ne 1) { throw "Held request did not complete for $Action" }
+  $db = Invoke-WebRequest -Uri "$LoopbackStubUrl/__stub/db-snapshot?sessionId=$($Task.sessionId)" -UseBasicParsing -TimeoutSec 5
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "task-request-$Action-run.json") -Content $db.Content
+}
+
+function Save-ColdIdentity {
+  param([string]$Label, [int]$OldShell, $Previous, $Task)
+  $csv = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+  if ($LASTEXITCODE -ne 0 -or (Test-ProcessAliveInTasklist $OldShell) -or $script:residentDaemonProcess.HasExited) {
+    throw "Shell loss or daemon survival unproven at $Label"
+  }
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "tasklist-$Label.txt") -Content $csv
+  $probe = Invoke-ProductionCimProbe -TargetPid $Previous.targetPid -NonAsciiMarker $Previous.nonAsciiPath -Capture $Label
+  $lock = Get-CheckedDaemonLock -ExpectedPid $Previous.targetPid -Cim $probe -PreviousStart $Previous.parsedTimestamp
+  Write-Utf8NoBom -Path (Join-Path $diagnosticsDir "daemon-pid-$Label.json") -Content $lock
+  [void](Record-ActiveTaskRequest -Task $Task -Action $Label)
+  if (-not (Test-TaskRemainsActive $Task)) { throw "Task lost at $Label" }
+}
+
+function Assert-WorkingDaemonAttachment {
+  param([int]$ShellPid, [int]$DaemonPid)
+  $events = @(Get-ShellEventsRecords | Where-Object { [int]$_.pid -eq $ShellPid })
+  $attached = @($events | Where-Object { $_.event -eq 'desktop-shell-attached-daemon' -and [int]$_.details.daemonPid -eq $DaemonPid })
+  if ($attached.Count -ne 1 -or $script:appProcess.Id -ne $ShellPid -or $events.event -contains 'desktop-shell-process-started') {
+    throw 'New shell must attach to the working daemon without spawning a host'
+  }
+}

@@ -602,7 +602,7 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
       configService: { getApiKey: mockGetApiKey, getSettings: mockGetSettings } as never,
       runId,
     });
-    // moonshot is the only target in deepseek's chain and was already exhausted in run-s6 → no ping-pong!
+    // moonshot is exhausted in run-s6, and custom-scnet is unconfigured → no ping-pong and no last-resort pick.
     expect(pickedFromDeepseek).toBeNull();
 
     // Case C: unhealthy candidate is skipped locally with zero network probes.
