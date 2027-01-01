@@ -83,7 +83,18 @@ function localDatetimeToIso(value: string, millis: number): string {
 function formattedDatetime(raw: unknown, language: string): string {
   const date = typeof raw === 'number' || typeof raw === 'string' ? new Date(raw) : null;
   if (!date || Number.isNaN(date.getTime())) return '';
-  return formatDateTime(date, language === 'en' ? 'en' : 'zh');
+  const locale = language === 'en' ? 'en' : 'zh';
+  const absolute = formatDateTime(date, locale);
+  // Compare local calendar dates, even when a day contains 23 or 25 hours.
+  const day = new Date();
+  for (let offset = 0; offset <= 2; offset++) {
+    if (day.toDateString() === date.toDateString()) {
+      const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(offset, 'day');
+      return locale === 'zh' ? `${absolute}（${relative}）` : `${absolute} (${relative})`;
+    }
+    day.setDate(day.getDate() + 1);
+  }
+  return absolute;
 }
 
 /** 更新是局部补丁：缺失字段和查出来的快照字段不进草稿，确认时也不回传。 */

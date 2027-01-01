@@ -185,6 +185,34 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     releaseApprovalResponse('permission-reminders-no-time');
   });
 
+  it.each(['zh', 'en'] as const)('labels both local calendar rows across spring DST (%s)', (language) => {
+    state.language = language;
+    vi.stubEnv('TZ', 'America/New_York');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 2, 7, 23, 30));
+      const suffixes = language === 'zh'
+        ? ['', '（今天）', '（明天）', '（后天）', '']
+        : ['', ' (today)', ' (tomorrow)', ' (in 2 days)', ''];
+      for (const [index, suffix] of suffixes.entries()) {
+        const day = 6 + index;
+        const start = new Date(2026, 2, day, 15);
+        const end = new Date(2026, 2, day, 16);
+        state.request = nativeRequest('permission-calendar-create', 'calendar_create_event', {
+          title: 'Review', start_ms: start.getTime(), end_ms: end.getTime(),
+        }, '日历');
+        const card = render(<PermissionCard />);
+        const date = `2026/03/${String(day).padStart(2, '0')}`;
+        expect(screen.getByTestId('writeback-view-start_ms').textContent).toBe(`${date} 15:00${suffix}`);
+        expect(screen.getByTestId('writeback-view-end_ms').textContent).toBe(`${date} 16:00${suffix}`);
+        card.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('查看态：卡头是「发送邮件」，正文上屏，不再是危险命令红卡', () => {
     render(<PermissionCard />);
     expect(screen.getByText('发送邮件')).toBeTruthy();
