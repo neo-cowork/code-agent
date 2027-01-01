@@ -7,6 +7,7 @@
 // ============================================================================
 
 import {
+  VOICE_EXACT_SPEECH_MAX_RETRIES,
   VOICE_MILESTONE_FIRST_DELAY_MS,
   VOICE_MILESTONE_MAX_PER_WORK_ITEM,
   VOICE_MILESTONE_MIN_INTERVAL_MS,
@@ -18,6 +19,7 @@ import {
 } from '../../../shared/constants/voice';
 import type { VoiceTransportHandle, VoiceWorkNarration } from '../../../shared/contract/voice';
 import { createLogger } from '../infra/logger';
+import { exactSpeechPrompt } from './voiceExactSpeech';
 import { recordVoiceWorkEvent, type VoiceNarrationDropReason } from './voiceTelemetry';
 
 const logger = createLogger('VoiceSession');
@@ -69,6 +71,7 @@ export interface NarrationState {
     narration: VoiceWorkNarration;
     rejectionCount: number;
     ackTimer: ReturnType<typeof setTimeout>;
+    exactPauseTimer?: ReturnType<typeof setTimeout>;
   } | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   retryPending: {
@@ -201,7 +204,9 @@ function injectNarration(session: NarrationSession, narration: VoiceWorkNarratio
     dropNarration(session, narration, 'no_inject_channel');
     return;
   }
-  upstream.injectItem(formatNarration(narration), narration.workItemId);
+  if (narration.workItemId.endsWith(':early-stop')) {
+    upstream.injectItem(exactSpeechPrompt(narration.summary), narration.workItemId, narration.summary);
+  } else upstream.injectItem(formatNarration(narration), narration.workItemId);
   // §4.3：注入侧同样带三元组，与派活侧对上就能还原一条完整链路。
   logger.info('narration injected', {
     workItemId: narration.workItemId,
@@ -210,12 +215,23 @@ function injectNarration(session: NarrationSession, narration: VoiceWorkNarratio
     neoSessionId: session.neoSessionId,
     status: narration.status,
   });
-  const ackTimer = setTimeout(() => {
+  const checkPlayback = () => {
     const current = session.narration.inFlight;
     if (current?.narration.workItemId !== narration.workItemId) return;
+    // A held response cannot have a playback acknowledgement yet.
+    if (narration.workItemId.endsWith(':early-stop') && upstream.isResponding()) {
+      current.ackTimer = setTimeout(checkPlayback, VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS);
+      return;
+    }
     scheduleNarrationRetry(session, narration, rejectionCount, 'playback acknowledgement timed out');
-  }, VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS);
+  };
+  const ackTimer = setTimeout(checkPlayback, VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS);
   session.narration.inFlight = { narration, rejectionCount, ackTimer };
+}
+
+function clearFlightTimers(flight: NonNullable<NarrationState['inFlight']>): void {
+  clearTimeout(flight.ackTimer);
+  clearTimeout(flight.exactPauseTimer);
 }
 
 function markNarrationDelivered(session: NarrationSession, narrationId: string, reason: 'playback' | 'interrupt'): void {
@@ -229,7 +245,7 @@ function markNarrationDelivered(session: NarrationSession, narrationId: string, 
     });
     return;
   }
-  clearTimeout(current.ackTimer);
+  clearFlightTimers(current);
   state.inFlight = null;
   state.spokenWorkItemIds.add(narrationId);
   recordVoiceWorkEvent({
@@ -260,7 +276,7 @@ function scheduleNarrationRetry(
 ): void {
   const state = session.narration;
   if (state.inFlight?.narration.workItemId === narration.workItemId) {
-    clearTimeout(state.inFlight.ackTimer);
+    clearFlightTimers(state.inFlight);
     state.inFlight = null;
   }
   if (narration.status === 'milestone') {
@@ -456,14 +472,34 @@ export function flushNarrationQueue(session: NarrationSession): void {
   injectNarration(session, next[1].narration, next[1].rejectionCount);
 }
 
-export function handleNarrationInjectionRejected(session: NarrationSession, message: string): void {
+const mismatches = new WeakMap<VoiceWorkNarration, number>();
+
+export function handleNarrationInjectionRejected(
+  session: NarrationSession, message: string, narrationId?: string, reason?: 'exact_mismatch' | 'exact_interrupted',
+): string | undefined {
   const state = session.narration;
   const failed = state.inFlight;
-  if (!failed) {
+  if (!failed || (narrationId && failed.narration.workItemId !== narrationId)) {
     logger.warn('unmatched narration injection rejection', { voiceSessionId: session.id, message });
     return;
   }
   const { narration, rejectionCount } = failed;
+  if (reason === 'exact_interrupted') {
+    clearFlightTimers(failed);
+    state.inFlight = null;
+    state.spokenWorkItemIds.add(narration.workItemId);
+    return;
+  }
+  if (reason === 'exact_mismatch') {
+    const count = mismatches.get(narration) ?? 0;
+    if (count >= VOICE_EXACT_SPEECH_MAX_RETRIES) {
+      clearFlightTimers(failed);
+      state.inFlight = null;
+      dropNarration(session, narration, 'exact_speech_exhausted');
+      return narration.summary;
+    }
+    mismatches.set(narration, count + 1);
+  }
   scheduleNarrationRetry(session, narration, rejectionCount, message);
 }
 
@@ -485,7 +521,7 @@ export function settleNarrationsForTeardown(session: NarrationSession): void {
     ...(state.retryPending ? [state.retryPending.narration] : []),
     ...[...state.queue.values()].map((entry) => entry.narration),
   ];
-  if (state.inFlight) clearTimeout(state.inFlight.ackTimer);
+  if (state.inFlight) clearFlightTimers(state.inFlight);
   if (state.retryTimer) clearTimeout(state.retryTimer);
   state.inFlight = null;
   state.retryTimer = null;
@@ -503,7 +539,7 @@ export function settleNarrationsForTeardown(session: NarrationSession): void {
 export function dismissNarrationsByPrefix(session: NarrationSession, prefix: string): void {
   const state = session.narration;
   if (state.inFlight?.narration.workItemId.startsWith(prefix)) {
-    clearTimeout(state.inFlight.ackTimer);
+    clearFlightTimers(state.inFlight);
     state.inFlight = null;
   }
   if (state.retryTimer && state.retryPending?.narration.workItemId.startsWith(prefix)) {
