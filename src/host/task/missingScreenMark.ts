@@ -52,7 +52,7 @@ const screenRef = /窗口(?!期)|菜单栏|按钮|控件|屏幕|弹[窗框]|对�
 const screenCue = /标[记注]|(?<![目指商图投招中达])标[出好](?!现)|[圈框][出好住]|[红黄蓝绿白黑橙紫]色?的?[小圆]*[点圈框]|圆[点圈]|箭头|高亮|光标|鼠标|浮层|亮起|指[向到给着]|\b(?:mark(?:ed|ers?|ing|s)?|highlight\w*|circl(?:e[ds]?|ing)|arrows?|cursor|mouse|pointers?|point(?:s|ed|ing)|overlay|crosshairs?|outlined?|spotlight\w*|dots?|ring)\b/iu;
 const screenPlace = /[左右][上下方侧边]|[上下][方侧边]|[顶底][部端]|正?中央|正中|居中|菜单栏|\b(?:(?:upper|lower|top|bottom)[- ](?:left|right|cent(?:er|re))|(?:in|at|on|to|near) the (?:(?:far|very) )?(?:top|bottom|left|right|cent(?:er|re)|middle|corner)(?! of (?!the (?:window|screen|dialog)))|menu bar|above|below)\b/iu;
 const screenPoint = /\b[xy]["']?\s*[:=]\s*-?\d|[(（[]\s*-?\d+(?:\.\d+)?\s*[,，](?!\d{3}[)）\]])\s*-?\d+(?:\.\d+)?\s*[)）\]]|(?:在|位于|\bat)\s*[(（[]\s*-?\d+\s*[,，]/iu;
-const barePoint = /^\P{L}*(?:(?:坐标|coordinates?)(?:是|为|\s+(?:is|are))?)?\P{L}*[(（[]\s*-?\d+\s*[,，](?!\d{3}[)）\]])\s*-?\d+\s*[)）\]]\P{L}*$/iu;
+const barePoint = /^\P{L}*(?:(?:坐标|coordinates?)(?:是|为|\s+(?:is|are))?\P{L}*)?[(（[]\s*-?\d+\s*[,，](?!\d{3}[)）\]])\s*-?\d+\s*[)）\]]\P{L}*$/iu;
 const bareMark = new RegExp([
   '(?:标[记注]|高亮|[红黄蓝绿白黑橙紫]色?[点圈框])(?:标记)?(?:已经?|现在|正|仍然?|还|没有?|未能?|成功)*(?:显示|出现|可见|生效|还?在)(?:出来|在?那里|在?这里|了)*$',
   '(?:光标|鼠标|箭头|指针)(?:已经?|现在|正|就)*(?:指|停|移动?|放)?[到在向着](?:了)?(?:那里|这里|那儿|这儿|它|上面|目标|位置)?$',
@@ -64,7 +64,7 @@ const bareMark = new RegExp([
   "\\bnothing (?:was|is|has been|will be) (?:clicked|tapped|pressed)\\b",
   "^it(?:['’]s| is| has been)(?: now| already)? (?:marked|highlighted|circled|outlined)(?: (?:for you|there|in \\w+))*$",
 ].join('|'), 'iu');
-const clickZh = '(?:我|Neo|[你您]|自己|亲自|请|^)\\s*(?:并|也|还|刚|已经?|没有?|未|不会|需要|可以|只需|直接|然后|再|去|自己|[替帮为][你您])*\\s*(?:点击(?![率量数热流])|[单双]击|点)';
+const clickZh = '(?:我|Neo|[你您]|自己|亲自|请|^)\\s*(?:并|也|还|刚|已经?|没有?|未|不会|需要|可以|只需|直接|然后|再|去|自己|动手|手动|[替帮为][你您])*\\s*(?:点击(?![率量数热流])|[单双]击|点)';
 const clickEn = "(?:^(?:(?:I|we|Neo|you|please)\\b)?|\\b(?:I|we|Neo|you|please)\\b)\\s*(?:['’]ve\\s+)?(?:(?:have|has|did|do|will|can|should|need to|must|not|did(?:n['’]t| not)|have(?:n['’]t| not)|already|just|then|also|only|simply)\\s+)*(?:click|tap)(?:ped|ed)?\\b(?!-| (?:rate|through|count|data|volume))";
 const targetClick = new RegExp(`${clickZh}|${clickEn}|(?:已经?|未|没有?)被?点击了?$|\\b(?:was|been) (?:clicked|tapped)\\b`, 'iu');
 const bareClick = new RegExp(`(?:${clickZh})(?:[了过它]|一下|鼠标|任何(?:东西|地方|内容)|这里|那里)*$|(?:${clickEn})(?:\\s+(?:on|it|this|that|here|there|anything|yourself|for you))*$`, 'iu');
@@ -88,13 +88,15 @@ function aboutPointing(clause: string, target: PointedTarget | undefined): boole
 
 // One sentence can report a result and the pointing ("The report is saved, and I marked
 // the button."). Keep clauses that stand alone without the part being removed.
-const dependentClause = /^(?:如果|要|当|所以|因此|因为|只能|只好|也[没不]|按[你您]|再|然后|以便|这样|即可|一眼|很|点|它|(?:就)?在.{0,6}$)|(?:的话|时|后|之前|[看找][到见]它?了?|[那这][里儿个])$|就(?:能|可以|行|好)|^(?:if|when|once|after|before|to|so|as|because|since|just|which|where|with|it|that|this)\b|^(?:in|at|on|under|above|below|next|near|beside)\b(?!.*\d)(?:\s+\S+){0,5}$|\byou(?:['’]ll| can| should)\b|\b(?:(?:see|find|miss) it|there|here)$/iu;
+const dependentClause = /^(?:如果|要|当|所以|因此|因为|只能|只好|也[没不]|按[你您]|再|然后|以便|这样|即可|一眼|很|点|它|(?:就)?在.{0,6}$)|(?:的话|时|后|之前|[看找][到见]它?了?|[那这][里儿个])$|就(?:能|可以|行|好)|^(?:if|when|once|after|before|to|so|as|because|since|just|which|where|with|it|that|this|is|are|was)\b|^(?:in|at|on|under|above|below|next|near|beside)\b(?!.*\d)(?:\s+\S+){0,5}$|\byou(?:['’]ll| can| should)\b|\b(?:(?:see|find|miss) it|there|here)$/iu;
 
 function mixedAccount(sentence: string, target: PointedTarget | undefined): string {
   const clauses = sentence.split(/(?<=[，；])|(?<=[,;])\s+(?!\d)|\s+(?=(?:and|but|then)\s)/u)
     .map(raw => ({ raw, text: raw.replace(/^\s*(?:and|but|then)\s+|^\s*(?:但是?|不过|而且|并且?|同时)|[\s，；,;：:。.!！]+[）)]?$/giu, '').trim() }));
-  if (!aboutPointing(sentence, target) && !clauses.some(({ text }) => aboutPointing(text, target))) return sentence;
-  const standsAlone = ({ text }: { text: string }) => !aboutPointing(text, target) && !screenRef.test(text) && !dependentClause.test(text)
+  // A control in one clause and a direction in another can be two separate results.
+  if (!clauses.some(({ text }) => aboutPointing(text, target))
+    && !(aboutPointing(sentence, target) && clauses.some(({ text }) => dependentClause.test(text)))) return sentence;
+  const standsAlone = ({ text }: { text: string }) => !aboutPointing(text, target) && !dependentClause.test(text)
     && (/\p{Script=Han}/u.test(text) ? text.length > 4 : text.split(/\s+/).length > 2);
   const kept = clauses.filter(standsAlone)
     .map(({ text }) => text.replace(/^[（(](?=[^（）()]*$)/u, '').replace(/^([^（(]*)[）)]$/u, '$1'));
