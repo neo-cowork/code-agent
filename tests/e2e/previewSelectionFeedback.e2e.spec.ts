@@ -436,6 +436,77 @@ for (const language of ['zh', 'en'] as const) {
     expect(await preview.stored(text.hours)).toBe(1);
   });
 
+  test(`${language}: after a refused send, another element or other words are a message of their own`, async ({ page, project }, testInfo) => {
+    test.setTimeout(90_000);
+    const preview = await openPreview(page, project, language);
+    const { text, bar, input, runs } = preview;
+    const confirm = page.getByRole('button', { name: text.confirm });
+    const original = `${project}.original`;
+    const replaced = `${project}.replaced`;
+    const ids = () => runs.map((run) => run.clientMessageId);
+    await select(preview, 'Book', BOOK_LINE);
+    await rename(project, original);
+    await cp(original, project, { recursive: true });
+    await allowExpectedRuntimeErrors(page, EXPECTED_SEND_FAILURE, async () => {
+      await input.fill(text.blue);
+      await input.press('Enter');
+      await expect(confirm).toBeVisible();
+      await expect(input).toBeEnabled();
+
+      // Same words, but the bar names another element now: that is what goes out.
+      await select(preview, 'Opening hours', HOURS_LINE);
+      await expect(input).toHaveValue(text.blue);
+      await page.screenshot({ path: testInfo.outputPath(`${language}-refused-other-element.png`) });
+      await rename(project, replaced);
+      await rename(original, project);
+      await input.press('Enter');
+      await expect.poll(() => lastTurn(text.blue).text, { timeout: 20_000 }).toContain(text.blue);
+      await expect(input).toHaveValue('');
+      await runs.at(-1)?.finished;
+      expectSelection(preview, text.blue, HOURS_LINE, 'p', 'Opening hours');
+      expect(new Set(ids()).size).toBe(2);
+      expect(await preview.stored(text.blue)).toBe(1);
+
+      // The refused message is still in the chat and still about the first element.
+      const turns = modelRequests.length;
+      await confirm.click();
+      await expect.poll(() => modelRequests.length, { timeout: 20_000 }).toBeGreaterThan(turns);
+      await runs.at(-1)?.finished;
+      expectSelection(preview, text.blue, BOOK_LINE, 'button', 'Book');
+      expect(ids()).toHaveLength(3);
+      expect(ids()[2]).toBe(ids()[0]);
+      expect(await preview.stored(text.blue)).toBe(2);
+
+      // Other words about the same element.
+      await rename(project, original);
+      await rename(replaced, project);
+      await input.fill(text.green);
+      await bar.getByRole('button', { name: text.send, exact: true }).click();
+      await expect(confirm).toBeVisible();
+      await expect(input).toBeEnabled();
+      await rename(project, replaced);
+      await rename(original, project);
+      await input.fill(text.hours);
+      await bar.getByRole('button', { name: text.send, exact: true }).click();
+      await expect.poll(() => lastTurn(text.hours).text, { timeout: 20_000 }).toContain(text.hours);
+      await expect(input).toHaveValue('');
+      await runs.at(-1)?.finished;
+      expectSelection(preview, text.hours, HOURS_LINE, 'p', 'Opening hours');
+      expect(ids()).toHaveLength(5);
+      expect(ids()[4]).not.toBe(ids()[3]);
+      expect(await preview.stored(text.green)).toBe(0);
+      expect(await preview.stored(text.hours)).toBe(1);
+    });
+
+    await bar.getByText(text.clear, { exact: true }).click();
+    const composer = page.locator('[data-chat-input]');
+    await composer.fill(text.next);
+    await composer.press('Enter');
+    await expect.poll(() => lastTurn(text.next).text, { timeout: 20_000 }).toContain(text.next);
+    await runs.at(-1)?.finished;
+    expect(lastTurn(text.next)).toEqual({ text: JSON.stringify(text.next), older: 0 });
+  });
+
   test(`${language}: each turn tells the model about its own selection only`, async ({ page, project }) => {
     test.setTimeout(90_000);
     const preview = await openPreview(page, project, language);

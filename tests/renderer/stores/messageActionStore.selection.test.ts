@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTUP_TIMEOUTS } from '../../../src/shared/constants';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
-import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
+import { useMessageActionStore, type SendContext } from '../../../src/renderer/stores/messageActionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import { claimSendInflight, type ChatSendDelivery } from '../../../src/renderer/utils/chatSendState';
 import { useWorkbenchFocusStore } from '../../../src/renderer/stores/workbenchFocusStore';
 
 const actions = () => useMessageActionStore.getState();
@@ -138,12 +139,63 @@ describe('Live Preview feedback', () => {
     expect(send.mock.calls[1][1]?.clientMessageId).not.toBe(send.mock.calls[0][1]?.clientMessageId);
   });
 
+  it.each([
+    ['other words', () => actions().setPreviewFeedbackText(tabId, 'make it green'), 'make it green', sent(42, 'Book')],
+    ['another element', () => choose(element(95, 'Hours')), 'make it blue', sent(95, 'Hours')],
+    ['another item of the same list', () => choose(element(42, 'Cancel')), 'make it blue', sent(42, 'Cancel')],
+  ])('sends %s as a new message and leaves the failed one its own element', async (_name, change, content, selection) => {
+    const send = vi.fn(async (_content: string, _context?: SendContext): Promise<ChatSendDelivery> => ({ outcome: 'failed' }));
+    actions().register(send, () => []);
+    await actions().submitPreviewFeedback(tabId);
+    const failed = draft().submitted!.clientMessageId;
+    change();
+    send.mockResolvedValue({ outcome: 'sent' });
+    await actions().submitPreviewFeedback(tabId);
+    expect(send).toHaveBeenLastCalledWith(content, { clientMessageId: expect.any(String), livePreviewSelection: selection });
+    expect(send.mock.calls[1][1]?.clientMessageId).not.toBe(failed);
+    expect(draft()).toBeUndefined();
+    expect(actions().resolveSendContext(undefined, { clientMessageId: failed })?.livePreviewSelection).toEqual(sent(42, 'Book'));
+  });
+
+  it('still counts as the same message when only the spacing or the layout changed', async () => {
+    const send = vi.fn(async (_content: string, _context?: SendContext): Promise<ChatSendDelivery> => ({ outcome: 'failed' }));
+    actions().register(send, () => []);
+    await actions().submitPreviewFeedback(tabId);
+    actions().setPreviewFeedbackText(tabId, 'make it blue');
+    choose({ ...element(42, 'Book'), rect: { x: 5, y: 9, width: 40, height: 20 } });
+    await actions().submitPreviewFeedback(tabId);
+    expect(send.mock.calls[1][1]?.clientMessageId).toBe(send.mock.calls[0][1]?.clientMessageId);
+  });
+
+  it('does not lose new words to a retry of the failed message that is still on its way', async () => {
+    const delivered: string[] = [];
+    let accept = () => {};
+    let refusing = true;
+    actions().register((content, context) => claimSendInflight(context!.clientMessageId!, async () => {
+      if (refusing) return { outcome: 'failed' };
+      await new Promise<void>((resolve) => { accept = resolve; });
+      delivered.push(content);
+      return { outcome: 'sent' };
+    }), () => []);
+    await actions().submitPreviewFeedback(tabId);
+    refusing = false;
+    const retry = actions().sendPrompt('make it blue', { clientMessageId: draft().submitted?.clientMessageId });
+    const acceptRetry = accept;
+    actions().setPreviewFeedbackText(tabId, 'make it green');
+    const second = actions().submitPreviewFeedback(tabId);
+    acceptRetry();
+    await retry;
+    accept();
+    await second;
+    expect(delivered).toEqual(['make it blue', 'make it green']);
+  });
+
   it('clears the draft when the same message gets through from the chat instead', async () => {
     actions().register(async () => ({ outcome: 'failed' }), () => []);
     await actions().submitPreviewFeedback(tabId);
     actions().settleSend('someone-else', { outcome: 'sent' });
     expect(draft()).toBeDefined();
-    actions().settleSend(draft().clientMessageId!, { outcome: 'steered' });
+    actions().settleSend(draft().submitted!.clientMessageId, { outcome: 'steered' });
     expect(draft()).toBeUndefined();
   });
 
@@ -151,7 +203,7 @@ describe('Live Preview feedback', () => {
     const send = vi.fn(async (_content: string, _context?: { clientMessageId?: string }) => ({ outcome: 'failed' as const }));
     actions().register(send, () => []);
     await actions().submitPreviewFeedback(tabId);
-    const first = draft().clientMessageId!;
+    const first = draft().submitted!.clientMessageId;
     actions().setPreviewFeedbackText(tabId, 'make it green');
     actions().settleSend(first, { outcome: 'sent' });
     expect(draft()).toEqual({ text: 'make it green', sending: false });

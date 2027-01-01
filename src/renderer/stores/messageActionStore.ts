@@ -58,11 +58,8 @@ type RestoreComposerFn = (draft: RestoreComposerDraft) => void;
 interface PreviewFeedback {
   text: string;
   sending: boolean;
-  /** 最近一次提交时的原文。重放送达的是它，之后改过的字还没发。 */
-  submitted?: string;
-  /** 首次提交时铸好，送达前一直用它：重试、离线重放、失败卡都认同一条消息，宿主据此去重。 */
-  clientMessageId?: string;
-  sessionId?: string | null;
+  /** 最近一次提交的那条消息。原样重发沿用它的编号，宿主据此和离线重放、失败卡去重。 */
+  submitted?: { clientMessageId: string; sessionId: string | null; content: string; target: string };
 }
 
 interface MessageActionState {
@@ -156,6 +153,11 @@ function waitForSender(): Promise<boolean> {
   });
 }
 
+/** 反馈说的是哪个元素。列表项共用一行源码，所以连文字一起认；布局位置会自己变，不算。 */
+const feedbackTarget = (selection: SelectedElementInfo | null): string => (
+  selection ? JSON.stringify([selection.location.file, selection.location.line, selection.location.column, selection.text]) : ''
+);
+
 // 和失败气泡（failedSendOutbox）一样落盘：断线恢复会整页重载再自动补发，只留内存的话那一次就不知道要改哪个元素。
 const UNDELIVERED_SELECTIONS_KEY = 'neo-undelivered-selections';
 /** 一直没重发的失败消息没有别的清理时机，只留最近这么多条。 */
@@ -226,11 +228,16 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
     const content = draft?.text.trim();
     if (!draft || !content || draft.sending) return;
     const sessionId = useSessionStore.getState().currentSessionId;
-    const clientMessageId = (draft.sessionId === sessionId && draft.clientMessageId) || generateMessageId();
     // 现在就取选区：等聊天挂回来的工夫里，当前页签和选中元素都可能变。
     const livePreviewSelection = useComposerStore.getState().buildContext()?.livePreviewSelection ?? null;
+    const target = feedbackTarget(livePreviewSelection);
+    // 只有原样重发才是同一条。改了字或换了元素还沿用旧编号，会被在途的旧重试顶替掉；旧的那条留在聊天里自己重试。
+    const last = draft.submitted;
+    const clientMessageId = last?.sessionId === sessionId && last.content === content && last.target === target
+      ? last.clientMessageId
+      : generateMessageId();
     set(({ previewFeedback }) => ({
-      previewFeedback: { ...previewFeedback, [tabId]: { ...draft, sending: true, submitted: draft.text, clientMessageId, sessionId } },
+      previewFeedback: { ...previewFeedback, [tabId]: { text: draft.text, sending: true, submitted: { clientMessageId, sessionId, content, target } } },
     }));
     const delivery = await get().sendPrompt(content, { clientMessageId, livePreviewSelection });
     get().settleSend(clientMessageId, delivery, livePreviewSelection);
@@ -249,9 +256,9 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
     }
     set(({ previewFeedback }) => ({
       previewFeedback: Object.fromEntries(Object.entries(previewFeedback).flatMap(([tabId, draft]) => {
-        if (draft.clientMessageId !== clientMessageId) return [[tabId, draft]];
+        if (draft.submitted?.clientMessageId !== clientMessageId) return [[tabId, draft]];
         if (!accepted) return [[tabId, { ...draft, sending: false }]];
-        return draft.text === draft.submitted ? [] : [[tabId, { text: draft.text, sending: false }]];
+        return draft.text.trim() === draft.submitted.content ? [] : [[tabId, { text: draft.text, sending: false }]];
       })),
     }));
   },

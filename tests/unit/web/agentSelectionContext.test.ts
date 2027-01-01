@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CLIConfig } from '../../../src/cli/types';
+import type { AgentLoop } from '../../../src/host/agent/agentLoop';
 import type { Message, Session } from '../../../src/shared/contract';
 import type { SelectedElementInfo } from '../../../src/shared/livePreview/protocol';
 import { createAgentRouter } from '../../../src/web/routes/agent';
@@ -25,13 +27,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../src/host/model/quickModel', () => ({ quickTask: vi.fn(), isQuickModelAvailable: () => false }));
 vi.mock('../../../src/cli/adapter', () => ({
   createCLIAgent: vi.fn(async () => ({ getConfig: () => ({
+    workingDirectory: home, outputFormat: 'text', enablePlanning: false, debug: false,
     modelConfig: { provider: 'xiaomi', model: 'test-model', apiKey: 'mock-key' }, systemPrompt: '',
-  }) })),
+  } satisfies CLIConfig) })),
 }));
 vi.mock('../../../src/cli/bootstrap', () => ({
   createAgentLoop: (_config: unknown, _onEvent: unknown, messages: { role: string; content: string }[]) => {
     mocks.loops.push({ messages: messages.map(({ role, content }) => ({ role, content })) });
-    return { run: mocks.run, cancel: vi.fn(), steer: vi.fn() };
+    return { run: mocks.run, cancel: vi.fn(), steer: vi.fn(), pause: vi.fn(), resume: vi.fn() } satisfies Partial<Record<keyof AgentLoop, unknown>>;
   },
   createRunToolExecutor: () => ({ execute: vi.fn() }), getToolExecutor: () => undefined,
 }));
