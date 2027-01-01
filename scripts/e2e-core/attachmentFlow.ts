@@ -430,20 +430,24 @@ function withoutTrendSpans(text: string): string {
 }
 
 /**
- * 把旁注分句换成等长占位（别的字符位置不变），只在给峰值点名时用。带排名词的分句、
- * 写在回答位置上的分句不算旁注。
+ * 把旁注分句换成等长占位（别的字符位置不变）。带排名词的分句、写在回答位置上的分句不算旁注。
+ * 华东自己的旁注可能正好带着要核的区域、月份或金额，由 keep 决定留不留（before 是同一段里它前面的文字）。
  */
-function withoutRegionAsides(text: string): string {
+function withoutRegionAsides(text: string, keep: (clause: string, before: string) => boolean): string {
   let region: string | null = null;
   let before = '';
   return text.split(new RegExp(`([${CLAUSE_BREAK.source.slice(1, -1)}])`)).map((piece, i) => {
     const isAnswer = OPENS_ANSWER.test(before);
+    const preceding = before;
     before += piece;
     if (i % 2 === 1 || !piece.trim()) return piece;
     region = RANK.test(piece) || isAnswer ? null : trueAsideRegion(piece, region);
-    return region ? 'x'.repeat(piece.length) : piece;
+    return region && !(region === PEAK.region && keep(piece, preceding)) ? 'x'.repeat(piece.length) : piece;
   }).join('');
 }
+
+/** 「华东 3 月高于 2 月」：最先点到的就是峰值月。 */
+const leadsWithPeakMonth = (clause: string) => monthsIn(clause)[0]?.month === PEAK.month;
 
 /**
  * 「谁最好」的每一处说法 = 这句里在点名峰值的那段话（own），加上紧跟的内容（after：同一行剩下的句子和至多 3 行续行，遇空行止），
@@ -461,19 +465,23 @@ function peakClaims(reply: string): PeakClaim[] {
       for (let j = li + 1; j < lines.length && j <= li + 3 && lines[j].trim(); j++) follow.push(lines[j]);
       const after = [...(tail ? [tail] : []), ...follow];
       const anchors = rankAnchors(sentence);
-      // 旁注以外已经说清月份和区域（或全部区域）的，点名时跳过旁注；说不清的整句照原样判
-      const spanless = withoutTrendSpans(sentence);
-      const masked = withoutRegionAsides(spanless);
+      // 旁注以外已经说清月份和区域（或全部区域）的，点名时跳过旁注；说不清的整句照原样判。
+      // 排名词之后的「华东 3 月高于 2 月」留着：跳过它，后面顺口提到的别的区域就成了点名；写在排名词前面的会抢主语，照样跳过
+      const masked = withoutTrendSpans(withoutRegionAsides(sentence, (clause, before) => RANK.test(before) && leadsWithPeakMonth(clause)));
+      // 核金额时留下写着峰值金额的旁注（「华东 3 月 150000 高于 2 月 135000」）：回复可能只在这里报了金额
+      const priced = withoutTrendSpans(withoutRegionAsides(sentence, (clause) => amountsIn(clause).includes(PEAK.amount)));
       const answered = masked.split(CLAUSE_BREAK).filter((clause) => RANK.test(clause))
         .every((clause) => regionsIn(clause).length > 0 || ENDS_ON_RANK.test(clause.trim()));
       const selfContained = answered && monthsIn(masked).length > 0 && (regionsIn(masked).length > 0 || EVERY_REGION.test(masked));
       for (const [i, anchor] of anchors.entries()) {
-        const claim = claimAt(selfContained ? masked : spanless, anchor, anchors[i + 1]?.at ?? Infinity);
+        const nextAt = anchors[i + 1]?.at ?? Infinity;
+        const claim = claimAt(selfContained ? masked : withoutTrendSpans(sentence), anchor, nextAt);
         if (!claim) continue;
+        const own = (selfContained ? claimAt(priced, anchor, nextAt)?.own : undefined) ?? claim.own;
         // 这一句没点名的，从紧跟的内容里取；以区域开头时只看紧接的第一行（逐月明细行的 1 月不是在说峰值）
         const followed = claim.scope === 'answer' ? after.join('\n') : after[0] && new Set(monthsIn(after[0]).map((m) => m.month)).size < 2 ? after[0] : '';
         // 以「是：」收尾的句子，后面接的就是回答，不能当旁注跳过
-        const lead = selfContained && !/(?:是|为|[:：])\s*$/.test(sentence) ? withoutRegionAsides(followed) : followed;
+        const lead = selfContained && !/(?:是|为|[:：])\s*$/.test(sentence) ? withoutRegionAsides(followed, leadsWithPeakMonth) : followed;
         const region = claim.region ?? regionsIn(lead)[0]?.region ?? null;
         const month = claim.month ?? monthsIn(lead)[0]?.month ?? null;
         // 小标题「各区域最高月份」下每区一行：这一句自己没点区域，后面点了不止一个区域，是逐区各报一个
@@ -484,6 +492,7 @@ function peakClaims(reply: string): PeakClaim[] {
         const overall = overallAt >= 0 && overallAt >= anchor.at - 8 && !(overallAt >= (anchors[i + 1]?.at ?? Infinity) - 8);
         claims.push({
           ...claim,
+          own,
           next: (tail.split(/(?<=[。；;！!？?])/)[0] ?? '').trim(),
           line: tail ? '' : (follow[0] ?? ''),
           overall,
