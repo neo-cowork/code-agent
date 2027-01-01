@@ -1,0 +1,250 @@
+# N-P3-1231-UX-APPROVAL-PERM-B1-A07467-SYSTEMIC
+
+基线为开工 fetch 的 origin/main `3ebb299f0bf6044cf6f9550d723f0e2618df8f5e`。Linux x64，Node v24.22.3。以下运行 ID 为本地标签，原始日志位于本机 `.reports/p3/<ID>`，摘录随文保留。源码与测试行号相对仓库根目录。
+
+- B = `b4f20beeba8b3c2964188b93185ed495e9c354ac`，静态门、focus、浏览器构建。C = `6aacdcff0cc4307a8b17df57f72a9cacaab67b97`，只增加测试等待，应用与 B 字节一致。park、red、green、full 均用 C，red 仅临时改回 120 秒。
+- d00863680b049ccd [①] runtime | "合并的反馈：FB-2179, FB-2239, FB-2361, FB-2364, FB-2380, FB-2381, FB-2458, FB-2601；逐条对照现状，已不复现的写明，仍在的在共用处一次修掉"
+- fec5ccb5485759cf [②] measure | "Expected gain: 同一屏幕/工具/代码路径的 P3 一次修完，不再逐条立单"
+
+## 验收条件对照
+
+> ① Merged feedback FB-2179, FB-2239, FB-2361, FB-2364, FB-2380, FB-2381, FB-2458, FB-2601: compare each with current behaviour, state which no longer reproduce, and fix the remaining ones once in the shared place. Evidence: an eight-row table with verdict, the anchor re-run on your tree, and the passing test name or item number. If a "fixed" verdict turns out wrong, say so and report it instead of widening the change.
+
+① 源码锚点用 `rg -n -F '<标识符>' <路径>` 复核，下表结果限于自动化覆盖。
+
+|报告|结论，输入、预期与实测|重查的源码锚点（仓库相对路径）|验证|
+|---|---|---|---|
+|FB-2179|未复现。混合结果保留失败原因，同名重试成功后旧失败行消失，符合预期|src/renderer/components/features/expert/SessionMemberBar.tsx:215 mixedOutcomeSummary|sessionMemberBar / uses the panel label in mixed counts，useSessionAgentRows.retryReplaced / measured shape|
+|FB-2239|未复现。后台补报无耗时，审批横幅显示任务标题，命令仍留在同意卡|src/host/task/backgroundTaskTerminal.ts:64 isBackgroundCompletionWake(sessionId)，src/host/services/infra/approvalNotification.ts:46 readApprovalTaskName|taskManagerBackgroundCompletion / sends one late sub-task completion banner without a duration line，taskManagerApprovalNotification / names the spreadsheet action|
+|FB-2361|未复现。157 秒后授权，同一 Calendar 读仍只申请一次，参数改变或过期重新询问|src/host/permissions/parkedCallApproval.ts:81 PARKED_CALL_APPROVAL_TTL_MS|envResumeCalendarAsk / delayed grant after 157s，含 act 操作，不能证明②|
+|FB-2364|复现旧窗口失效，共用等待器与卡片已改，300 秒授权恢复一次|src/shared/constants/envResume.ts:7 ENV_RESUME_TIMEOUT_MS，src/host/runtime/envResumeWaiter.ts:100 armDeadline，src/renderer/components/features/chat/EnvAssistCard.tsx:184 autoResumeSuffix|⑤⑥，②待验|
+|FB-2380|原缺提示。停车且允许按钮可见时显示，拒绝、完成、非停车均隐藏|src/renderer/components/features/chat/EnvAssistCard.tsx:191 helperScreenRestartHint，202–203、238 showWindowHint|⑤，③待验|
+|FB-2381|原只有绝对时间。审批开始和结束行均追加本地相对日期，回复时区留给 FB-2611|src/renderer/components/PermissionDialog/WritebackFields.tsx:83 formattedDatetime|⑤，④待验|
+|FB-2458|原入口已移除。读取卡展示范围，允许后保存为 allow_standing|src/renderer/components/PermissionDialog/PermissionCard.tsx:548 connectorReadScope|permissionCard.feishuReadAcceptance / allowing the read card remembers it，点击前范围依据源码|
+|FB-2601|模拟平台下未复现。Mail、Reminders 返回 -1743 后下轮仍可读取|src/host/connectors/nativeConnectorIntent.ts:156–166 supportsPermissionRetry|nativeConnectorPreload / keeps the Reminders read，keeps the Mail read tool on the next turn|
+
+> ② Expected gain: P3 issues on the same screen/tool/code path are fixed in one pass instead of one ticket each. The user observes that allowing Calendar well after 2 minutes still finishes the task with no further click in Neo — proven by a real run with the current dogfood model (`~/.ship/grab/realrun-dev-model`). Prompts: ZH「明天日历上有什么安排？」 / EN "What's on my calendar tomorrow?" Approve only the calendar read card. Keep the bridge at status 0 until at least 150 s after the "armed" log line, then set 3. Must exercise `armEnvResumeOnPark` in `src/host/runtime/envResumeWaiter.ts`. Quote `Environment auto-continue armed` and `Environment auto-continue continuing` with timestamps, no `Environment auto-continue stopped` between them, one `pending_approvals`/`permission_request` for the read, and the reply naming the seeded event.
+
+② **NOT_RUN mini**。对照指标为授权后 5 秒内无需再操作而恢复的停车次数 / 同条件停车总数。C 的相同 harness、相同输入（env-run，Mail 测试工具，先红，300000 ms 后放行），观察至 305000 ms。旧时限 red 为 0/1，新时限 green 为 1/1，另推进 600000 ms 仍为一次。见反向变异与 tests/unit/host/runtime/envResumePark.test.ts:54–73。此对照只隔离等待时限。真实 Calendar 前后样本均为 0，无法计算完成率、实际延迟或后续立单率。
+
+> ③ While ② is parked, a screenshot in each language shows the sentence, the auto-continue promise, the hidden-window line and the allow button, with the UI language visible. Path: `PermissionEnvAssistCard`. DB proof: `messages` row whose metadata has `envAssist` with `parkedToolCallId`.
+
+③ **NOT_RUN mini**。无真实截图或数据库行。B focus:132–137 和 tests/renderer/components/envAssistCard.test.tsx:255–303 仅覆盖真实组件配合模拟 IPC 的双语显示与隐藏条件。
+
+> ④ Same instances, status 3: ZH「帮我在日历上建一个日程：明天下午三点到四点，和设计组对稿。」 / EN "Add a calendar event for tomorrow from 3 to 4 pm: design review with the design team." The card's start and end rows end with the relative day; screenshot both languages. Path: `WritebackFieldsView`; proof: the `calendar_create_event` permission request. Approve that one card only and show the stub received a single create.
+
+④ **NOT_RUN mini**。无建日程批准、截图或单次写入凭据。B focus:4–5 的组件输入为纽约 2026 年 3 月 7 日 23:30，3 月 6–10 日 15:00 / 16:00。两行均按预期仅对 7–9 日加后缀，包括跨 3 月 8 日夏令时。英语 +2 遵循 Intl 输出 ` (in 2 days)`。
+
+> ⑤ Automated tests through the existing harness and real components: a grant at 300_000 ms (literal) resumes once; after the fast phase the probe runs at most 13 times per minute; the 10-minute deadline still stops with `timeout` and manual Continue works; the offline and sign-in windows are unchanged; the card flips copy at the deadline in both languages and hides the window line on denied, resolved and non-parked cards; relative day for today, +1, +2, +3, yesterday and across a daylight-saving change. Keep the 157 s approval-reuse test's single-approval assertions; update only its stale window comments. In `loginExpiredRecovery.test.ts`, the case named `login_expired waiter window covers OAUTH_FLOW_TIMEOUT_MS (300s), not 120s default` advances by `ENV_RESUME_TIMEOUT_MS + 10_000`, which would now pass the 300 s sign-in window: use the literal 130_000 its own comment describes and keep every assertion.
+
+⑤ 见下方测试明细。等待器入口 `armEnvResumeOnPark`，tests/unit/host/runtime/envResumePark.test.ts:54–115 校验前两分钟 120 次，之后逐分钟 11–13 次（最后一段至 599999 ms），600000 ms 报 timeout，手动继续完成。离线从 5000 ms 起至原截止点前 119 次。登录用 tests/unit/host/permissions/envAssist/loginExpiredRecovery.test.ts:614–644，130000 ms 仍可恢复，独立 300 秒超时。tests/unit/host/runtime/envResumeCalendarAsk.test.ts:398–472 保留 157 秒用例所有断言，仅更新过时的描述与注释。
+
+> ⑥ Reverse mutation: restore `ENV_RESUME_TIMEOUT_MS` to 120_000 → the 300_000 ms test goes red. Paste the raw red lines under `## 反向变异`, restore from a backup copy (not `git checkout -- <file>`), show green again.
+
+⑥ **PASS**。同一用例先红后绿，见下。
+
+## 反向变异
+
+```sh
+file=src/shared/constants/envResume.ts
+d=.reports/p3
+cp "$file" "$d/backup"
+sed -i 's/ENV_RESUME_TIMEOUT_MS = 600_000/ENV_RESUME_TIMEOUT_MS = 120_000/' "$file"
+npx vitest run tests/unit/host/runtime/envResumePark.test.ts -t 'grant at 300_000' --reporter=verbose --fsModuleCache
+cp "$d/backup" "$file"
+cmp "$d/backup" "$file"
+npx vitest run tests/unit/host/runtime/envResumePark.test.ts -t 'grant at 300_000' --reporter=verbose --fsModuleCache
+```
+
+red:13–15,32–46,53 退出 1，green:14,30 退出 0。14 项为 -t 未选，park 全文件另跑。
+
+```text
+WARN ["Environment auto-continue stopped",{"runId":"env-run","sessionId":"env-session","reason":"timeout"}]
+ × tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 1451ms
+   → expected +0 to be 1 // Object.is equality
+ FAIL  tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action
+AssertionError: expected +0 to be 1 // Object.is equality
+
+- Expected
++ Received
+
+- 1
++ 0
+
+ ❯ tests/unit/host/runtime/envResumePark.test.ts:68:55
+     66|     f.green();
+     67|     await vi.advanceTimersByTimeAsync(5_000);
+     68|     await vi.waitFor(() => expect(f.counts().resumes).toBe(1));
+       |                                                       ^
+     69|     await f.resumeIdle();
+      Tests  1 failed | 14 skipped (15)
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 428ms
+      Tests  1 passed | 14 skipped (15)
+```
+
+## 真实运行
+
+**未运行**。云端不加载 mini 的模型选择、凭据或脚本。未启动 neo-realrun，未通过 /api/settings 启用并回读 Calendar。没有模型名、实例、原始对话、桥调用、授权请求 ID、决策、收据或 UI 缺陷观察。没有点击原生授权或系统设置。下游需以同一交付版本在 mini 运行两种语言，只有 macOS 应答由回环桥模拟，Neo 和模型应使用真实运行。预定入口如下，尚无实际执行记录。
+
+```sh
+node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --out "$OUT_ZH" --lang zh
+node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --out "$OUT_EN" --lang en
+```
+
+每个实例使用独立桥和输出目录，按②至④限定的目标与审批范围取证。现有证据档位为 static-contract、hermetic-protocol、fault-injection，未计 real-runtime。
+
+## 本地检查与原始记录
+
+### 已通过
+
+- C，full:548–549、4893 对应 FB-2179，3080、5524–5525 对应 FB-2239，1652、1759 对应 FB-2361，5028 对应 FB-2458。FB-2601 在 full:2465–2467 受 tests/unit/agent/nativeConnectorPreload.test.ts:79–81 的 darwin 限制跳过，另用 platform:30–32,44 补测。仅在单独 Vitest worker 的 setup 中模拟 process.platform，使用原测试自带的 AppleScript、桥与设置替身，35/35 通过。未验证 Mac 原生连接器。
+- C，full:4–5、434–437、568、3566、3569、3584 分别为日期、卡片、登录、晚授权、降频与离线测试。组件安装 full:283–294，提醒更新 full:5432–5433、5463–5464。park:23,26,30,82–83 为等待器文件复跑。B 的 focus 用 `TZ=America/New_York` 运行，full 用默认时区。
+- C，reap:19,37 进程持有者退出后恢复，kill:2597,2876 重启与回退。两次补跑仅调整 Linux 进程回收和测试打包时间，不改断言或产品截止时间。full 合并两个重跑去重后 874 通过、0 失败、47 跳过。platform 单列，不重复计入 Linux 结果。
+- B，types:2–3、host-chinese-error-ratchet:4、attention-budget-ratchet:4、check-copy:7、check-design-system:65 均退出 0。C，lintC:1 退出 0。设计系统未超 scripts/design-system-baseline.json。
+
+```sh
+export CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 NO_COLOR=1
+npm run typecheck
+npx eslint $(git diff --name-only origin/main -- '*.ts' '*.tsx')
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+node scripts/check-copy.mjs
+node scripts/check-design-system.mjs
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+TZ=America/New_York npx vitest run tests/unit/host/runtime/envResumePark.test.ts tests/renderer/components/envAssistCard.test.tsx tests/renderer/components/permissionCard.writebackEdit.test.tsx --maxWorkers=2 --reporter=verbose
+npx vitest run tests/unit/host/runtime/envResumePark.test.ts --reporter=verbose --fsModuleCache
+npx vitest run tests/unit/host/runtime tests/unit/host/permissions/envAssist tests/renderer/components/envAssistCard.test.tsx tests/renderer/components/permissionCard.writebackEdit.test.tsx tests/renderer/components/permissionCard.reminderUpdate.test.tsx tests/renderer/components/sessionMemberBar.test.tsx tests/renderer/hooks/useSessionAgentRows.retryReplaced.test.tsx tests/renderer/components/permissionCard.feishuReadAcceptance.test.tsx tests/unit/agent/nativeConnectorPreload.test.ts tests/unit/task/taskManagerBackgroundCompletion.test.ts tests/unit/task/taskManagerApprovalNotification.test.ts --reporter=verbose --fsModuleCache
+# reap 和 kill 的运行包装器
+python3 -c '
+import ctypes, os, sys
+assert ctypes.CDLL(None).prctl(36,1,0,0,0) == 0
+pid = os.spawnvp(os.P_NOWAIT,sys.argv[1],sys.argv[1:])
+while True:
+    child, status = os.wait()
+    if child == pid:
+        sys.exit(os.waitstatus_to_exitcode(status))
+' npx vitest run tests/unit/host/runtime/durableRunKernel.test.ts --reporter=verbose
+# 同一包装器执行
+npx vitest run tests/unit/host/runtime/envResumeKill.test.ts --hookTimeout=120000 --reporter=verbose
+# platform 的测试专用 setup 文件只含下行 JS
+# Object.defineProperty(process, 'platform', {value:'darwin'});
+node --input-type=module -e "import {startVitest} from 'vitest/node'; const ctx=await startVitest('test',['tests/unit/agent/nativeConnectorPreload.test.ts'],{run:true,watch:false,reporters:['verbose'],setupFiles:['./tests/setup.ts','./.reports/p3/mock-platform.mjs']});await ctx.close();"
+```
+
+```text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+eslint exit=0
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[check-copy] ✓ 文案门通过
+✓ 设计系统门通过
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+      Tests  15 passed (15)
+      Tests  31 passed (31)
+      Tests  26 passed (26)
+ ✓ tests/unit/agent/nativeConnectorPreload.test.ts > native connector preload from enabledNative > keeps the Reminders read on the next turn after -1743 from probe_access 25ms
+ ✓ tests/unit/agent/nativeConnectorPreload.test.ts > native connector preload from enabledNative > keeps the Reminders read on the next turn after -1743 from list_reminders 12ms
+ ✓ tests/unit/agent/nativeConnectorPreload.test.ts > native connector preload from enabledNative > keeps the Mail read tool on the next turn after -1743 so get_status can refresh post-grant readiness 27ms
+      Tests  35 passed (35)
+ ✓ tests/renderer/components/permissionCard.writebackEdit.test.tsx > PermissionCard · mail_send 改一改再发 > labels both local calendar rows across spring DST (zh) 762ms
+ ✓ tests/renderer/components/permissionCard.writebackEdit.test.tsx > PermissionCard · mail_send 改一改再发 > labels both local calendar rows across spring DST (en) 244ms
+ ✓ tests/renderer/components/envAssistCard.test.tsx > EnvAssistCard > replaces the parked promise at the notice deadline (zh) 23ms
+ ✓ tests/renderer/components/envAssistCard.test.tsx > EnvAssistCard > replaces the parked promise at the notice deadline (en) 7ms
+ ✓ tests/renderer/components/envAssistCard.test.tsx > EnvAssistCard > says the task picks back up by itself only for the parked run (zh) 33ms
+ ✓ tests/renderer/components/envAssistCard.test.tsx > EnvAssistCard > says the task picks back up by itself only for the parked run (en) 72ms
+ ✓ tests/renderer/components/sessionMemberBar.test.tsx > SessionMemberBar（折叠 chip） > uses the panel label in mixed counts and keeps the failed name and step limit in the tooltip 9ms
+ ✓ tests/unit/host/permissions/envAssist/loginExpiredRecovery.test.ts > N-ENV-ASSIST-S7-RELOGIN layered recovery (ToolExecutionEngine -> toolResolver -> envAssist.ipc -> envResumeWaiter -> continueParkedDurableRun) > login_expired waiter window covers OAUTH_FLOW_TIMEOUT_MS (300s), not 120s default 96ms
+CALENDAR_ASK_157S {"elapsedMs":160050,"permissionRequestCount":1,"connectorCalls":2,"resumes":1,"replayedToolResult":{"toolCallId":"cal-ask-call-1","success":true,"output":"现在：2027-01-01 周五 03:29 (UTC+0)；时区：UTC。以下时间均按该时区显示。\n日历事件 (1)：\n- [Work] Tomorrow design review\n  2026-12-15 周二 10:00 (UTC+0) -> 2026-12-15 周二 11:00 (UTC+0)"},"calendarDecisions":["user","parked_call_approval"]}
+ ✓ tests/unit/host/runtime/envResumeCalendarAsk.test.ts > calendar perm_calendars park reuses the user approval once on continueEnvBlockedRun replay > delayed grant after 157s (past fast polling, within 600s TTL): production grant handler re-arms auto-resume ~1s later with 1 total approval 1583ms
+ ✓ tests/unit/task/taskManagerBackgroundCompletion.test.ts > task_complete 的后台收口（完成通知/面板状态） > sends one late sub-task completion banner without a duration line 27ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 572ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > slows after two minutes and times out at ten with manual Continue intact 1045ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > keeps offline probes five seconds apart until the original ten-minute deadline 746ms
+ ✓ tests/renderer/hooks/useSessionAgentRows.retryReplaced.test.tsx > useSessionAgentRows drops failed tasks replaced by a later success > (i) measured shape: failed X + later completed Y with same shortName -> X row gone, collapsed bar has no failed text 674ms
+ ✓ tests/renderer/components/permissionCard.feishuReadAcceptance.test.tsx > PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1) > ④ allowing the read card remembers it (allow_standing) 1019ms
+ ✓ tests/unit/task/taskManagerApprovalNotification.test.ts > desktop approval banner through taskManagerEventPersistence > ui.language=en names the spreadsheet action 445ms
+ ✓ tests/unit/task/taskManagerApprovalNotification.test.ts > desktop approval banner through taskManagerEventPersistence > ui.language=zh names the spreadsheet action 590ms
+```
+
+### 首次失败与修复
+
+- B，focus:197–201,299 的新用例在异步恢复完成前读计数，过早关闭数据库干扰下一例。C 等待同一恢复完成，park:83 全绿。
+- C，full:5628–5630,5644–5645,5664–5665。PID 1 留下僵尸进程，ESRCH 断言未触发。另一文件的 esbuild 在 beforeAll 超过默认 10 秒。分别按上述方式补跑通过。
+- B，e2e:73,91 的 WebServer 缺 Linux pty.node。最初 npm ci 因锁文件镜像不可达而中止，按仓库配置以 `npm ci --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system` 安装后还需 `npm rebuild node-pty`。pty:2 确认成功。
+
+```text
+× tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 400ms
+   → expected +0 to be 1 // Object.is equality
+WARN ["Environment auto-continue stopped",{"runId":"env-run","sessionId":"env-session","reason":"continuer_failed","error":"The database connection is not open"}]
+ × tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > slows after two minutes and times out at ten with manual Continue intact 321ms
+   → expected +0 to be 120 // Object.is equality
+      Tests  2 failed | 104 passed (106)
+ FAIL  tests/unit/host/runtime/envResumeKill.test.ts [ tests/unit/host/runtime/envResumeKill.test.ts ]
+HookTimeoutError: Hook timed out in 10000ms.
+If this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".
+ FAIL  tests/unit/host/runtime/durableRunKernel.test.ts > DurableRunKernel > recovers a Native run after the owning process is killed
+AssertionError: expected [Function] to throw an error
+ Test Files  2 failed | 84 passed | 4 skipped (90)
+      Tests  1 failed | 847 passed | 73 skipped (921)
+[WebServer] Error: Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'
+Error: Process from config.webServer was not able to start. Exit code: 1
+```
+
+### 仍失败，阻断推送
+
+B 的本地 web/renderer 构建，系统 Chromium 156。browser、browser2 诊断成功，Playwright 使用临时目录指向系统 Chromium 和 ffmpeg。第一次启动见上。重建 node-pty 后复用同一份构建，e2e2:2426,2557 日历审批预览两例通过。e2e2:3269,3295–3300 工作台预览首轮超时后自动重试通过，31 passed / 1 flaky / 2 failed。39 次 axe 扫描报告 5 类、514 个节点。未将这些扫描视作零违规。
+
+```sh
+npm run verify:browser-runtime && npm run test:swarm:e2e
+# e2e2 使用 E2E_SKIP_BUILD=1，随后仅对失败截图用独立字体配置复核
+FONTCONFIG_FILE="$PWD/.reports/p3/fonts.conf" E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO=1 npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/visual-shotbase.spec.ts --output=.reports/p3/visual-out --reporter=list --retries=0
+```
+
+两主题危险命令审批卡要求匹配仓库截图。e2e2:3059,3130 浅色差 5578 像素，深色差 5096。差异集中在整页文字。拉取 CI 容器 mcr.microsoft.com/playwright:v1.60.0-noble 返回 Forbidden（pull:23），Playwright 148 下载也返回 HTTP 403。临时使用 Playwright 依赖里的文泉驿、IPA、Liberation、FreeFont、Unifont 字体后差异缩小，仍无法通过。未确认所有差异原因。未改快照、阈值或测试。两轮环境修复已用完，无推送或 PR。
+
+原始失败摘录（visual:628–635,691–698,754，去除 ANSI 颜色）。
+
+```text
+1) [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · light ────────────────────────
+
+    Error: expect(locator).toHaveScreenshot(expected) failed
+
+    Locator: locator('.h-screen')
+      1097 pixels (ratio 0.01 of all image pixels) are different.
+
+      Snapshot: dangerous-command-approval-light.png
+  2) [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · dark ─────────────────────────
+
+    Error: expect(locator).toHaveScreenshot(expected) failed
+
+    Locator: locator('.h-screen')
+      831 pixels (ratio 0.01 of all image pixels) are different.
+
+      Snapshot: dangerous-command-approval-dark.png
+  2 failed
+```
+
+### 未运行或待验
+
+- 私有输入探针在仓库根目录只执行一次，输出第一行为 `MISSING`。NOT_RUN gates:fast / private-inputs / mini
+- `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`
+- mini 的 mq-focus.py 由云端直接跑同范围 Vitest 代替。47 个原生/平台跳过包括连接器 35、三组 shell bridge 10、路径别名 2。②③④、完整 gates:fast、交付 HEAD 的 CI 和队列提示词门均待验证。CI 只证明具体运行的 job。receipt:1 是解析结果，未手改回执或执行 eval:prompt-gate。
+
+## Acceptance self-check
+
+- [ ] 公开门全部通过。两项截图失败，交付阻断。
+
+- [x] ① 八项逐条核对，FB-2601 仅模拟覆盖。原生限制见上。
+- [ ] ② 迟授权真实回复与增益。
+- [ ] ③ 双语停车截图、messages 记录。
+- [ ] ④ 双语新建截图、审批与单次写入。
+- [x] ⑤ 自动化覆盖，保留原单次审批与登录断言。
+- [x] ⑥ 反向变异、备份恢复与同用例复绿。
+
+## 任务书缺什么、我假设了什么
+
+- 跨稳定性通道修改共享常量、卡片、双语文案和 ADR-090 §8，因为等待器与用户可见的承诺必须同步。回归范围含权限、离线、登录、安装、取消、超时手动继续、重启、审批复用、编辑/只读日期和既有反馈路径。未改两处在途续做实现、审批 TTL、提示时机、权限默认值、拒绝正文、回复时区或协议。
+- 允许按钮按 request_grant 与实际可见条件识别。历史设置按钮不展示允许提示。已有半窗测试现在落在慢段，因此等待一个慢轮询间隔再断言。2027-01-01 取云端 UTC 日期。
+- 所有改动文件少于 1000 行。无仅测试导出。模型可见影响说明见 docs/prompt-changes/N-P3-1231-UX-APPROVAL-PERM-B1-A07467-SYSTEMIC.md。
