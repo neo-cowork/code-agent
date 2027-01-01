@@ -755,7 +755,7 @@ export function registerSettingsHandlers(
     let start = 0;
     while (start < end && !json[start].some(cell => cell != null)) start++;
     const rows = json.slice(start, end);
-    if (!rows.length || rows[0][0] != null) return { rows, rangeStart };
+    if (!rows.length) return { rows, rangeStart };
 
     let left = rows[0].findIndex(cell => cell != null);
     for (const row of rows) {

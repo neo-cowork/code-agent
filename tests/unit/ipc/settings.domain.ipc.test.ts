@@ -108,7 +108,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('keeps preview and text aligned when a workbook declares A1 but starts at B3', async () => {
+it.each([
+  { first: 'A3', ref: 'A1:B3', values: ['Fee', 1200], headers: ['A', 'B'], column: 0 },
+  { first: 'B3', ref: 'A1:C3', values: [undefined, 'Fee', 1200], headers: ['B', 'C'], column: 1 },
+])('keeps preview and text aligned when a workbook declares A1 but starts at $first', async ({ ref, values, headers, column }) => {
   const xlsx = await import('xlsx');
   const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
@@ -117,16 +120,16 @@ it('keeps preview and text aligned when a workbook declares A1 but starts at B3'
   try {
     const file = join(dir, 'offset.xlsx');
     const book = xlsx.utils.book_new();
-    const sheet = xlsx.utils.aoa_to_sheet([[], [], [undefined, 'Fee', 1200]]);
-    sheet['!ref'] = 'A1:C3';
+    const sheet = xlsx.utils.aoa_to_sheet([[], [], values]);
+    sheet['!ref'] = ref;
     xlsx.utils.book_append_sheet(book, sheet, 'Data');
     await writeFile(file, xlsx.write(book, { type: 'buffer', bookType: 'xlsx' }));
     const extract = (channel: string) => (handlers.get(channel) as unknown as
       (event: null, path: string) => Promise<unknown>)(null, file);
-    await expect(extract('extract-excel-json')).resolves.toMatchObject({
-      sheets: [{ headers: ['B', 'C'], rows: [['Fee', 1200]], rangeStart: { row: 2, column: 1 } }],
+    await expect.soft(extract('extract-excel-json')).resolves.toMatchObject({
+      sheets: [{ headers, rows: [['Fee', 1200]], rangeStart: { row: 2, column } }],
     });
-    await expect(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('3,Fee,1200') });
+    await expect.soft(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('3,Fee,1200') });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
