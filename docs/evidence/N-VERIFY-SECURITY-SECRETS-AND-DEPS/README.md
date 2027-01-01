@@ -1,5 +1,15 @@
 # N-VERIFY-SECURITY-SECRETS-AND-DEPS
 
+## 最终复验 R2
+
+基线 `b680df65f82239e9b0f1f491e816e5ff0b735e58`，实测代码 `ee5bfa518fe8bd27c87091f8fca4d6da578d466e`。以下结果取代下文返工首轮的安装、测试和审计结果。旧页面、旧变异和下载例外仍按原运行归档。
+
+- **② 全量 high 0、critical 0**。RECHECK 2027-01-01T06:50:04Z，deps-graph.txt:109–143。生产全部为 0。全量仍有 9 低、31 中，默认退出 1，另以 high 为失败阈值退出 0。两次全量计数相同。144–163 为安装版本、共享树原有 npm ls 报错和 SDK 范围搜索无匹配。无共享树写入。
+- **③ 红转绿**。在 b2dca0812c 增加 A3 反例，mutation.txt:755–896 记录 A1:B3 只有 A3:B3 有值时，预览缺少 rangeStart，CSV 错报第 1 行。B3 对照通过。移除提前返回后，settings-tests.txt:757–758 证明 A3 和 B3 均通过。预览起点分别为 (2,0)、(2,1)，文本都标第 3 行。断言见 tests/unit/ipc/settings.domain.ipc.test.ts:111–137。
+- **冷安装**。mutation.txt:897–913 记录强制改写全部来源时 SheetJS 的 404。两份云端安装配置现在只改写 registry.npmmirror.com。两份 Dockerfile 在安装前复制本地依赖和 .npmrc。install-links=true 让 npm 打包安装本地依赖，锁文件具有真实版本。以两份 Dockerfile 的安装输入在空缓存实测，再用独立临时检出运行 `npm ci --cache <empty> --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=registry.npmmirror.com --no-audit --fetch-retries=1 --fetch-timeout=30000`，退出 0。未构建 Docker 镜像。deps-runtime.txt:99–159 记录干净树 npm ls、全部直接依赖版本核对、HTML/XML、Excel、PPTX、实际 VAD 推理，退出 0。VAD 输出 0.04426267743110657。
+- **①、②、③、⑤**。并行 settings 与 deps 06:50:35Z，settings-tests.txt:601–874（88/88，短值 790–792，替换、拒绝 828–831、863），deps-tests.txt:509–657（87/87）。adjacent 06:50:50Z，deps-tests.txt:658–870（137/137）。三个命令均退出 0，0 失败或跳过。输入和逐例结果在每段开头及正文，证据档位沿用下表。④ 见原 M。
+- `git diff --stat ee5bfa518f HEAD` 只含本目录。CI 待核。旧报告中的安装命令仅记录当时运行，不用于新环境。
+
 ## 返工复验 ② 全量依赖
 
 本轮从 `origin/main` 的 `b680df65f82239e9b0f1f491e816e5ff0b735e58` 开始，实测 `95d66c0c85c34f008366e08ac6b3bfd811c20672`（Node 24.22.3、npm 11.19.1、Darwin arm64）。运行 ID 为 RECHECK 2027-01-01T06:35:30Z。**包含开发依赖的审计从高危 43、严重 6 降到两项均 0**。保留旧报告及其当时的范围说明，旧报告的统计只适用于旧提交。

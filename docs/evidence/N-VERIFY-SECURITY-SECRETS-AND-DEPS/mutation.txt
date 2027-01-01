@@ -752,3 +752,162 @@ AssertionError: expected { name: 'Sheet1', headers: [], …(2) } to deeply equal
              learn more: https://vitest.dev/guide/improving-performance#test-isolation
 
 exit=1
+R2 b2dca0812c33d1632249c6122ecdcca31749e2cc + A3 test
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.domain.ipc.test.ts -t "keeps preview and text aligned"
+[heavy] local vitest elapsed=61.6s
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T06:48:13.151Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:48:13.152Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/.env
+2027-01-01T06:48:13.153Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/src/.env
+2027-01-01T06:48:13.153Z DEBUG [ConfigService]   - .env
+2027-01-01T06:48:13.153Z DEBUG [ConfigService]   - .env
+2027-01-01T06:48:13.153Z DEBUG [ConfigService]   - .env
+2027-01-01T06:48:13.153Z DEBUG [ConfigService]   - ../.env
+2027-01-01T06:48:13.153Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-xArkPD/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:48:13.154Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T06:48:13.976Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:48:13.976Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T06:48:14.349Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ × tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3 94ms
+   → expected { …(2) } to match object { sheets: [ { …(3) } ] }
+(4 matching properties omitted from actual)
+   → expected { …(3) } to match object { text: StringContaining "3,Fee,1200" }
+(2 matching properties omitted from actual)
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at B3 3ms
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3
+AssertionError: expected { …(2) } to match object { sheets: [ { …(3) } ] }
+(4 matching properties omitted from actual)
+
+- Expected
++ Received
+
+@@ -3,14 +3,10 @@
+      {
+        "headers": [
+          "A",
+          "B",
+        ],
+-       "rangeStart": {
+-         "column": 0,
+-         "row": 2,
+-       },
+        "rows": [
+          [
+            "Fee",
+            1200,
+          ],
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:129:52
+    127|     const extract = (channel: string) => (handlers.get(channel) as unk…
+    128|       (event: null, path: string) => Promise<unknown>)(null, file);
+    129|     await expect.soft(extract('extract-excel-json')).resolves.toMatchO…
+       |                                                    ^
+    130|       sheets: [{ headers, rows: [['Fee', 1200]], rangeStart: { row: 2,…
+    131|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3
+AssertionError: expected { …(3) } to match object { text: StringContaining "3,Fee,1200" }
+(2 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "text": StringContaining "3,Fee,1200",
++   "text": "=== Sheet: Data (第 1 列是 xlsx 真实行号，可直接用于 A1 引用（行号 4 + B 列 = B4）；行号跳号处是空行) ===
++ 1,Fee,1200",
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:132:52
+    130|       sheets: [{ headers, rows: [['Fee', 1200]], rangeStart: { row: 2,…
+    131|     });
+    132|     await expect.soft(extract('extract-excel-text')).resolves.toMatchO…
+       |                                                    ^
+    133|   } finally {
+    134|     await rm(dir, { recursive: true, force: true });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed | 45 skipped (47)
+   Start at  22:48:12
+   Duration  2.22s (transform 53%, import 41%, tests 5%, setup 1%)
+
+exit=1
+Cold cache install using --replace-registry-host=always
+npm warn tarball tarball data for domutils@file:/registry.npmjs.org/private/tmp/tmpwfgrsbcv/packages/internal/cheerio-domutils (null) seems to be corrupted. Trying again.
+npm warn tarball tarball data for domutils@file:/registry.npmjs.org/private/tmp/tmpwfgrsbcv/packages/internal/cheerio-domutils (null) seems to be corrupted. Trying again.
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/xlsx-0.20.3/xlsx-0.20.3.tgz
+npm error 404
+npm error 404  The requested resource 'xlsx@https://registry.npmjs.org/xlsx-0.20.3/xlsx-0.20.3.tgz' could not be found or you do not have permission to access it.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.
+npm error A complete log of this run can be found in: /tmp/tmpwfgrsbcv/cache/_logs/2027-01-01T06_47_40_183Z-debug-0.log
+exit=1
