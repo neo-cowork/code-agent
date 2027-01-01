@@ -162,7 +162,8 @@ async function openPreview(page: Page, project: string, language: Language): Pro
   if (await expand.count()) await expand.first().click();
   const bar = page.getByTestId('live-preview-selection-bar');
   const stored = async (prompt: string) => {
-    const response = await page.request.get(`/api/sessions/${session.data.id}`, { headers });
+    // The host may close a reused idle connection right as this goes out. maxRetries covers only that reset.
+    const response = await page.request.get(`/api/sessions/${session.data.id}`, { headers, maxRetries: 2 });
     const body = (await response.json()) as { data: { messages: { role: string; content: string }[] } };
     return body.data.messages.filter((message) => message.role === 'user' && message.content === prompt).length;
   };
