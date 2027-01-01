@@ -80,6 +80,7 @@ describe('member view 「收到的任务」 for a delegate_task background task'
 
 const examples = {
   zh: {
+    intro: '请按以下步骤完成任务：',
     steps: '请按以下步骤执行：\n1. 先用 Read 看项目周报.md\n2. 再用 ExcelAutomate 读季度销售.xlsx\n3. 按区域汇总销售额并指出最高的区域',
     stepsGoal: '按区域汇总销售额并指出最高的区域',
     brief: '先用 Read 看项目周报.md，再用 ExcelAutomate 读季度销售.xlsx。按区域汇总销售额并指出最高的区域。\n要求：只读',
@@ -88,6 +89,7 @@ const examples = {
     labeled: '用 读取文件 找出风险。',
   },
   en: {
+    intro: 'Perform the following steps word for word:',
     steps: 'Follow these steps exactly:\n1. First use Read on 项目周报.md\n2. Then use ExcelAutomate to read 季度销售.xlsx\n3. Total sales by region and name the highest region.',
     stepsGoal: 'Total sales by region and name the highest region.',
     brief: 'First use Read on 项目周报.md, then use ExcelAutomate to read 季度销售.xlsx. Total sales by region and name the highest region.\nRequirements: read only',
@@ -112,6 +114,8 @@ describe.each(['zh', 'en'] as const)('%s received task', (locale) => {
 
   describe.each(['node', 'stored', 'delegate_task'])('%s', (source) => {
     it.each([
+      ['generic intro', example.steps.replace(/^[^\n]+/, example.intro), example.stepsGoal],
+      ['generic intro with tool only', example.intro + '\n1. ' + example.tool, source === 'delegate_task' ? '' : example.labeled],
       ['steps', example.steps, example.stepsGoal],
       ['steps with tool only', example.steps.split('\n')[0] + '\n1. ' + example.tool, source === 'delegate_task' ? '' : example.labeled],
       ['clean', example.brief, example.goal],

@@ -64,6 +64,27 @@ describe('toPlainTaskGoal', () => {
 });
 
 describe('received task goal', () => {
+  it.each([
+    '请依次执行以下步骤：', '请按顺序完成以下步骤：', '请按以下步骤完成任务：',
+    '你的任务是：', '任务说明：', '请在后台完成以下任务：', '按以下步骤原样执行：',
+  ])('skips a generic Chinese introduction %s', intro => {
+    const steps = '1. 先用 Read 看项目周报.md\n2. 再用 ExcelAutomate 读季度销售.xlsx\n3. 按区域汇总销售额并指出最高的区域';
+    expect(toPlainTaskGoal(intro + '\n' + steps)).toBe('按区域汇总销售额并指出最高的区域');
+  });
+
+  it.each([
+    'Follow these steps in order:', 'Please complete the following steps in order:',
+    'Do the following:', 'Your task:', 'Perform the following steps word for word:',
+  ])('skips a generic English introduction %s', intro => {
+    const steps = '1. First use Read on 项目周报.md\n2. Then use ExcelAutomate to read 季度销售.xlsx\n3. Total sales by region and name the highest region.';
+    expect(toPlainTaskGoal(intro + '\n' + steps)).toBe('Total sales by region and name the highest region.');
+  });
+
+  it('keeps a concrete job even when it includes ordering instructions', () => {
+    expect(toPlainTaskGoal('Compare the following supplier quotes in order:\n1. Check discounts.'))
+      .toBe('Compare the following supplier quotes in order');
+  });
+
   it('prefers the sales goal over a localized Read fallback for the same member brief', () => {
     const step = 'Use Read on /tmp/reports/weekly.md.';
     const goal = 'Total sales by region and name the highest region.';
