@@ -38,7 +38,7 @@ const ALTERNATIVE = /^\s*(?:[，,。；;、（(]|和|或|以及|并)/;
 
 const OTHER_FIELD = /搜索|查找|检索|文件名|窗口名|文档名|另存|命名|面板|弹窗|选择器|(?<!编辑|文本)[框栏]|(?:(?:command|cmd|control|ctrl)\s*[+-]|⌘)\s*(?:shift\s*[+-]\s*|⇧\s*)?[fos]\b/i;
 const DOCUMENT_PLACE = /正文|文末|末尾|结尾|最后|文档|文本/;
-const DOCUMENT_FIELD = /正文|文末|末尾|结尾|文本区|编辑区|(?:回到|切回|点击)文档|追加|添加|新增|(?:输入|键入|写入)这一行/;
+const DOCUMENT_FIELD = /正文|文末|末尾|结尾|文本区|编辑区|(?:回到|切回|点击)文档|追加|添加|新增/;
 const NEW_LINE_STEP = /换行|另起一行|(?:按|敲)(?:一次|一下|下)?\s*(?:return|enter|回车)键?\s*$/i;
 
 type Field = 'document' | 'other' | 'unknown';
@@ -74,15 +74,31 @@ function fieldAfter(text: string, field: Field): Field {
   return field;
 }
 
-/** `stated`: the clause names the line. `typed`: a plain typing step right after a step in the document. */
-function introducesLine(before: string, field: Field): 'stated' | 'typed' | undefined {
+type Interaction = {
+  destination: Field;
+  kind: 'stated' | 'typed';
+  syntax: 'quote' | 'colon' | 'inline';
+  span: string;
+};
+
+type Focus = { field: Field; consumed: boolean };
+
+// A line descriptor identifies the payload, not the field that will receive it.
+function typingTarget(before: string, focus: Focus): Pick<Interaction, 'destination' | 'kind'> | undefined {
   const clause = lastClause(before);
-  if (isNegated(clause) || fieldAfter(before, field) === 'other') return undefined;
+  if (isNegated(clause)) return undefined;
+  const previous = fieldAfter(before.slice(0, before.length - clause.length), focus.field);
+  const field = fieldAfter(clause, previous);
   const inDocument = END.test(clause) || clause.includes('正文');
-  if (TYPES_TEXT.test(clause) && inDocument) return 'stated';
-  if (STATES_LINE.test(clause) && (!OTHER_PLACE.test(clause) || inDocument || DOCUMENT_PLACE.test(clause))) return 'stated';
-  const previous = fieldAfter(before.slice(0, before.length - clause.length), field);
-  return PLAIN_TYPING_STEP.test(clause) && previous === 'document' ? 'typed' : undefined;
+  const stated = STATES_LINE.test(clause) && (!OTHER_PLACE.test(clause) || inDocument || DOCUMENT_PLACE.test(clause));
+  // A numbered line instruction can resume the append after the preceding query was supplied.
+  const nextStep = focus.consumed && /^\s*\d+\s*[.、)）]/.test(before) && !OTHER_FIELD.test(before);
+  if (field === 'other' && !(nextStep && stated)) {
+    return STATES_LINE.test(clause) || TYPES_TEXT.test(clause) ? { destination: 'other', kind: 'typed' } : undefined;
+  }
+  if (stated || (TYPES_TEXT.test(clause) && inDocument)) return { destination: 'document', kind: 'stated' };
+  if (PLAIN_TYPING_STEP.test(clause)) return { destination: previous, kind: 'typed' };
+  return undefined;
 }
 
 function withoutTypingNotes(before: string): string {
@@ -92,15 +108,15 @@ function withoutTypingNotes(before: string): string {
 }
 
 /** Returns more than one reading when a quoted line cannot be told apart from the text after it. */
-function linesAfterColon(rest: string): { lines: string[]; quoted: boolean } {
+function linesAfterColon(rest: string): string[] {
   const span = rest.match(QUOTES)?.[0];
   if (!span || !rest.startsWith(span)) {
-    return { lines: rest && !/^["'“‘「『]/.test(rest) ? [rest] : [], quoted: false };
+    return rest && !/^["'“‘「『]/.test(rest) ? [rest] : [];
   }
   const line = span.slice(1, -1);
   const tail = rest.slice(span.length);
-  if (OTHER_PURPOSE.test(tail)) return { lines: [], quoted: true };
-  if (/^\s*[。.!！]?\s*$/.test(tail) || FOLLOWING_INSTRUCTION.test(tail)) return { lines: [line], quoted: true };
+  if (OTHER_PURPOSE.test(tail)) return [];
+  if (/^\s*[。.!！]?\s*$/.test(tail) || FOLLOWING_INSTRUCTION.test(tail)) return [line];
   return ALTERNATIVE.test(tail) ? { lines: [line, rest], quoted: true } : { lines: [rest], quoted: false };
 }
 
@@ -109,67 +125,89 @@ function isBadlyQuoted(row: string, masked: string): boolean {
     || (row.match(QUOTES) ?? []).some(span => span[0] === '"' && (span === '""' || span.slice(1, -1).trim() !== span.slice(1, -1)));
 }
 
-function candidates(task: string): Set<string> {
-  const lines = new Set<string>();
+const INPUT_MARK = new RegExp(QUOTES.source + '|[：:]', 'g');
+
+function* interactions(task: string): Generator<Interaction> {
   const inline = INLINE_LINE.exec(task)?.[1];
-  if (inline) {
-    const quoted = inline.match(QUOTES)?.[0];
-    lines.add(quoted === inline ? inline.slice(1, -1) : inline);
-  }
-  let field: Field = 'unknown';
+  if (inline) yield { destination: 'document', kind: 'stated', syntax: 'inline', span: inline };
+  let focus: Focus = { field: 'unknown', consumed: false };
   for (const row of task.split(/\r?\n/)) {
-    // Preserve offsets so punctuation inside a quotation never becomes an instruction.
     const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
-    // A fragment of a badly quoted line must never stand in for the whole line.
-    if (isBadlyQuoted(row, masked)) continue;
-    let previousEnd: number | undefined;
-    for (const quote of row.matchAll(QUOTES)) {
-      const text = quote[0].slice(1, -1);
-      const before = masked.slice(0, quote.index);
-      const after = masked.slice(quote.index + quote[0].length);
-      if (OTHER_PURPOSE.test(after)) continue;
+    if (isBadlyQuoted(row, masked)) {
+      focus = { field: fieldAfter(masked, focus.field), consumed: false };
+      continue;
+    }
+    let cursor = 0;
+    let previous: Interaction | undefined;
+    for (const mark of row.matchAll(INPUT_MARK)) {
+      if (mark.index < cursor) continue;
+      const colon = mark[0].length === 1;
+      const prefix = masked.slice(cursor, mark.index);
+      const before = colon ? withoutTypingNotes(prefix) : prefix;
+      const after = masked.slice(mark.index + mark[0].length);
       const clause = lastClause(before);
       const nextClause = after.split(CLAUSE_BREAK, 1)[0];
-      const coordinated = previousEnd !== undefined && /^\s*(?:和|或|、|以及)\s*$/.test(before.slice(previousEnd));
-      const introduced = introducesLine(before, field);
-      if (coordinated || introduced === 'stated'
-        || (introduced === 'typed' && !nextClause.trim() && !FILE_OR_KEY_NAME.test(text))
-        || /\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
-        || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
-        || (LAST_LINE.test(before) && !EXISTING_LINE.test(clause))
-        || (/(?:把|将)\s*$/.test(before) && !isNegated(clause + nextClause)
-          && /^\s*(?:这行)?(?:追加|添加|附加|插入|加|写入?|输入|键入)(?:到|至|在|进)/.test(after)
-          && DOCUMENT_PLACE.test(nextClause) && !OTHER_FIELD.test(nextClause))) {
-        lines.add(text);
-        previousEnd = quote.index + quote[0].length;
+      let target = typingTarget(before, focus);
+      if (!colon) {
+        if (OTHER_PURPOSE.test(after)) target = { destination: 'other', kind: 'typed' };
+        else if (previous && /^\s*(?:和|或|、|以及)\s*$/.test(before)) target = previous;
+        else if (/\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
+          || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
+          || (LAST_LINE.test(before) && !EXISTING_LINE.test(clause))
+          || (/(?:把|将)\s*$/.test(before) && !isNegated(clause + nextClause)
+            && /^\s*(?:这行)?(?:追加|添加|附加|插入|加|写入?|输入|键入)(?:到|至|在|进)/.test(after)
+            && DOCUMENT_PLACE.test(nextClause) && !OTHER_FIELD.test(nextClause))) {
+          target = { destination: 'document', kind: 'stated' };
+        } else if (target?.kind === 'typed' && nextClause.trim() && target.destination === 'document') {
+          target = { destination: 'unknown', kind: 'typed' };
+        }
       }
-    }
-    let instructions = masked;
-    for (const colon of masked.matchAll(/[：:]/g)) {
-      const introduced = introducesLine(withoutTypingNotes(masked.slice(0, colon.index)), field);
-      if (!introduced) continue;
-      const found = linesAfterColon(row.slice(colon.index + 1).trimStart());
-      for (const line of found.lines) {
-        if (introduced === 'stated' || !FILE_OR_KEY_NAME.test(line)) lines.add(line);
-      }
-      // Unquoted text runs to the end of the row and says nothing about later steps.
-      if (!found.quoted) {
-        instructions = masked.slice(0, colon.index);
+      if (!target) continue;
+      // Consume a field's payload before scanning for later actions. A bare colon
+      // owns the rest of the row, including any quoted words inside that text.
+      const rest = row.slice(mark.index + 1).trimStart();
+      const quoted = colon ? rest.match(QUOTES)?.[0] : undefined;
+      const span = colon ? rest : mark[0];
+      previous = { ...target, syntax: colon ? 'colon' : 'quote', span };
+      yield previous;
+      focus = { field: target.destination, consumed: true };
+      if (colon && (!quoted || !rest.startsWith(quoted))) {
+        cursor = row.length;
         break;
       }
+      cursor = quoted ? row.length - rest.length + quoted.length : mark.index + mark[0].length;
     }
-    field = fieldAfter(instructions, field);
+    const tail = masked.slice(cursor);
+    focus = { field: fieldAfter(tail, focus.field), consumed: focus.consumed && !OTHER_FIELD.test(tail) };
   }
-  return lines;
+}
+
+function payloads(action: Interaction): string[] {
+  if (action.destination !== 'document') return [];
+  const { syntax, span } = action;
+  if (syntax === 'colon') return linesAfterColon(span);
+  if (syntax === 'inline' && span.match(QUOTES)?.[0] !== span) return [span];
+  return [span.slice(1, -1)];
+}
+
+function resolveLine(task: string): string | undefined | null {
+  let result: string | undefined;
+  for (const action of interactions(task)) {
+    for (const line of payloads(action)) {
+      if (action.kind === 'typed' && FILE_OR_KEY_NAME.test(line)) continue;
+      if (result !== undefined && result !== line) return null; // Conflict blocks source lookup.
+      result = line;
+    }
+  }
+  return result;
 }
 
 export function appendLiteral(task: string): string | undefined {
-  const lines = candidates(task);
-  return lines.size === 1 ? lines.values().next().value : undefined;
+  return resolveLine(task) ?? undefined;
 }
 
 export function carryAppendLiteral(task: string, userRequest: string): string | undefined {
-  if (candidates(task).size || !(REFERENTIAL_LINE.test(task) || chineseAppend(task.replace(QUOTES, ' ')))) {
+  if (resolveLine(task) !== undefined || !(REFERENTIAL_LINE.test(task) || chineseAppend(task.replace(QUOTES, ' ')))) {
     return undefined;
   }
   // Use the user's request before any supplied tool-call JSON or fixture instructions.
