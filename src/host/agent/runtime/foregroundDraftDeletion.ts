@@ -173,7 +173,7 @@ function requestedOperations(request: string, target: string, classified: boolea
   const reference = (raw: string) => {
     const value = raw.replace(/^["'“「\x60]|["'”」\x60]$/gu, '');
     const path = absolutePath(value);
-    if (RUNS_ON.test(value) || (!path && /[/\\*?$\[\]]/u.test(value))) return '[UNCLEAR]';
+    if (RUNS_ON.test(value) || (!path && /[/\\*?$[\]]/u.test(value))) return '[UNCLEAR]';
     const index = names.length;
     names.push(path ?? value);
     return '[REF' + index + ']';
