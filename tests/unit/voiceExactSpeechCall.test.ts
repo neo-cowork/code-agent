@@ -496,16 +496,28 @@ it.each([
   await upstream.close();
 });
 
-it.each(['before create', 'held audio', 'TV verdict'])('resumes after noise during %s and drains the queue', async timing => {
+it.each(['before create', 'held audio', 'TV verdict', 'continuous VAD', 'repeated VAD'])('resumes after noise during %s and drains the queue', async timing => {
   const r = await replay();
   harness.speechKind = 'not_to_assistant';
   if (timing === 'before create') r.vad();
   await r.answer('noise', opened, timing !== 'before create');
   expect(r.audio).toEqual([]);
   expect(r.captions()).toEqual([]);
-  if (timing === 'TV verdict') r.user('今晚节目预告', 'tv');
-  else r.emit('input_audio_buffer.speech_stopped');
-  await tick(1800);
+  if (timing === 'continuous VAD' || timing === 'repeated VAD') {
+    for (let second = 1; second < 15; second++) {
+      if (timing === 'repeated VAD') r.emit('input_audio_buffer.speech_stopped');
+      await tick(1000);
+      if (timing === 'repeated VAD') r.vad();
+    }
+    await tick(999);
+    expect(r.audio).toEqual([]);
+    expect(r.captions()).toEqual([]);
+    await tick(1);
+  } else {
+    if (timing === 'TV verdict') r.user('今晚节目预告', 'tv');
+    else r.emit('input_audio_buffer.speech_stopped');
+    await tick(1800);
+  }
   expect(r.audio, 'resume original frames').toEqual(['noise1', 'noise2', 'noise3']);
   expect(r.captions()).toEqual([opened]);
   expect(r.saved()).toEqual([opened]);
