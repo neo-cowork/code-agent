@@ -201,9 +201,8 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     NSString *_initialLayout, *_unresolvedLayout, *_switchEvent;
     NSString *_ownershipFailure;
     NSDictionary *_edit;
-    // Value of the cell being edited, or of the selected cell between edits.
-    NSString *_before;
-    Outcome _outcome;
+    // The selected cell's value before typing, and its last value after the editor closed.
+    NSString *_before, *_after;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
     BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell, _moved, _liveMoved, _gridSeen, _settleVerified;
@@ -388,12 +387,13 @@ static void answer(NSDictionary *args, NSDictionary *result) {
         tabMatches(_sheet, text(focus, @"AXDescription")) && !readFailed;
 }
 
+// An open editor may show unfinished input as the cell's value. If the same cell
+// is already being edited again, its last value with the editor closed is the baseline.
 - (void)clearEntry {
-    _edit = nil;
-    _doubt = NO;
-    _returnUntil = 0;
-    _outcome = Unproven;
-    _before = cellValue(_grid, _address, YES);
+    BOOL reopened = [_address isEqual:_edit[@"address"]];
+    _edit = nil; _doubt = NO; _returnUntil = 0;
+    _before = !_address ? nil : ![self typing] ? cellValue(_grid, _address, YES) : reopened ? _after : nil;
+    _after = nil;
 }
 
 - (void)dropEntry:(NSString *)reason event:(NSString *)event role:(NSString *)role {
@@ -401,17 +401,15 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     [self clearEntry];
 }
 
-// Re-read the cell that was edited, not the one selected now. Two blanks may
-// only mean that Excel publishes no value. After a switch the last reading counts.
+// Re-read the cell that was edited, not the one selected now. After a switch or
+// in a reopened cell the last reading counts. Two blanks may mean Excel hides values.
 - (Outcome)outcome {
     readFailed = NO;
     BOOL onSheet = tabMatches(_edit ? _edit[@"sheet"] : _sheet, text(_grid, @"AXDescription"));
     if (readFailed) return Unproven;
-    if (onSheet) {
-        NSString *after = cellValue(_grid, _edit ? _edit[@"address"] : _address, NO);
-        _outcome = !after || !_before || !(after.length + _before.length) ? Unproven : [after isEqual:_before] ? Unchanged : Changed;
-    }
-    return _outcome;
+    if (onSheet && ((_edit && _moved) || ![self typing])) _after = cellValue(_grid, _edit ? _edit[@"address"] : _address, NO);
+    if (!_after || !_before || !(_after.length + _before.length)) return Unproven;
+    return [_after isEqual:_before] ? Unchanged : Changed;
 }
 
 // The editor has closed. Esc and a quick move send the same notifications as
@@ -542,6 +540,11 @@ static BOOL mayBeEditor(id node) {
     readFailed = NO;
     NSString *nr = text(node, @"AXRole");
     return [nr isEqual:@"AXTextArea"];
+}
+
+- (BOOL)typing {
+    id focus = attr(_app, @"AXFocusedUIElement");
+    return !focus || mayBeEditor(focus) || readFailed;
 }
 
 - (BOOL)isNameBox:(id)node event:(NSString *)event {
@@ -720,6 +723,7 @@ static BOOL mayBeEditor(id node) {
             _address = nil;
         }
     }
+    if (!panel && !_edit && !_doubt && [event isEqual:@"check"]) [self clearEntry];
     if (!panel && _edit && !_returnUntil && [event isEqual:@"check"] && [self focusedOnSheet:focus]) {
         if (_moved) [self settleEdit:event role:role];
         else if ([self atEditAddress]) { _returnedToCell = YES; _returnUntil = now() + 0.5; [self outcome]; }
@@ -788,11 +792,8 @@ static BOOL mayBeEditor(id node) {
             }
         }
         if (sheet) { _sheet = sheet; _grid = node; }
-        if (!_address && current.count == 3 && [sheet isEqual:current[0]]) {
-            _box = current[1];
-            _address = current[2];
-            if (!_edit && !_doubt) [self clearEntry];
-        }
+        if (!_address && current.count == 3 && [sheet isEqual:current[0]]) { _box = current[1]; _address = current[2]; }
+        if (!_edit && !_doubt) [self clearEntry];
         _tab = nil;
     } else if ([role isEqual:@"AXTextField"] && !identifier.length && [event isEqual:@"AXValueChanged"]) {
         readFailed = NO;
@@ -834,7 +835,7 @@ static BOOL mayBeEditor(id node) {
         if (_edit && _moved) [self settleEdit:event role:role];
         else if (_edit && _returnUntil) [self finishEntry:event role:role switched:NO];
         _moved = _liveMoved = _gridSeen = NO;
-        _outcome = Unproven;
+        _after = nil;
         _saveUntil = 0;
         readFailed = NO;
         BOOL boxUnsafe = !_box || secure(_box) || readFailed;
@@ -847,10 +848,8 @@ static BOOL mayBeEditor(id node) {
         readFailed = NO;
         NSString *value = text(node, @"AXValue");
         if (readFailed) { [self doubtEntry:event]; return; }
-        // The cell may have changed since it was selected. If it already equals the
-        // typed text, Excel may be showing unfinished input, so trust neither value.
-        NSString *seen = _edit || !_before ? _before : cellValue(_grid, _address, NO);
-        if (![seen isEqual:_before]) _before = [seen isEqual:value] ? nil : seen;
+        // A baseline the cell no longer holds as typing starts proves nothing.
+        if (!_edit && ![cellValue(_grid, _address, NO) isEqual:_before]) _before = nil;
         _doubt = NO;
         _edit = value.length ? @{@"kind":@"cell", @"address":_address, @"sheet":_sheet, @"value":value} : nil;
     }

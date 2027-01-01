@@ -291,13 +291,19 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     for (const value of ['90', '85']) {
       const second = [typed(value), grid, move4, stop];
       const steps = [{ ...cell, address: 'E3', value }];
-      for (const [first, ...rest] of [[grid, move], [live], [move, grid], [move]]) {
+      for (const [first, ...rest] of [[grid, move], [live], [move, grid], [move, { ...tick, focus: grid.node }]]) {
         expect(replay([...typing, { ...first, esc: true }, ...rest, ...second]).reply).toMatchObject({ steps, gaps: [] });
         expect(replay([...typing, first, ...rest, ...second]).reply).toMatchObject({ steps: [cell, ...steps], gaps: [] });
       }
     }
     expect(replay([...typing, { ...grid, esc: true }, typed('90'), grid, move, stop]).reply)
       .toMatchObject({ steps: [{ ...cell, value: '90' }], gaps: [] });
+    // The reopened cell may already show its new text. That is not the cancelled edit landing.
+    expect(replay([...typing, { ...grid, esc: true }, { ...typed('9'), cells: { E2: '9' } }, typed('90'), grid, move, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    // The grid never had focus between the two, so E3 has no trusted earlier value.
+    expect(replay([...typing, { ...move, esc: true }, typed('90'), grid, move4, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
   });
   it('switches sheets after Esc without an edit or a gap', () => {
     for (const rest of [[click, button, next], [arrow, next], [{ ...tick, liveBox: 'E3' }, next], [next]]) {
@@ -333,12 +339,17 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     }
   });
   it('compares against the value the cell held when typing began', () => {
-    const pasted = { ...check, focus: grid.node, cells: { E2: '90' } };
-    expect(replay([initial, pasted, editor, { ...grid, esc: true }, move, stop]).reply).toMatchObject({ steps: [], gaps: [] });
-    // The first text equals the changed cell: it may be unfinished input, so neither is a baseline.
-    const same = { ...editor, node: { ...editor.node, AXValue: '90' } };
-    expect(replay([initial, pasted, same, { ...grid, esc: true }, move, stop]).reply)
-      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    const pasted = { ...check, cells: { E2: '90' } };
+    for (const refresh of [pasted, { ...grid, cells: { E2: '90' } }]) {
+      expect(replay([initial, refresh, editor, { ...grid, esc: true }, move, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+      expect(replay([{ ...initial, cellFailure: 'AXValue' }, { ...refresh, cellFailure: '' }, editor, grid, move, stop]).reply)
+        .toMatchObject(clean);
+    }
+    // Changed since the last look, or already showing the unfinished input.
+    for (const E2 of ['90', '85']) {
+      expect(replay([initial, { ...editor, cells: { E2 } }, { ...grid, esc: true, cells: { E2: '80' } }, move, stop]).reply)
+        .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    }
   });
 
   const requests: string[] = [];
