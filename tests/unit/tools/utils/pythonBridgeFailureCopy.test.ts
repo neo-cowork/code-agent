@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTelemetryAdapter } from '../../../../src/host/telemetry/telemetryAdapter';
+import { TelemetryService } from '../../../../src/host/telemetry/telemetryService';
+import { computeTurnSignals } from '../../../../src/host/testing/postlaunch/postLaunchSignals';
+import { resolveToolTerminalOutcomeKey } from '../../../../src/renderer/utils/toolExecutionPresentation';
 import { executePythonScript } from '../../../../src/host/tools/utils/pythonBridge';
 
 const config = vi.hoisted(() => ({ root: '', locale: 'en', python: 'python3' }));
@@ -64,4 +68,34 @@ it('keeps unrelated script failures diagnostic only', async () => {
   config.python = 'python3';
   writeFileSync(join(config.root, 'scripts', 'other.py'), 'print(\'{"success":false,"error":"busy"}\')');
   expect(await executePythonScript('other.py', [])).toEqual({ success: false, error: 'busy' });
+});
+
+// A file named timeout.py would itself match both host classifiers.
+it.each([
+  ['ExcelAutomate', 'xlwings_bridge.py', 'Excel status check failed: '],
+  ['PdfAutomate', 'pdf_tools.py', ''],
+  ['ExcelAutomate', 'excel_recalc.py', ''],
+])('tracks %s %s stops without suggesting a network retry', async (tool, file, prefix) => {
+  config.python = 'python3';
+  writeFileSync(join(config.root, 'scripts', file), 'import time; time.sleep(10)');
+  const result = await executePythonScript(file, [], 100);
+  expect(result.error).toContain('did not finish within 0.1s and was stopped');
+  const service = TelemetryService.getInstance();
+  const adapter = createTelemetryAdapter(service);
+  for (const [error, expected] of [
+    [prefix + result.error, 'timeout'],
+    [prefix + file + ' exited with code 7: busy', 'error_terminated'],
+  ] as const) {
+    service.reset();
+    adapter.onToolCallStart('turn', 'call', tool, {}, 0, false);
+    adapter.onToolCallEnd('turn', 'call', false, error, 100, undefined);
+    const status = service.getRecentSpans(1)[0].attributes['terminal.status'];
+    const signals = computeTurnSignals({
+      turnNumber: 1, turnType: 'user', startTime: 0, durationMs: 100, inputTokens: 0, outputTokens: 0,
+      blocks: [{ type: 'error', content: error, timestamp: 100 }],
+    }, 'turn');
+    expect.soft(status === 'timeout').toBe(expected === 'timeout');
+    expect.soft(signals.map(signal => signal.kind)).toEqual([expected]);
+    expect(resolveToolTerminalOutcomeKey({ result: { toolCallId: 'call', success: false, error } })).toBe('failed-tool');
+  }
 });

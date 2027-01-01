@@ -28,3 +28,8 @@ const notices = {
 export function pythonBridgeNotice(reason: keyof typeof notices, locale: 'zh' | 'en'): string {
   return notices[reason][locale];
 }
+
+// Keep this diagnostic distinct from network timeouts in renderer error copy.
+export function isPythonBridgeTimeout(text: string): boolean {
+  return /\.py did not finish within \d+(?:\.\d+)?s and was stopped\b/.test(text);
+}
