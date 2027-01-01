@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -147,5 +148,25 @@ describe('Full access forced Write (real SQLite)', () => {
     expect(requests).toBe(0);
     expect(rows()).toEqual([]);
     expect(notificationService.notifyNeedsInput).not.toHaveBeenCalled();
+  });
+});
+
+describe('Permission and handoff evidence archive', () => {
+  const archive = path.resolve(import.meta.dirname, '../../../docs/evidence/N-VERIFY-PERMISSIONS-AND-HANDOFF-EVIDENCE');
+  const manifest = path.join(archive, 'sha256.txt');
+
+  it.each([
+    'baseline.txt', 'checks.txt', 'cloud.txt', 'deadline.txt', 'existing.txt',
+    'fixed.txt', 'initial.txt', 'mutations.txt', 'outside.txt', 'restored.txt',
+    'security.txt', 'settings-en.png', 'settings-zh.png', 'settings.txt',
+  ])('matches the archived SHA-256 for %s', (name) => {
+    expect(lstatSync(manifest).isFile()).toBe(true);
+    const file = path.join(archive, name);
+    expect(lstatSync(file).isFile()).toBe(true);
+    const bytes = readFileSync(file);
+    expect(bytes.length).toBeGreaterThan(0);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const entries = readFileSync(manifest, 'utf8').split(/\r?\n/);
+    expect(entries.filter(line => line.endsWith(`  ${name}`))).toEqual([`${digest}  ${name}`]);
   });
 });
