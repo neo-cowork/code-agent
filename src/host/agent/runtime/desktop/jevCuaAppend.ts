@@ -117,7 +117,7 @@ function linesAfterColon(rest: string): string[] {
   const tail = rest.slice(span.length);
   if (OTHER_PURPOSE.test(tail)) return [];
   if (/^\s*[。.!！]?\s*$/.test(tail) || FOLLOWING_INSTRUCTION.test(tail)) return [line];
-  return ALTERNATIVE.test(tail) ? { lines: [line, rest], quoted: true } : { lines: [rest], quoted: false };
+  return ALTERNATIVE.test(tail) ? [line, rest] : [rest];
 }
 
 function isBadlyQuoted(row: string, masked: string): boolean {
