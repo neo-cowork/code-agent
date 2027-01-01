@@ -191,3 +191,73 @@ it.each([
   service.notifyVoiceWorkSettled({ sessionId: 'voice', taskTitle: '会议', status, detail: '中文原因' });
   check(title + ' - 会议', body);
 });
+
+// Keep producers and delivery real. Isolate session storage, automation and task bookkeeping.
+vi.mock('../../../../src/host/services', async () => ({
+  notificationService: (await import('../../../../src/host/services/infra/notificationService')).notificationService,
+  getSessionManager: () => ({
+    getSession: async () => ({ title: 'Notes', origin: { kind: 'cron' } }),
+    getSessionTitle: () => 'Notes',
+  }),
+}));
+vi.mock('../../../../src/host/lightMemory/failureJournal', () => import('../../../../src/host/lightMemory/normalizeErrorMessage'));
+vi.mock('../../../../src/host/cron/cronPersistence', () => ({ loadCronExecutionsByJob: () => [] }));
+vi.mock('../../../../src/host/services/roleAssets/wakeRunGuard', () => ({ isRoleWakeRunActive: () => false }));
+vi.mock('../../../../src/host/session/backgroundSettlementHold', () => ({ holdBackgroundSessionOnMove: vi.fn() }));
+vi.mock('../../../../src/host/services/commandCenter/browserTakeoverTaskHandoff', () => ({}));
+vi.mock('../../../../src/host/app/applicationRunRegistry', () => ({ getConfiguredApplicationRunRegistry: () => null }));
+vi.mock('../../../../src/host/task', () => ({}));
+vi.mock('../../../../src/host/services/infra/sessionManager', () => ({}));
+vi.mock('../../../../src/host/loop/loopDurableLedger', () => ({ isLoopDurableArmed: () => false, getLoopDurableLedger: () => null }));
+vi.mock('../../../../src/host/loop/loopOwnership', () => ({ captureLoopOwnerStamp: () => ({}) }));
+vi.mock('../../../../src/host/loop/loopDurableParent', () => ({}));
+vi.mock('../../../../src/host/task/backgroundTaskLedger', () => ({
+  getBackgroundTaskLedger: () => ({ upsertTask: vi.fn(), queueNotification: vi.fn() }),
+}));
+vi.mock('../../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => ({ recordCreated: async () => {}, recordEvent: async () => {} }),
+}));
+
+it('replays loop, background, cron and voice results in one prioritized English digest', async () => {
+  state.language = 'zh';
+  service.notifyPlugin({ title: 'Start', body: '' });
+  const { LoopController } = await import('../../../../src/host/loop/loopController');
+  const { BackgroundTaskManager } = await import('../../../../src/host/session/backgroundTaskManager');
+  const loop = new LoopController({
+    getOrchestrator: () => ({ sendMessage: async () => {} }),
+    readSession: async () => ({ messages: [] }),
+  });
+  const run = await loop.start({ sessionId: 'loop', prompt: '巡检', maxTurns: 1, durable: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(loop.get(run.id)?.status).toBe('completed');
+
+  const background = new BackgroundTaskManager();
+  expect(await background.moveToBackground('bg')).toBe(true);
+  await background.markCompleted('bg');
+  job('周报');
+  service.notifyVoiceWorkSettled({ sessionId: 'voice', taskTitle: 'A', status: 'unverified' });
+  job('月报', true);
+
+  // The digest omits two titles and all summaries. Verify those at the persistence boundary.
+  const { items } = JSON.parse(fs.readFileSync(file(), 'utf8'));
+  expect(items.map((item: { renderings: { en: unknown } }) => item.renderings.en)).toEqual([
+    { title: 'Task completed - Loop · 巡检', body: 'Completed 1 turn' },
+    { title: 'Task completed - Notes', body: 'Task completed' },
+    { title: 'Task completed - [Schedule] 周报', body: 'Scheduled task completed' },
+    { title: 'Voice task ended · Needs checking - A',
+      body: 'This voice task ended after the call but left no output. Please check the result yourself.' },
+    { title: 'Task incomplete - [Schedule] 月报', body: 'Scheduled task did not finish.' },
+  ]);
+
+  state.language = 'en';
+  service = await boot();
+  service.replayPersistedHeld();
+  check('5 more notifications', [
+    '3 notifications (2 more not shown):',
+    'Voice task ended · Needs checking - A',
+    'Task incomplete - [Schedule] 月报',
+    'Task completed - Loop · 巡检',
+  ].join('\n'));
+  expect(service.getRecentNotifications().at(-1)?.sessionIds).toEqual(['loop', 'bg', '周报', 'voice', '月报']);
+  expect(fs.existsSync(file())).toBe(false);
+});
