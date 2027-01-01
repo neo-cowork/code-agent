@@ -31,11 +31,11 @@ const BRIEF = [
   '硬性要求：',
   '1. 严禁执行 `open <url>`、`open -a "Google Chrome"` 或 `osascript` 打开浏览器。',
 ].join('\n');
-const TASK: Task = {
+const TASK = {
   id: 'session-work-1', sessionId: 'session-1', toolCallId: 'call-delegate', source: 'session_command_center',
   title: '在 Neo 浏览器面板打开读书会报名页', summary: '报名页已经打开，留给你填写。', status: 'completed',
   createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
-};
+} satisfies Task;
 const DELEGATING_TURN: Message = {
   id: 'assistant-1', role: 'assistant', content: '', timestamp: 1,
   toolCalls: [{ id: 'call-delegate', name: 'delegate_task', arguments: { title: TASK.title, short_name: '报名页', prompt: BRIEF } }],
