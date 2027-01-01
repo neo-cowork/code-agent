@@ -135,6 +135,30 @@ it.each([
   }
 });
 
+it('decodes GBK text from a legacy .xls in both the prompt text and the preview', async () => {
+  const xlsx = await import('xlsx');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'settings-gbk-'));
+  try {
+    const file = join(dir, 'legacy.xls');
+    const book = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['ABCD', 'Cost'], ['x', 1200]]), 'Data');
+    const bytes: Buffer = xlsx.write(book, { type: 'buffer', bookType: 'biff5' });
+    // SheetJS cannot write codepage 936. Put the GBK bytes of 项目 and the codepage into the real file.
+    bytes.set([0xcf, 0xee, 0xc4, 0xbf], bytes.indexOf('ABCD', 0, 'latin1'));
+    bytes.writeUInt16LE(936, bytes.indexOf(Buffer.from([0x42, 0, 2, 0])) + 4);
+    await writeFile(file, bytes);
+    const extract = (channel: string) => (handlers.get(channel) as unknown as
+      (event: null, path: string) => Promise<unknown>)(null, file);
+    await expect.soft(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('项目,Cost') });
+    await expect.soft(extract('extract-excel-json')).resolves.toMatchObject({ sheets: [{ headers: ['项目', 'Cost'] }] });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 describe('admin 门控', () => {
   it('admin-only action（setDevMode）在 access 被拒时返回该错误', async () => {
     env.adminAccessError = { success: false, error: { code: 'ADMIN_REQUIRED', message: 'no' } };

@@ -813,10 +813,18 @@ export function registerSettingsHandlers(
     return xlsx.utils.sheet_to_csv(xlsx.utils.aoa_to_sheet(numbered));
   };
 
+  // SheetJS 0.20 的 ESM 入口不带代码页表（0.18 的 CommonJS 入口自带）。不补上，
+  // 旧版 .xls 里 GBK 等编码的文字会变成乱码。
+  const loadXlsx = async (): Promise<typeof import('xlsx')> => {
+    const [xlsx, codepages] = await Promise.all([import('xlsx'), import('xlsx/dist/cpexcel.full.mjs')]);
+    xlsx.set_cptable(codepages);
+    return xlsx;
+  };
+
   // Excel 文件解析
   ipcMain.handle('extract-excel-text', async (_, filePath: string): Promise<{ text: string; sheetCount: number; rowCount: number }> => {
     const fs = await import('fs');
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
 
     let buffer: Buffer;
     try {
@@ -868,7 +876,7 @@ export function registerSettingsHandlers(
   // Excel → JSON (for SpreadsheetBlock interactive rendering)
   ipcMain.handle('extract-excel-json', async (_, filePath: string) => {
     const fs = await import('fs');
-    const XLSX = await import('xlsx');
+    const XLSX = await loadXlsx();
 
     let buffer: Buffer;
     try {

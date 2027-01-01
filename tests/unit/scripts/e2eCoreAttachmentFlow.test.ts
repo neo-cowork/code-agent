@@ -738,7 +738,7 @@ ${cmd}`, root, twin);
     it('rejects another workbook with different contents', async () => {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['other'], [13]]), 'Other');
-      XLSX.writeFile(wb, join(temp, 'other.xlsx'));
+      writeFileSync(join(temp, 'other.xlsx'), XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
       const command = EXTRACT.replace('q1-sales', 'other');
       const events = event(command);
       const run = capture(command);
