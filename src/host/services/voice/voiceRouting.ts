@@ -133,11 +133,25 @@ export interface VoiceControl {
   stopBlocked: boolean;
   reply?: 'denied' | 'unclear';
   order?: string;
+  steerInstruction?: string;
   status: boolean;
   hasControl: boolean;
 }
 
 const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;
+
+// A lookup or writing request can mention controls as its subject matter.
+// Keep task references and short standalone controls (e.g. 别停幻灯片).
+function taskControl(clause: string): RegExpExecArray | null {
+  const verb = controlVerb.exec(clause);
+  if (!verb) return null;
+  const prefix = clause.slice(0, verb.index);
+  if (/(?:^|帮我|给我|请|麻烦你?|需要你|想让你|再|去)(?:查|搜|写|起草|拟定|生成|制作|整理|翻译|解释|介绍|分析)/u.test(prefix)
+    && !/(?:任务|那件|这件|这活|那活|继续|顺便|把|将|别|不要)/u.test(prefix)) return null;
+  if (verb[0] === '停' && /^(?:车|电|水|留|靠|机|运|业|工)/u.test(clause.slice(verb.index + 1))
+    && !/(?:别|不要|勿|不许)$/u.test(prefix)) return null;
+  return verb;
+}
 
 const reportOrCondition = /(?:他|她|对方|别人|有人|刚才|之前|听|没|没有)(?:刚才)?说|转述|提到|如果|假如|假设|要是/u;
 const questionPrefix = /是否|是不是|有没有|为什么|为何|怎么|何时|什么时候|谁|为啥/u;
@@ -146,7 +160,13 @@ function controlMood(prefix: string, clause: string): ControlMood {
   if (reportOrCondition.test(prefix) || questionPrefix.test(prefix)) return 'denied';
   if (/(?:能不能|可不可以|要不要|能否)/u.test(prefix)) return 'unclear';
   const negatives = prefix.match(/不要|不用|无需|不必|不许|不能|禁止|别|勿|没|不/gu);
-  if (negatives) return negatives.length > 1 ? 'unclear' : 'denied';
+  if (negatives && negatives.length > 1) return 'unclear';
+  // A completed negative predicate or a rejected value before a replacement
+  // has its own object. Keep negation over 把/将 targets and adverbs.
+  const completed = /(?:不用|不要|不必|别)(?:再)?(?:做|弄|继续|等)了$/u.test(prefix);
+  const replacement = /^(?:改成|改为|调整为)/u.test(clause.slice(prefix.length))
+    && /(?:不要|不用|别用)(?!把|将|给|帮|对)(?:[^把将]+(?:版|色|体|风格|格式|模式|尺寸|主题|方案|背景|封面|布局)|[A-Za-z0-9]+)$/u.test(prefix);
+  if (negatives && !completed && !replacement) return 'denied';
   if (/(?:能|可以)(?:请你)?帮我/u.test(prefix) && /吗[？?]?$/u.test(clause)) return 'order';
   if (/(?:吗|么|呢|没有|了没|对吧|是不是|[？?]|了吧|怎么样|什么状态)$/u.test(clause)) return 'denied';
   return 'order';
@@ -171,20 +191,35 @@ export function judgeVoiceControl(text: string): VoiceControl {
     .replace(/(说)[，,:：]\s*(?=停|取消|终止|中止|改|调整|追加|补充)/gu, '$1')
     .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
     .filter(part => part.trim());
+  let extendingSteer = false;
   let stopOrder = false;
   let anotherRequest = false;
   let held: VoiceControl['reply'];
   for (const raw of clauses) {
     const clause = raw.replace(/\s+/gu, '');
-    const verb = controlVerb.exec(clause);
+    const verb = taskControl(clause);
     if (!verb) {
+      if (extendingSteer && !statusQuestion.test(clause) && !/^(?:另|再帮|帮我|请帮|请查|查一下|谢谢|辛苦|继续做)|[？?]$/u.test(clause)) {
+        result.steerInstruction += '，' + raw.trim();
+        continue;
+      }
+      extendingSteer = false;
       if (statusQuestion.test(clause)) result.status = true;
       else if (independentRequest(clause)) anotherRequest = true;
       continue;
     }
     const mood = controlMood(clause.slice(0, verb.index), clause);
     if (!reportOrCondition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
+    if (extendingSteer && mood === 'order' && !verb[1] && verb.index === 0) {
+      result.steerInstruction += '，' + raw.trim();
+      continue;
+    }
+    extendingSteer = false;
     if (mood === 'order') {
+      if (!result.order && !verb[1]) {
+        result.steerInstruction = clauses.length === 1 ? text.trim() : raw.trim();
+        extendingSteer = true;
+      }
       result.order ??= clauses.length === 1 ? text.trim() : raw.trim();
       if (verb[1]) stopOrder = true;
     } else {
@@ -266,7 +301,7 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string, cont
     const target = explicitTarget(steer?.[1] ?? '');
     return {
       toolName: 'steer_task',
-      rawArguments: JSON.stringify({ instruction, ...(target ? { target } : {}) }),
+      rawArguments: JSON.stringify({ instruction: control.steerInstruction ?? instruction, ...(target ? { target } : {}) }),
     };
   }
 
@@ -275,8 +310,10 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string, cont
   }
 
   const cancel = /(?:停掉|停止|取消|终止|中止|停)(.*)$/u.exec(normalized);
-  if (cancel && /(?:一个|这件|那件|任务|活)/u.test(cancel[1] ?? '')) {
-    const target = explicitTarget((cancel[1] ?? '').replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, ''));
+  if (cancel && /^(?:一个|这件|那件)|(?:任务|活)(?:吧|啊|了|吗)?[？?]?$/u.test(cancel[1])) {
+    const name = cancel[1].replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, '');
+    const target = explicitTarget(name);
+    if (name && !target) return undefined;
     return { toolName: 'cancel_task', rawArguments: JSON.stringify(target ? { target } : {}) };
   }
 
