@@ -15,6 +15,7 @@
 // 认领后、结果落盘前崩溃：行已是 approved，后续点击按非候选直接返回，永不二次执行。
 // ============================================================================
 
+import { resolveParkedTask } from '../services/commandCenter/parkedTaskResult';
 import type { Message, PermissionResponse } from '../../shared/contract';
 import { isApprovePermissionResponse } from '../../shared/contract/permission';
 import type { PendingApprovalRecord } from '../../shared/contract/pendingApproval';
@@ -72,21 +73,13 @@ export type ParkedApprovalResumeOutcome =
 const LEDGER_UNAVAILABLE = { handled: true, status: 'retry' } as const;
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
-  let repo: PendingApprovalRepository;
-  try {
-    repo = getDatabase().getPendingApprovalRepo();
-  } catch {
-    return null;
-  }
+  const database = getDatabase();
+  // With no open ledger there is no recovery owner. A failed read on an
+  // open ledger must instead propagate to the pre-claim retry boundary.
+  if (database.isReady === false) return null;
   return {
-    repo,
-    loadMessages(sessionId) {
-      try {
-        return getDatabase().getMessages(sessionId);
-      } catch {
-        return null;
-      }
-    },
+    repo: database.getPendingApprovalRepo(),
+    loadMessages: sessionId => database.getMessages(sessionId),
     async resolveWorkingDirectory(sessionId) {
       try {
         // 与判据链同口径直读会话记录（loadMessages→getMessages 不带 owner 过滤）：
@@ -112,53 +105,6 @@ function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
   };
 }
 
-/** 行级候选判据（不读台账）：非候选 → false，调用方回落旧的 fail-closed 收口。 */
-function isSurvivingParkedApprovalCandidate(
-  repo: PendingApprovalRepository,
-  requestId: string,
-  now: number,
-): boolean {
-  let row: PendingApprovalRecord | null;
-  try {
-    row = repo.getById(requestId);
-  } catch {
-    return false;
-  }
-  if (row?.kind !== 'tool_approval' || row.status !== 'pending') return false;
-  return isSurvivalShapedPayload(parseParkedApprovalPayload(row.payloadJson), now);
-}
-
-/**
- * 同步入口（desktop IPC 的 handlePermissionResponse 是同步签名）：候选行点火异步恢复，
- * 认领/执行/落盘都在恢复任务里完成。返回 true 表示这次点击已被接手。
- */
-export function kickSurvivingParkedApprovalResume(
-  requestId: string,
-  response: PermissionResponse,
-  now: number = Date.now(),
-): boolean {
-  let repo: PendingApprovalRepository;
-  try {
-    repo = getDatabase().getPendingApprovalRepo();
-  } catch {
-    return false;
-  }
-  if (!isSurvivingParkedApprovalCandidate(repo, requestId, now)) return false;
-  void resumeSurvivingParkedApproval({ requestId, response, now })
-    .then(outcome => {
-      if (outcome.handled && outcome.status === 'retry') logger.warn('Wake approval awaits ownership', { requestId });
-    })
-    .catch((error: unknown) => logger.warn('Parked approval resume failed', {
-      requestId,
-      error: error instanceof Error ? error.message : String(error),
-    }));
-  return true;
-}
-
-/**
- * 异步入口（web 投递链可 await）：完整恢复。非候选行返回 { handled: false }，
- * 调用方继续走 closeDeadParkedApproval 等旧路径。
- */
 export async function resumeSurvivingParkedApproval(input: {
   requestId: string;
   response: PermissionResponse;
@@ -166,32 +112,43 @@ export async function resumeSurvivingParkedApproval(input: {
   ports?: ParkedApprovalResumePorts;
 }): Promise<ParkedApprovalResumeOutcome> {
   const now = input.now ?? Date.now();
-  const ports = input.ports ?? defaultPorts(() => now);
-  if (!ports) return { handled: false };
+  let ports: ParkedApprovalResumePorts | null;
   let row: PendingApprovalRecord | null;
+  let wakeSessionId: string | undefined;
   try {
+    ports = input.ports ?? defaultPorts(() => now);
+    if (!ports) return { handled: false };
     row = ports.repo.getById(input.requestId);
+    const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
+    const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
+    if (sessionId && ports.repo.ledger?.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()) {
+      const db = ports.repo.ledger;
+      const session = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id=?').get(sessionId);
+      const kind = session?.origin && (JSON.parse(session.origin) as { kind?: string } | null)?.kind;
+      if (kind === 'cron' || kind === 'heartbeat' || (payload && payload.startedByAutomation &&
+        db.prepare("SELECT 1 FROM session_automations WHERE result_session_id=? AND type='role_wake'").get(sessionId))) {
+        wakeSessionId = sessionId;
+      }
+    }
   } catch {
     logger.warn('Approval lookup failed', { requestId: input.requestId });
     return LEDGER_UNAVAILABLE;
   }
-  const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
-  const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
-  if (sessionId && ports.repo.ledger?.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()) {
-    const db = ports.repo.ledger;
-    const session = db.prepare<[string], { origin: string }>('SELECT origin FROM sessions WHERE id=?').get(sessionId);
-    const kind = session?.origin && (JSON.parse(session.origin) as { kind?: string } | null)?.kind;
-    if (kind === 'cron' || kind === 'heartbeat' || (payload && payload.startedByAutomation &&
-      db.prepare("SELECT 1 FROM session_automations WHERE result_session_id=? AND type='role_wake'").get(sessionId))) {
-      const { decideWakeApproval } = await import('./wakeApprovalDecision');
-      return decideWakeApproval(ports, input.requestId, input.response, sessionId);
-    }
+  if (wakeSessionId) {
+    const { decideWakeApproval } = await import('./wakeApprovalDecision');
+    return decideWakeApproval(ports, input.requestId, input.response, wakeSessionId);
   }
-  const outcome = await resumeWithPorts(input, now, ports);
+  const outcome = await resumeWithPorts(input, now, ports, row);
   // 行已收口（执行过 / 已有结果 / 拒绝 / 作废）且该会话没有别的待批行：run 不会再被推进，
   // 把 waiting 的 root run 收成 cancelled，别让会话永远投影成 running。不续跑（A′）。
   if (outcome.handled && outcome.status !== 'lost_race' && outcome.status !== 'retry') {
+    if (row) {
+      const decision = outcome.status !== 'denied' ? outcome.status
+        : input.response === 'user_did_it' ? 'user_did_it'
+          : isApprovePermissionResponse(input.response) ? 'failed' : 'declined';
+      await resolveParkedTask(ports.repo, row, decision, id => ports.loadMessages(id));
+    }
     await closeRunAfterOutcome(ports, input.requestId, now);
   }
   return outcome;
@@ -298,16 +255,10 @@ async function resumeWithPorts(
   input: { requestId: string; response: PermissionResponse },
   now: number,
   ports: ParkedApprovalResumePorts,
+  row: PendingApprovalRecord | null,
 ): Promise<ParkedApprovalResumeOutcome> {
   const { repo } = ports;
 
-  let row: PendingApprovalRecord | null;
-  try {
-    row = repo.getById(input.requestId);
-  } catch {
-    logger.warn('Approval lookup failed', { requestId: input.requestId });
-    return LEDGER_UNAVAILABLE;
-  }
   if (row?.kind !== 'tool_approval' || row.status !== 'pending') {
     return { handled: false };
   }
@@ -315,8 +266,13 @@ async function resumeWithPorts(
   if (!isSurvivalShapedPayload(payload, now)) return { handled: false };
 
   const sessionId = payload.argsRef.sessionId;
-  const loadedMessages = ports.loadMessages(sessionId);
-  const messages = loadedMessages ?? [];
+  let messages: Message[] | null;
+  try {
+    messages = ports.loadMessages(sessionId);
+  } catch {
+    return LEDGER_UNAVAILABLE;
+  }
+  if (messages == null) return LEDGER_UNAVAILABLE;
   const verdict = classifyParkedToolApprovalForSurvival({ payload, now, messages });
   if (!verdict.survive) {
     // 重启 hydrate 本应已收口；迟到到达这里就按同一理由补收（pending-only，幂等）。

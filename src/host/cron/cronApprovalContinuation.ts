@@ -1,6 +1,7 @@
 // ============================================================================
 // Cron Approval Continuation — 超时审批事后「批准并接着做」的持久化记录与续跑引擎
 // ============================================================================
+import { mailHandoff } from '../../shared/i18n/mailHandoff';
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { UNATTENDED_TRUST_NOTICE } from '../../shared/unattendedTrust';
@@ -405,9 +406,11 @@ function buildContinuationPrompts(input: {
   stepOutput?: string;
   stepError?: string;
   isMailDraft?: boolean;
+  handedOff?: boolean;
 }): { modelPrompt: string; displayContent: string } {
   const label = toolUserLabel(input.tool, input.locale);
-  const displayContent = input.locale === 'en'
+  const copy = mailHandoff[input.locale];
+  const displayContent = input.handedOff ? [copy.summary, copy.next].join(' ') : input.locale === 'en'
     ? (input.isMailDraft ? `Sent email "${label}". Please finish the remaining steps.` : `Approved and ran "${label}". Please finish the remaining steps.`)
     : (input.isMailDraft ? `已发送邮件「${label}」，请接着完成剩下的步骤。` : `已批准并执行「${label}」，请接着完成剩下的步骤。`);
   const rawData = (input.stepOutcome === 'succeeded' ? (input.stepOutput ?? '') : (input.stepError ?? 'Step failed')).slice(0, CONTINUATION_OUTPUT_MAX_CHARS)
@@ -587,6 +590,7 @@ export async function runCronApprovalContinuationTurn(input: {
   /** Files the approved step wrote: the turn's delivery check would otherwise report them as missing. */
   stepFiles?: readonly string[];
   isMailDraft?: boolean;
+  handedOff?: boolean;
   ports?: RunContinuationTurnPorts;
 }): Promise<{ state: 'finished' | 'stopped'; replay: DeniedApprovalReplayResult; reason?: CronApprovalContinuationStopReason; summary?: string }> {
   const nowFn = input.ports?.now ?? Date.now;
@@ -667,7 +671,7 @@ export async function runCronApprovalContinuationTurn(input: {
     stepOutcome: input.stepReplay.status === 'failed' ? 'failed' : 'succeeded',
     stepOutput: input.stepReplay.output,
     stepError: input.stepReplay.error,
-    isMailDraft: input.isMailDraft,
+    isMailDraft: input.isMailDraft, handedOff: input.handedOff,
   });
   const agentRunOptions = await buildCronAgentTurnOptions({
     prompt: scope.prompt,
@@ -932,6 +936,7 @@ export async function continueAfterOutboundDraftSent(input: {
   approvalId: string;
   sessionId: string;
   subject: string;
+  handedOff?: boolean;
   source: CronApprovalContinuationSource;
   detach?: boolean;
   db?: Database.Database | null;
@@ -962,7 +967,8 @@ export async function continueAfterOutboundDraftSent(input: {
 
   const stepReplay: DeniedApprovalReplayResult = {
     approvalId: input.approvalId, tool: 'mail_send', status: 'succeeded',
-    executedAt: now, output: `Email sent: ${input.subject}`, continuationState: initialState,
+    executedAt: now, continuationState: initialState,
+    output: input.handedOff ? `${mailHandoff.en.summary}: ${input.subject}` : `Email sent: ${input.subject}`,
   };
   const runTask = async () => {
     const targetExecId = executionId ?? resolveExecutionIdForSession(db, input.sessionId);
@@ -973,7 +979,7 @@ export async function continueAfterOutboundDraftSent(input: {
     updateApprovalContinuationState(db, input.approvalId, { state: 'running', executionId: targetExecId }, input.ports?.now?.() ?? Date.now());
     await runCronApprovalContinuationTurn({
       db, executionId: targetExecId, sessionId: input.sessionId, approvalId: input.approvalId,
-      tool: 'mail_send', stepReplay, isMailDraft: true, ports: input.ports,
+      tool: 'mail_send', stepReplay, isMailDraft: true, handedOff: input.handedOff, ports: input.ports,
     });
   };
   if (isRunning) {

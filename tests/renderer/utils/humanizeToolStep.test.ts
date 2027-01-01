@@ -840,3 +840,13 @@ describe('close action classification across domains', () => {
     expect(humanizeToolStep('mcp__cua-driver__close_window', {}, en, undefined, status)).toBe(expectedEn);
   });
 });
+
+it('③ distinguishes Mail hand-off from direct delivery in both languages', () => {
+  for (const t of [zh, en]) {
+    const text = humanizeToolStep('mail_send', {}, t, undefined, 'completed', undefined, {
+      resultMetadata: { sent: false, deliveryState: 'handed_off' },
+    });
+    expect(text).toContain(t === zh ? '尚未确认发出' : 'not yet confirmed as sent');
+    expect(humanizeToolStep('mail_send', {}, t)).not.toBe(text);
+  }
+});

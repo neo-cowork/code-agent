@@ -9,6 +9,16 @@ import os
 import sys
 
 
+def _exception_failure(exc):
+    # Preserve localized library details and filenames in an ASCII diagnostic.
+    detail = str(exc).encode('ascii', 'backslashreplace').decode()
+    return {'success': False, 'error': f'{type(exc).__name__}: {detail}'}
+
+
+def _missing_pdf(path):
+    return {'success': False, 'code': 'PDF_INPUT_NOT_FOUND', 'error': f'PDF not found: {path!a}'}
+
+
 def merge_pdfs(params):
     """合并多个 PDF"""
     try:
@@ -23,13 +33,13 @@ def merge_pdfs(params):
     output_path = params.get('output_path')
 
     if not input_files or len(input_files) < 2:
-        return {'success': False, 'error': '至少需要 2 个输入文件'}
+        return {'success': False, 'error': 'At least two input files are required'}
     if not output_path:
-        return {'success': False, 'error': '需要指定 output_path'}
+        return {'success': False, 'error': 'output_path is required'}
 
     for f in input_files:
         if not os.path.exists(f):
-            return {'success': False, 'error': f'文件不存在: {f}'}
+            return _missing_pdf(f)
 
     merged = None
     try:
@@ -42,7 +52,7 @@ def merge_pdfs(params):
                 src.close()
         merged.save(output_path)
     except Exception as e:
-        return {'success': False, 'error': str(e)}
+        return _exception_failure(e)
     finally:
         if merged is not None:
             merged.close()
@@ -50,7 +60,7 @@ def merge_pdfs(params):
     try:
         size = os.path.getsize(output_path)
     except Exception as e:
-        return {'success': False, 'error': str(e)}
+        return _exception_failure(e)
     return {
         'success': True,
         'output_path': output_path,
@@ -73,9 +83,9 @@ def split_pdf(params):
     ranges = params.get('ranges', [])  # e.g. [{"start": 0, "end": 3, "output": "part1.pdf"}]
 
     if not input_path or not os.path.exists(input_path):
-        return {'success': False, 'error': f'文件不存在: {input_path}'}
+        return _missing_pdf(input_path)
     if not ranges:
-        return {'success': False, 'error': '需要指定 ranges'}
+        return {'success': False, 'error': 'ranges is required'}
 
     src = None
     try:
@@ -91,9 +101,9 @@ def split_pdf(params):
             output = r.get('output')
 
             if not output:
-                return {'success': False, 'error': '每个 range 需要指定 output'}
+                return {'success': False, 'error': 'Each range requires an output'}
             if start < 0 or end > total_pages or start >= end:
-                return {'success': False, 'error': f'无效的页码范围: {start}-{end} (总页数: {total_pages})'}
+                return {'success': False, 'code': 'PDF_PAGE_RANGE_INVALID', 'error': f'Invalid page range: {start}-{end} (total pages: {total_pages})'}
 
             writer = pdfium.PdfDocument.new()
             try:
@@ -115,7 +125,7 @@ def split_pdf(params):
             'outputs': outputs,
         }
     except Exception as e:
-        return {'success': False, 'error': str(e)}
+        return _exception_failure(e)
     finally:
         if src is not None:
             src.close()
@@ -135,7 +145,7 @@ def extract_tables(params):
     pages = params.get('pages')  # optional: list of page numbers (0-indexed)
 
     if not input_path or not os.path.exists(input_path):
-        return {'success': False, 'error': f'文件不存在: {input_path}'}
+        return _missing_pdf(input_path)
 
     try:
         all_tables = []
@@ -162,7 +172,7 @@ def extract_tables(params):
             'tables': all_tables,
         }
     except Exception as e:
-        return {'success': False, 'error': str(e)}
+        return _exception_failure(e)
 
 
 def main():
@@ -176,7 +186,7 @@ def main():
     try:
         params = json.loads(args.params)
     except json.JSONDecodeError as e:
-        print(json.dumps({'success': False, 'error': f'JSON 解析失败: {e}'}))
+        print(json.dumps({'success': False, 'error': f'Invalid JSON: {e!a}'}))
         sys.exit(1)
 
     operations = {
