@@ -98,6 +98,7 @@ const harness = vi.hoisted(() => ({
   capturedTurns: [] as CapturedModelTurn[],
   orderLog: [] as string[],
   toolExecutions: [] as Array<{ name: string; args: Record<string, unknown> }>,
+  handedOff: false,
   mailSendCount: 0,
   workingDirectoryBySession: new Map<string, string | null>(),
 }));
@@ -318,6 +319,7 @@ vi.mock('../../../src/host/tools/toolExecutor', () => ({
       harness.toolExecutions.push({ name, args });
       if (name === 'mail_send') {
         harness.mailSendCount += 1;
+        if (harness.handedOff) return { success: true, metadata: { sent: false, deliveryState: 'handed_off' } };
         return { success: true, output: `mail sent to ${String((args.to as string[] | undefined)?.[0] ?? '')}` };
       }
       if (name === 'Write' && typeof args.file_path === 'string' && typeof args.content === 'string') {
@@ -554,6 +556,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     harness.capturedTurns.length = 0;
     harness.orderLog.length = 0;
     harness.toolExecutions.length = 0;
+    harness.handedOff = false;
     harness.mailSendCount = 0;
     harness.workingDirectoryBySession.clear();
     tempDirs = [];
@@ -838,7 +841,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expectNoRawInstructionInConversation();
   });
 
-  it('G1.3 Sent mail-draft path (app & Feishu): restores persisted inference history after mocked release and simulated restart', async () => {
+  it.each([false, true])('G1.3 mail-draft path (app & Feishu): restores persisted inference history after mocked release and simulated restart, handedOff=%s', async handedOff => {
+    harness.handedOff = handedOff;
     await setupFeishuAccount();
     for (const surface of ['app', 'feishu'] as const) {
       harness.orderLog.length = 0;
@@ -925,7 +929,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
 
       if (surface === 'app') {
         const code = await resolveOutboundDraft(draft.id, 'send', draft.revision, Date.now(), { source: 'app', detachContinuation: false });
-        expect(code).toBe('OUTBOUND_DRAFT_SENT');
+        expect(code).toBe(handedOff ? 'OUTBOUND_DRAFT_HANDED_OFF' : 'OUTBOUND_DRAFT_SENT');
         await vi.waitFor(() => expect(getFeishuApprovalCard(db, approvalId)?.finalState).toBe('continuation_finished'), { timeout: 5000 });
       } else {
         const tapResp = await invokeFeishuCardButton(draftButtons[0].action, sentMsgId);
@@ -936,6 +940,12 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
         }, { timeout: 5000 });
       }
 
+      if (handedOff) {
+        expect(harness.capturedTurns[1].modelPrompt).toContain('Handed to the Mail app, not yet confirmed as sent');
+        expect(harness.capturedTurns[1].modelPrompt).not.toContain('Email sent:');
+        expect(harness.capturedTurns[1].shownText).toContain('尚未确认发出');
+      }
+      expect(await resolveOutboundDraft(draft.id, 'send', draft.revision)).toBe('OUTBOUND_DRAFT_CLOSED');
       expect(harness.mailSendCount).toBe(1);
       expect(harness.capturedTurns).toHaveLength(2);
       expect(harness.orderLog).toEqual(['blocked_step:mail_send', 'continuation_send']);
