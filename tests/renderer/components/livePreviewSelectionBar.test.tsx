@@ -12,22 +12,30 @@ const target = {
 };
 const location = { file, line: 42, column: 7 };
 const selection = { ...target, ...location, relativeFile };
+// The opened file lives only in memory. Line 42 holds the selected button.
+const source = Array.from({ length: 60 }, (_, i) => i === 41 ? '       <button>Book</button>' : `// Hero line ${i + 1}`).join('\n');
+const sessionId = 'booking-page';
 const output = process.env.PREVIEW_PROOF;
 const assets = new Map<string, string | Buffer>();
 let browser: Browser;
 
-// Build the renderer with its normal Vite plugins and Tailwind sources. Only
-// replace ChatView's agent hook so the registered sender ends at sendMessage.
+// Build the renderer with its normal Vite plugins and Tailwind sources. Nothing
+// in it is replaced: jumps and sends run through the HTTP transport, and the
+// test answers only the last hop (readFile and /api/run).
 const entry = `
   import { createElement } from 'react';
   import { createRoot } from 'react-dom/client';
   import { flushSync } from 'react-dom';
-  import { LivePreviewFrame } from '@renderer/components/LivePreview/LivePreviewFrame';
+  import { initTransport } from '@renderer/api';
+  import { WorkbenchViewContent } from '@renderer/components/WorkbenchViewContent';
   import { ChatView } from '@renderer/components/ChatView';
   import { useAppStore as app } from '@renderer/stores/appStore';
   import { useMessageActionStore as actions } from '@renderer/stores/messageActionStore';
+  import { useSessionStore as session } from '@renderer/stores/sessionStore';
   import '@renderer/styles/global.css';
 
+  initTransport();
+  session.setState({ currentSessionId: '${sessionId}' });
   const url = 'https://preview.invalid';
   const state = app.getState;
   const jumps = [], keys = [];
@@ -44,19 +52,28 @@ const entry = `
   const decoy = state().activePreviewTabId;
   state().openLivePreview(url, 'demo-preview');
   const id = state().activePreviewTabId;
+  const Workbench = () => createElement(WorkbenchViewContent, {
+    activeView: app(s => s.activeWorkbenchTab), onCloseFiles() {},
+  });
   flushSync(() => {
     createRoot(document.querySelector('aside')).render(createElement(ChatView));
-    createRoot(document.querySelector('main')).render(createElement(LivePreviewFrame, {tabId:id, devServerUrl:url}));
+    createRoot(document.querySelector('main')).render(createElement(Workbench));
   });
   window.fixture = {
     locale(language) { app.setState({ language }); },
+    show() { state().openLivePreview(url, 'demo-preview'); },
     seed(value) {
       if (!actions.getState()._send) throw Error('ChatView sender missing');
       state().setSelectedElement(decoy, {...value, file:'decoy.tsx', line:1});
-      state().openLivePreview(url, 'demo-preview');
       state().setSelectedElement(id, value);
     },
-    trace() { return { jumps, keys, sends:window.sends, live:state().activePreviewTabId === id }; }
+    trace() { return { jumps, keys, live:state().activePreviewTabId === id }; },
+    chat() {
+      return {
+        busy: state().isSessionProcessing('${sessionId}'),
+        messages: session.getState().messages.map(({role, content}) => [role, content]),
+      };
+    }
   };
 `;
 
@@ -66,18 +83,8 @@ beforeAll(async () => {
     configFile: resolve('vite.config.ts'), logLevel: 'error',
     plugins: [{
       name: 'offline-preview', enforce: 'pre',
-      resolveId(source, importer) {
-        if (source === input) return input;
-        if (importer?.endsWith('/ChatView.tsx') && source === '../hooks/useAgent') return '\0capture';
-      },
-      load(id) {
-        if (id === input) return entry;
-        if (id === '\0capture') return `
-          window.sends = [];
-          const agent = {messages:[], sendMessage: envelope => window.sends.push(envelope)};
-          export const useAgent = () => agent;
-        `;
-      },
+      resolveId: source => source === input ? input : undefined,
+      load: id => id === input ? entry : undefined,
     }],
     build: { write: false, minify: false, cssCodeSplit: false, rollupOptions: { input } },
   });
@@ -144,15 +151,29 @@ function geometry(bar: Locator) {
   });
 }
 
+// The event order a host stream uses for one plain reply. Events without an
+// epoch and a continuous sequence are dropped by the renderer.
+function replyStream(n: number) {
+  const turnId = 'turn-' + n;
+  const content = 'Reply ' + n;
+  return Object.entries({
+    turn_start: { turnId },
+    message_delta: { turnId, messageId: turnId, role: 'assistant', path: 'content', op: 'append', text: content, deltaSeq: 1 },
+    message: { turnId, id: 'reply-' + n, role: 'assistant', content, timestamp: n },
+    agent_complete: {},
+  }).map(([event, data], i) => `event: ${event}\ndata: ${
+    JSON.stringify({ sessionId, streamEpoch: 'http:offline', seq: (n - 1) * 4 + i + 1, ...data })}\n\n`).join('');
+}
+
 type Seed = Omit<typeof selection, 'relativeFile'> & {relativeFile?: string};
 declare global {
   interface Window {
     fixture: {
       locale(language: string): void;
+      show(): void;
       seed(value: Seed): void;
-      trace(): { jumps: unknown[][]; keys: unknown[][]; live: boolean; sends: {
-        content: string; context: { livePreviewSelection: unknown };
-      }[] };
+      trace(): { jumps: unknown[][]; keys: unknown[][]; live: boolean };
+      chat(): { busy: boolean; messages: [string, string][] };
     };
   }
 }
@@ -165,11 +186,24 @@ for (const language of ['zh', 'en']) {
     const id = language + '-' + width;
     it(id + ' private label, complete hint, jump and targeted feedback', async () => {
       const context = await browser.newContext({ viewport: { width, height: 700 }, serviceWorkers: 'block', offline: true });
+      const sends: { prompt: string; context: { livePreviewSelection: unknown } }[] = [];
+      const reads: string[] = [];
       try {
         await context.route('**/*', route => {
           const url = new URL(route.request().url());
+          if (url.origin !== 'https://frame.invalid') return route.abort();
+          if (url.pathname === '/api/run') {
+            sends.push(route.request().postDataJSON());
+            return route.fulfill({ contentType: 'text/event-stream', body: replyStream(sends.length) });
+          }
+          if (url.pathname === '/api/domain/workspace/readFile') {
+            const { filePath } = route.request().postDataJSON().payload;
+            reads.push(filePath);
+            if (filePath === file) return route.fulfill({ json: { success: true, data: source } });
+          }
+          if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: { success: false } });
           const body = assets.get(url.pathname);
-          if (url.origin !== 'https://frame.invalid' || !body) return route.abort();
+          if (!body) return route.abort();
           const contentType = url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript';
           return route.fulfill({ body, contentType: contentType + '; charset=utf-8' });
         });
@@ -184,6 +218,10 @@ for (const language of ['zh', 'en']) {
         const jump = bar.getByRole('button', {name: zh ? '跳转源码' : 'Open source code'});
         const send = bar.getByRole('button', {name: zh ? '发送' : 'Send', exact: true});
         const seed = async (value: Seed = selection) => {
+          // Mounting the frame clears any selection, so select once it has settled.
+          await page.evaluate(() => window.fixture.show());
+          await page.getByRole('textbox', { name: zh ? /地址/ : /address/i }).waitFor();
+          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done))));
           await page.evaluate(data => window.fixture.seed(data), value);
           await jump.waitFor();
           await send.waitFor();
@@ -247,6 +285,12 @@ for (const language of ['zh', 'en']) {
         console.log(id, alias(navigation));
         expect(navigation.jumps).toEqual([[file,42,file,42]]);
         expect(navigation.live).toBe(false);
+        // The real editor shows the requested file. Its cursor is not checked: on a
+        // first open CodeEditor ignores jumpToLine and stays on line 1.
+        const editor = page.locator('.cm-content');
+        await editor.getByText('// Hero line 1', { exact: true }).waitFor();
+        expect(await editor.locator('.cm-line').nth(41).innerText()).toBe(source.split('\n')[41]);
+        expect(new Set(reads)).toEqual(new Set([file]));
 
         const blue = zh ? '把按钮改成蓝色' : 'Make the button blue';
         const green = zh ? '把按钮改成绿色' : 'Make the button green';
@@ -263,17 +307,24 @@ for (const language of ['zh', 'en']) {
               await cdp.send('Input.imeSetComposition', {text, selectionStart:text.length, selectionEnd:text.length});
               await input.press('Enter');
               const composing = await trace();
-              console.log(id, 'composition', alias(composing.keys), composing.sends.length);
+              console.log(id, 'composition', alias(composing.keys), sends.length);
               expect(composing.keys.at(-1)).toEqual(['Enter',true,true]);
-              expect(composing.sends).toHaveLength(index);
+              expect(sends).toHaveLength(index);
               await cdp.send('Input.insertText', {text});
             }
             await input.press('Enter');
           }
-          const {keys, sends} = await trace();
-          console.log(id, ['click','enter','commit'][index], alias({keys,count:sends.length,envelope:sends.at(-1)}));
+          // Delivered means the transport answered and the chat holds both sides of the turn.
+          await page.waitForFunction(n => {
+            const { busy, messages } = window.fixture.chat();
+            return !busy && messages.at(-1)?.[1] === 'Reply ' + n;
+          }, index + 1);
+          const {keys} = await trace();
+          const {messages} = await page.evaluate(() => window.fixture.chat());
+          console.log(id, ['click','enter','commit'][index], alias({keys,count:sends.length,request:sends.at(-1),messages}));
           expect(sends).toHaveLength(index+1);
-          expect(sends[index].content).toBe(text);
+          expect(messages.slice(-2)).toEqual([['user', text], ['assistant', 'Reply ' + (index+1)]]);
+          expect(sends[index].prompt).toBe(text);
           expect(sends[index].context.livePreviewSelection).toEqual({...target, location});
           if (index) expect(keys.at(-1)).toEqual(['Enter',false,true]);
           expect(await input.inputValue()).toBe('');
