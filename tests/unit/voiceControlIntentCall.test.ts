@@ -59,11 +59,18 @@ const tm = vi.hoisted(() => ({
   observeAgentEvents: () => () => undefined,
   startBackgroundTask: vi.fn(async (_id: string) => undefined),
   cancelBackgroundTask: vi.fn(async (_id: string) => true),
-  interruptBackgroundTask: vi.fn(async (_id: string) => ({ outcome: 'steered' })),
+  interruptBackgroundTask: vi.fn(async (_id: string, _instruction: string) => ({ outcome: 'steered' })),
 }));
 vi.mock('../../src/host/task', () => ({ getTaskManager: () => tm }));
 
 const cases = [
+  ['I1', '帮我写一份停车场活动策划方案和宣传文案', 'delegate'],
+  ['I2a', '帮我查一下明天的航班是不是取消了', 'delegate'],
+  ['I2b', '能不能帮我写一份补充协议', 'delegate'],
+  ['I3a', '幻灯片任务不要竖版改成横版', 'named'],
+  ['I3b', '幻灯片不用做了停掉吧', 'nativeStop'],
+  ['I4', '幻灯片任务改成横版，配色用蓝色', 'named'],
+  ['I4b', '幻灯片任务改成横版，追加目录，别取消海报任务', 'named'],
   ['T01', '不要取消幻灯片任务', 'answer'],
   ['T02', '先别停止幻灯片任务', 'answer'],
   ['T03', '我没说要取消幻灯片任务', 'answer'],
@@ -168,7 +175,7 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
       return [...tasks.values()];
     };
     const names = [[transcript.includes('海报') ? '做海报' : '做2张海报', '海报'], ['制作幻灯片', '幻灯片']];
-    if (expected === 'steer' || expected === 'flight') names.shift();
+    if (expected === 'steer' || expected === 'flight' || expected === 'delegate') names.shift();
     for (const [title, short] of names) {
       await turn('请帮我生成' + title, short);
       await native(short, 'delegate_task', job(title, short));
@@ -230,6 +237,10 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
       attempts.push('native replace refused, delegate_task ' + result);
       expect(result).toContain('机票');
       if (expected === 'flightFull') expect(result).toContain('等待回答');
+    } else if (expected === 'delegate') {
+      attempts.push('native delegate_task ' + await native(id, 'delegate_task', job(transcript, '新请求')));
+    } else if (expected === 'nativeStop') {
+      attempts.push('native cancel_task ' + await native(id, 'cancel_task', { target: '幻灯片' }));
     } else if (expected === 'lateAllow' || expected === 'lateDeny') {
       done(id);
       const next = expected === 'lateAllow' ? '不要停止幻灯片任务' : '请帮我写周报';
@@ -242,12 +253,13 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     const host = info.mock.calls.filter(([msg]) => msg === 'voice action tool accepted').map(([, data]) => data);
     const counts = calls.map(fn => fn.mock.calls.length);
     const cancelled = tm.cancelBackgroundTask.mock.calls.map(([key]) => names[ids.indexOf(key)]?.[1]);
-    const stop = ['slides', 'poster', 'lateAllow'].includes(expected);
+    const stop = ['slides', 'poster', 'nativeStop', 'lateAllow'].includes(expected);
     const steer = ['steer', 'named'].includes(expected);
     const toolName = expected === 'status' ? 'task_status'
       : steer || expected === 'choice' ? 'steer_task'
-      : stop && expected !== 'lateAllow' ? 'cancel_task' : undefined;
-    const wanted = [Number(expected === 'flight'), Number(stop), Number(steer)];
+      : stop && expected !== 'lateAllow' && expected !== 'nativeStop' ? 'cancel_task' : undefined;
+    const starts = expected === 'flight' || expected === 'delegate';
+    const wanted = [Number(starts), Number(stop), Number(steer)];
     // Deliver terminal events only for actual TaskManager cancels.
     function confirmStops() {
       for (const [taskId] of tm.cancelBackgroundTask.mock.calls) {
@@ -259,16 +271,20 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     }
     const after = confirmStops();
     const refusals = info.mock.calls.filter(([msg]) => msg === 'voice control refused').map(([, data]) => data);
+    const instruction = tm.interruptBackgroundTask.mock.calls[0]?.[1];
     console.info('CASE ' + JSON.stringify({
-      id, transcript, expected, entry: 'host', host, attempts, refusals, wanted, counts, cancelled, before, after, prompt,
+      id, transcript, expected, entry: 'host', host, attempts, refusals, wanted, counts, cancelled, before, after, prompt, instruction,
     }));
     expect(counts).toEqual(wanted);
     expect(host).toEqual(toolName ? [expect.objectContaining({ origin: 'host_routed', toolName })] : []);
     expect(cancelled).toEqual(stop ? [expected === 'poster' ? '海报' : '幻灯片'] : []);
     const expectedAfter = [...before];
     if (stop) expectedAfter[expected === 'poster' ? 0 : 1] = 'cancelled';
-    if (expected === 'flight') expectedAfter.push('running');
+    if (starts) expectedAfter.push('running');
     expect(after).toEqual(expectedAfter);
+    if (expected === 'delegate') expect(prompt).not.toContain('不得停止');
+    if (id === 'I4') expect(instruction).toBe(transcript);
+    if (id === 'I4b') expect(instruction).toBe('幻灯片任务改成横版，追加目录');
     if (id === 'T01') expect(refusals).toHaveLength(5);
     if (steer) expect(tm.interruptBackgroundTask.mock.calls[0][0]).toBe(ids.at(-1));
     if (expected === 'choice') {
