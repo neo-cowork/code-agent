@@ -507,6 +507,7 @@ export const VOICE_NARRATION_RETRY_MAX_MS = 8_000;
 
 /** 终态播报最多重试次数；首次注入不计入 retries。 */
 export const VOICE_NARRATION_MAX_RETRY_ATTEMPTS = 8;
+export const VOICE_EXACT_SPEECH_MAX_RETRIES = 1;
 
 /** 外部文字/播报注入等待上游创建 response 的确认窗。 */
 export const VOICE_INJECTION_ACK_WINDOW_MS = 5_000;
