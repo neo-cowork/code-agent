@@ -1219,3 +1219,161 @@ exit=0
 - One repository-root resolveAnswerSideRoot probe printed `MISSING`. NOT_RUN gates:fast / private-inputs / mini. Downstream verification remains required.
 - [ ] Mini mq-focus, live measurement ②, Xiaomi ⑥, same-instance replay and clipboard ⑦, live naming review ⑧. The earlier ①–⑧ evidence and reverse mutations stand with their original scopes. No new live run or approval.
 - [ ] Fresh CI. The hard gate prohibits pushing with public failures. Evidence-only local commit on the existing branch. No PR edit, merge or push. The receipt-path command returned `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`. No model-visible change in r3.
+
+## Rework
+
+### Registry fix from upstream · 2027-01-01 UTC
+
+PR #5543 still pointed at 179f02cf80407af5b65e9ad609733ae71ffd7d32 on mq/p3-1220-realrun2-db-3-json-b77953-systemic. The local evidence commit 50de79980097c2631a19815424bdb2725cbb1d94 was its direct child. The merge c0f46e2ffb37dd854655be6776e1da279757e640 retained that commit and fetched origin/main deed91c1d0319a9167e062b16c35dbd77d942770. Both `git merge-base --is-ancestor 3ebb299f0b origin/main` and `git merge-base --is-ancestor 10a7ada28a origin/main` exited 0. The four product files and two test files in this PR are unchanged from 179f02cf80.
+
+**Case (c) resolved upstream.** The previous section records job 164319760506 and the red comparison on three revisions. On the shipped mcp-filesystem-readonly input, the inventory and non-toggleable action tests now explicitly exercise pre-expiry behavior. Upstream also tests refusal at and after expiry. See tests/unit/services/capabilities/capabilityCenterService.test.ts:14,421–422,1235–1273. No external time adjustment, registry edits or new test edits were used for this run. No model-visible change. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`.
+
+### Passed checks
+
+Linux, Node v24.22.3. Log names are local run IDs, numbers are raw line numbers. Counts are passed / failed / skipped. The two renderer selections overlap. The expected result for each command is exit 0. All results below use c0f46e2ff except the explicitly labeled detached main checkout.
+
+```text
+r3-head.txt 179f02cf80 · prior case (c)
+12: FAIL  tests/unit/services/capabilities/capabilityCenterService.test.ts > CapabilityCenterService > builds a local inventory without leaking secrets
+13:AssertionError: expected { …(16) } to match object { kind: 'mcp_template', …(4) }
+52: FAIL  tests/unit/services/capabilities/capabilityCenterService.test.ts > CapabilityCenterService > rejects non-toggleable capability actions before they reach runtime services
+53:AssertionError: expected [Function] to throw error including 'disabled MCP' but got 'Registry trust metadata blocked draft…'
+56:Received: "Registry trust metadata blocked draft generation: expired_registry"
+70:      Tests  2 failed | 11 passed (13)
+$ npx vitest run tests/unit/services/capabilities/capabilityCenterService.test.ts
+r4-main.log deed91c1d 16/0/0
+5: Test Files  1 passed (1)
+6:      Tests  16 passed (16)
+7:   Start at  19:25:53
+r4-cap c0f46e2ff 16/0/0
+5: Test Files  1 passed (1)
+6:      Tests  16 passed (16)
+7:   Start at  19:25:08
+$ npx vitest run tests/renderer/components/storedConnectorFailure.test.tsx tests/renderer/components/backgroundSessionPanel.failureDetails.test.tsx
+r4-pair 98/0/0
+5: Test Files  2 passed (2)
+6:      Tests  98 passed (98)
+7:   Start at  19:25:13
+$ npx vitest run --maxWorkers=2 tests/renderer/components/storedConnectorFailure.test.tsx tests/renderer/components/toolDetailsUserMessage.test.tsx tests/renderer/components/toolDetailsConnectorFailure.test.tsx tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx tests/renderer/components/toolResultDisplayText.test.tsx tests/renderer/stores/sessionSnapshotMerge.reconnectDoubleRender.test.ts tests/unit/tools/connectorReconnect.dispatch.test.ts tests/renderer/utils/toolUserLabelRegistry.gate.test.ts
+r4-eight 149/0/0
+5: Test Files  8 passed (8)
+6:      Tests  149 passed (149)
+7:   Start at  19:26:25
+$ npx eslint src/renderer/utils/messageHydration.ts src/shared/i18n/connectorReconnect.ts src/renderer/utils/toolResultDisplayText.ts tests/renderer/components/storedConnectorFailure.test.tsx
+$ node scripts/host-chinese-error-ratchet.mjs
+$ node scripts/attention-budget-ratchet.mjs
+$ node scripts/check-design-system.mjs
+r4-static 4/0/0 commands
+1:eslint=0
+5:[host-chinese-error-ratchet] ✓ 低于基线 16 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+6:host-chinese-error-ratchet=0
+10:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+11:attention-budget-ratchet=0
+76:✓ 设计系统门通过
+77:check-design-system=0
+$ npm run verify:browser-runtime && npm run test:e2e:runtime-error
+r4-e2e 1/0/0 preflight, 2/0/0 system Chromium
+630:  ✓  1 [chromium] › tests/e2e/runtime-error-guard.spec.ts:47:1 › 正常主界面与新建会话零运行期错误，且可写出 --sensor-json 兼容摘要 (31.5s)
+645:  ✓  2 [chromium] › tests/e2e/runtime-error-guard.spec.ts:80:1 › 负面反例：注入 pageerror / console.error / /api/** 500 必须触发硬门阻断，作用域豁免退出后失效 (46.1s)
+647:  2 passed (2.3m)
+651:Scans: 2; rules with violations: 2; violating nodes: 16.
+655:| `color-contrast` | 14 |
+656:| `document-title` | 2 |
+```
+
+### Acceptance self-check
+
+- ① 07ad449798e7624f · FB-2355 and FB-2356. The two changed renderer files are the complete PR test delta. r4-pair and r4-eight cover the bilingual stored and delegated failures, ordinary error disclosures, copy text, blocked reasons and tool titles in ③④. The r1/r2 negative controls in ⑤ remain applicable to the unchanged implementation. The registry test above covers a separate host service.
+- ② 4ff58d078740d27e · Existing r2 comparisons (8/8 → 0/8 on the same delegated cases) remain scoped to their fixture window. The runtime-error guard covers page errors and fault detection. It does not measure the live dogfood outcome. The accessibility report retains 14 contrast and two document-title findings.
+
+### Shard 2/6 · failed runs and recovery
+
+The three runs used c0f46e2ff, the job-local cloud fixture, a Linux child subreaper to match CI --init, the SQLite CLI and the directories, seven exclusions and retry setting at .github/workflows/swarm-ci.yml:592–602. All selected 920 files and 12,239 cases. No timeouts, fixtures, assertions or baselines were changed.
+
+**Failed runs.** The Playwright headless download returned HTTP 403 (r4-install:2). The shard used @sparticuz/chromium 148.0.0 installed outside the tracked tree. r4-shard used system Chromium for CDP and the headless binary for the bundled launch. The system browser blocked the local HTML fixture. Four report tests hit 30 seconds with concurrent checks. Both files passed separately. The second full run used the standalone browser for both paths, Node compilation caching, GOMAXPROCS=2 and no concurrent build. One report timeout recurred and the overlay setup timed out. These files are outside the PR changes. The timings are consistent with resource contention. The exact source of the delay is unproven.
+
+```text
+npx vitest run tests/unit tests/renderer \
+            tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels \
+            tests/tools tests/web tests/artifacts tests/utils tests/integration \
+            --shard=2/6 --retry=1 \
+            --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
+            --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
+            --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
+            --exclude 'tests/unit/runtime/runtimeAssetStatus.test.ts' \
+            --exclude 'tests/unit/security/commandSafety.approvalDecisionGaps.test.ts' \
+            --exclude 'tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts' \
+            --exclude 'tests/integration/sandbox/bubblewrapWrap.test.ts'
+r4-shard 12209/5/25
+657: FAIL  tests/unit/testing/evalCiReport.test.ts > eval-ci report baseline flow > 无 --split 的日常路径从版本化资产只读取 held-in，并兼容仅有 .claude/test-cases 的 worktree (initial run, 1st retry)
+658:TestTimeoutError: Test timed out in 30000ms.
+670: FAIL  tests/unit/testing/evalCiReport.test.ts > eval-ci report baseline flow > writes Markdown after baseline compare so latest-report.md includes baseline delta (initial run, 1st retry)
+671:TestTimeoutError: Test timed out in 30000ms.
+683: FAIL  tests/unit/testing/evalCiReport.test.ts > eval-ci report baseline flow > --case-dir writes Markdown without baseline delta (initial run, 1st retry)
+684:TestTimeoutError: Test timed out in 30000ms.
+696: FAIL  tests/unit/testing/evalCiReport.test.ts > eval-ci report baseline flow > 答案文件存在但缺 id 时保留计划题为 not_run，报告列缺判定标准，全部缺失 exit 2 (initial run, 1st retry)
+697:TestTimeoutError: Test timed out in 30000ms.
+709: FAIL  tests/unit/agent/runtime/browser/browserHostPreview.test.ts > cdp (initial run, 1st retry)
+710:AssertionError: expected { route: 'self-started-chrome', …(4) } to deeply equal { route: 'self-started-chrome', …(4) }
+739: Test Files  2 failed | 916 passed | 2 skipped (920)
+740:      Tests  5 failed | 12209 passed | 25 skipped (12239)
+741:   Start at  19:26:40
+742:   Duration  3232.10s (tests 44%, import 34%, transform 13%, environment 8%, setup 1%)
+55:2027-01-01T19:35:24.042Z WARN [ArtifactPreviewHealth] Self-started preview failed { reason: 'page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at fil[path]' }
+r4-cdp 7/0/0 · npx vitest run tests/unit/agent/runtime/browser/browserHostPreview.test.ts
+5: Test Files  1 passed (1)
+6:      Tests  7 passed (7)
+7:   Start at  19:36:00
+r4-eval 5/0/0 · npx vitest run tests/unit/testing/evalCiReport.test.ts
+5: Test Files  1 passed (1)
+6:      Tests  5 passed (5)
+7:   Start at  20:21:49
+r4-final 12212/1/26 plus failed overlay suite setup
+611: FAIL  tests/renderer/components/pluginApprovalOverlay.visual.test.tsx > plugin approval overlay visual evidence
+612:HookTimeoutError: Hook timed out in 30000ms.
+627: FAIL  tests/unit/testing/evalCiReport.test.ts > eval-ci report baseline flow > 无 --split 的日常路径从版本化资产只读取 held-in，并兼容仅有 .claude/test-cases 的 worktree (initial run, 1st retry)
+628:TestTimeoutError: Test timed out in 30000ms.
+641: Test Files  2 failed | 916 passed | 2 skipped (920)
+642:      Tests  1 failed | 12212 passed | 26 skipped (12239)
+643:   Start at  20:22:50
+644:   Duration  2787.76s (tests 43%, import 35%, transform 14%, environment 7%, setup 1%)
+```
+
+**Passed run.** The last full run used one Vitest worker with the same browser setup and Node compilation cache, default Go scheduling and no competing build. All previously failing suites cleared. This establishes local serial coverage. The parallel CI job on the pushed HEAD is a separate check.
+
+```text
+npx vitest run tests/unit tests/renderer \
+            tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels \
+            tests/tools tests/web tests/artifacts tests/utils tests/integration \
+            --shard=2/6 --retry=1 --maxWorkers=1 \
+            --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
+            --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
+            --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
+            --exclude 'tests/unit/runtime/runtimeAssetStatus.test.ts' \
+            --exclude 'tests/unit/security/commandSafety.approvalDecisionGaps.test.ts' \
+            --exclude 'tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts' \
+            --exclude 'tests/integration/sandbox/bubblewrapWrap.test.ts'
+r4-serial 12214/0/25
+605: Test Files  918 passed | 2 skipped (920)
+606:      Tests  12214 passed | 25 skipped (12239)
+607:   Start at  21:10:43
+608:   Duration  4173.99s (tests 46%, import 33%, transform 13%, environment 7%, setup 1%)
+$ npm run typecheck
+     1
+     2	> code-agent@0.35.0 typecheck
+     3	> node node_modules/typescript7/bin/tsc --noEmit
+     4
+$ git diff --check
+r4-serialstatus 3/0/0 commands
+     1	shard=0
+     2	typecheck=0
+     3	diff=0
+```
+
+Typecheck and diff checks also exited 0 after both failed shard runs (r4-status and r4-finalstatus, lines 2–3). The final evidence-only commit binds the results above to its merge parent.
+
+### Pending and unrun
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini. The earlier root probe returned MISSING (r3 above). No repeat probe or private data access. Downstream gate required on delivered HEAD.
+- [ ] Mini mq-focus and live ②, ⑥ Xiaomi, ⑦ same-instance replay and clipboard, ⑧ live naming review. No live prompts, approvals or Reminders access this round.
+- [ ] Fresh PR CI including parallel shard 2/6 and typecheck. Each CI outcome covers only that job.
