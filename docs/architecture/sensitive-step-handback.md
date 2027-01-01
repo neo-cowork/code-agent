@@ -152,8 +152,16 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 
 - **提交判定**：同一次尝试内，成功执行（非失败/跳过/拒绝/取消，且 `executionStarted !== false`）、无修饰键、按键恰好为 `Return` / `Enter` 的 `press_key` 或 `hotkey`，且落在同一窗口（复用 `desktopVerification.ts:desktopWindowTarget` / `sameDesktopWindow`，同 `window_id`，双方均已知 `pid` 时同 `pid`）计为一次提交。交回时缺少进程号的，用回车的进程号核对前后读取。若中途已执行其他桌面变更（例如另填搜索框），后续回车不再归到该步骤。按提交次数追加「随后 Neo 按了一次回车提交。」/ `Neo then pressed Return once to submit.`（多次带次数）。若回车只按到了另一个窗口，则追加异窗未确认提示；无回车时不追加任何句子，原回执保持逐字节不变。
 - **同窗核验与隐私边界**：取最后一次同窗提交之后、下一次桌面变更之前的最后一次同窗可读快照，与提交前该窗最后一次快照比对；**只读 `AXStaticText` 行或元素**，丢弃窗口标题，绝不引用任何输入框的 label / value 或本 run 中包含任意输入框 value 的静态文本；折叠空白、单条引用截断至 80 字符并转义 Markdown。有新增文字时按窗口顺序最多引用 3 条；前后均非截断、过滤前静态文字逐行相同且可引用行不超过 3 条时说明文字未变并引用现显文字；无可用读取、读了异窗、截断且无新增或未变行数超过 3 条时提示未能核实、请看一眼该窗口。
-- **助手补充说明**中，宿主在分句前过滤安全输入框、无标签输入框及敏感标签字段的值，避免断句拆开口令。普通字段中的发票号等独立结果可以保留。同一个值也出现在敏感字段时仍须过滤。正文、其他工作和未完成原因都排除把用户手输说成由 Neo 代填的句子。判断以工具回执为准，按分句进行：含输入类动词（填、输入、键入、录入、粘贴，英文 fill、type、enter、key in、paste 等，含 auto、pre、re 前缀）的分句，只有点名了回执证明由 Neo 填过的字段才保留。证明条件是同一窗口里有成功执行的桌面文字输入（type_text、set_value、type_text_chars），且之后的窗口读数显示该值出现在这个有标签的普通输入框里；安全输入框和敏感标签不算。其余分句一律删除，主语、时态、补语、次数和修饰语不限，因此「代填好了」「代填了两次才通过」和 autofilled it 都删除，而「填写了发票号码」在有对应回执时保留。同句其余分句保留。按钮名（如 Enter code）不算输入声明。这些规则只处理回执展示，不参与任务状态判定。
-- **终态与去重**：有回车提交即计为独立工作（`hasIndependentWork = true`），不再把助手关于结果的 `partial` / `failed` 报告改写为 `done`；存在提交行时，从助手独立说明里移除 `desktopVerification[locale].explanation` 原句及与引用完全相等的行，避免自相矛盾或重复，同时保持 `desktopVerification` 标记及既有规则不变。
+- **回执只由工具回执生成**：run 里只要有一次成立的交回（任一 kind，`done_by_user` 或 `skipped`），助手自己写的文字一律不进回执。正文、结局标记里的 `otherWork` 和未完成原因（`reason`）三处都不复制，不看措辞，也没有可放行的句式，所以「Neo 已经帮你输好了」这类说法无论怎么改写都进不来。回执首段之后的补充行全部由宿主按固定中英文模板生成，每行对应一条工具回执：
+  - 点选：成功的 `click` 回执里带按钮名，写「Neo 已点选「…」。」/ `Neo selected “…”.`。
+  - 文字输入：同一窗口里成功执行的 `type_text` / `set_value` / `type_text_chars`，且之后对该窗口的读数显示这个值就在某个有标签的普通输入框里，写「Neo 在「发票号」里输入了内容，之后读取那个窗口时，这个输入框里有这段内容。」/ `Neo typed into “Invoice number”, and a later read of that window showed the text in that field.`。只写标签，不写值。输入失败、没读回、值不同、异进程窗口、安全输入框、没有标签的输入框都不生成这一行。
+  - 被交回的那一项永不生成补充行：交回调用所指的元素（同窗口同 `element_index`）、标签命中密码类词或与交回标签相同的输入框一律排除。它只通过既有的可信事实描述：用户亲手完成、Neo 随后按了回车（有回执才写）、同窗核验结果。
+  - 桌面之外：成功保存的文件写「已保存「…」。」，其他完成的写入类动作写「另外已完成「…」。」，文案与拒绝文件步骤的回执同源（`src/shared/i18n/sessionTaskClosingCopy.ts`）。已有拒绝文件回执时不重复。
+  - 桌面结果未核对且本次没有回车提交行时，宿主自己补一句 `desktopVerification[locale].explanation`，依据是终态的 `desktopVerification` 标记，不是助手回复里有没有这句话。
+  - 仍有未完成工作时，任务状态照旧判定，聊天行末尾是固定句「这项请求尚未全部完成。」/ `The full request is still unfinished.`，不出现助手写的原因。
+  - 助手文字被略去时记一条日志 `sensitive_step_report_assistant_text_omitted`（`reason: receipts_only_after_hand_back`，带来源 `body` / `otherWork` / `reason` 和生成行数），不记被略去的文字。
+  - 没有交回的 run 不受影响，助手说明照旧。终态事件、聊天行、结果卡和重启后补写的行读的是同一个已存字符串。
+- **终态**：有回车提交即计为独立工作（`hasIndependentWork = true`），不再把助手关于结果的 `partial` / `failed` 报告改写为 `done`。任务状态仍按助手的结局标记和宿主判决来定，回执文字不参与状态判定；`desktopVerification` 标记及既有规则不变。
 
 ## 6. 无人值守 / 云端行为（Unattended / cloud）
 
