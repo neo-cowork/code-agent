@@ -363,3 +363,94 @@ FONTCONFIG_FILE="$PWD/.reports/p3/fonts.conf" E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO
 - 跨稳定性通道修改共享常量、卡片、双语文案和 ADR-090 §8，因为等待器与用户可见的承诺必须同步。回归范围含权限、离线、登录、安装、取消、超时手动继续、重启、审批复用、编辑/只读日期和既有反馈路径。未改两处在途续做实现、审批 TTL、提示时机、权限默认值、拒绝正文、回复时区或协议。
 - 允许按钮按 request_grant 与实际可见条件识别。历史设置按钮不展示允许提示。已有半窗测试现在落在慢段，因此等待一个慢轮询间隔再断言。2027-01-01 取云端 UTC 日期。
 - 所有改动文件少于 1000 行。无仅测试导出。模型可见影响说明见 docs/prompt-changes/N-P3-1231-UX-APPROVAL-PERM-B1-A07467-SYSTEMIC.md。
+
+## PR #5564 返修补证 cb4a6686-b80d-4b9f-81fb-95e3d4a57abc
+
+运行 ID R5564-a0ce3f0，Linux Node v24.22.3。从指定 1fcad119db10e34cac11c664033ee93ca8c5e7e5 续做，测试提交 a0ce3f0a6b732040c3e5607484ea3855af3c71de。抓取 origin/main b680df65f82239e9b0f1f491e816e5ff0b735e58，PR 可合并，未合入主干。下列 perm-* 为本轮临时原始日志名，行号从 1 起，摘录随本文保存。
+
+### 验收条件对照与 Acceptance self-check 增量
+
+- [x] ① d00863680b049ccd 的 FB-2364、⑤⑥。新增 tests/unit/host/runtime/envResumePark.test.ts:27–58 直接调用 src/host/runtime/envResumeWaiter.ts:71–107 的 armEnvResumeOnPark，使用 src/shared/constants/envResume.ts:4–7 的真实配置。假时钟加模拟 Calendar 探测与继续回调，无外部服务。预期并观察到 119、120、125 秒探测，300 秒探测后放行，304999 ms 尚未恢复，305000 ms 同一 run/session 恢复一次，之后无新探测和超时。原八项判定与跨线理由见上，返修只增加测试及证据。
+- [x] ② fec5ccb5485759cf 的协议对照。相同 0–305 秒窗口，各一条授权输入，原 120 秒时限恢复 0/1，恢复生产配置后 1/1（perm-timeout:57–58，perm-green:15，测试源码:87–106）。这项读数只覆盖自动恢复，未测工单数变化。
+- [ ] ②③④ 真实运行仍待 mini。未调用 dogfood 模型，未做原生点击、双语截图、DB 或创建回执。本轮无 UI 或交互代码变更，未重跑 Playwright，上轮 34 项仅归属原构建。探针仅一次，perm-probe:1 为 MISSING。NOT_RUN gates:fast / private-inputs / mini。最终 HEAD 的 CI 和队列 prompt gate 待验，各 job 只证明自身要求。已有 prompt 说明适用，未改模型输入。npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path 输出如下（perm-path:1）。
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+
+## 反向变异（R5564-a0ce3f0）
+
+两次独立注入，分别退出 1。每次从 cp 备份还原后再开始下一次，git diff --exit-code 确认源码无差异。-t 未选项由后续整文件运行覆盖。
+
+```sh
+set -eu
+export NO_COLOR=1 CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1
+c=src/shared/constants/envResume.ts
+w=src/host/runtime/envResumeWaiter.ts
+cp "$c" /tmp/perm-c.bak
+cp "$w" /tmp/perm-w.bak
+restore_sources(){ cp /tmp/perm-c.bak "$c"; cp /tmp/perm-w.bak "$w"; }
+trap restore_sources EXIT
+run_case(){ npx vitest run tests/unit/host/runtime/envResumePark.test.ts -t "$2" --reporter=verbose > /tmp/perm-"$1" 2>&1; }
+sed -i 's/ENV_RESUME_TIMEOUT_MS = 600_000/ENV_RESUME_TIMEOUT_MS = 120_000/' "$c"
+if run_case timeout '300_000 ms'; then exit 2; fi
+restore_sources
+sed -i 's/Date.now() >= slowAfter/Date.now() > slowAfter/' "$w"
+if run_case cadence 'polls Calendar'; then exit 3; fi
+restore_sources
+git diff --exit-code -- "$c" "$w"
+trap - EXIT
+run_case green '300_000 ms'
+tail -6 /tmp/perm-green
+```
+
+失败原文依次取 perm-timeout:10,35–36,47,57–58,66,78 与 perm-cadence:30–31,43,55。恢复后通过取 perm-green:10,15,30–31。
+
+```text
+WARN ["Environment auto-continue stopped",{"runId":"calendar-run","sessionId":"calendar-session","reason":"timeout"}]
+ FAIL  tests/unit/host/runtime/envResumePark.test.ts > polls Calendar at 120s then 125s and resumes on the first slow tick after a 300_000 ms grant
+AssertionError: expected [ 119000 ] to deeply equal [ 119000, 120000, 125000 ]
+ ❯ tests/unit/host/runtime/envResumePark.test.ts:44:36
+ FAIL  tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action
+AssertionError: expected +0 to be 1 // Object.is equality
+ ❯ tests/unit/host/runtime/envResumePark.test.ts:101:55
+      Tests  2 failed | 14 skipped (16)
+ FAIL  tests/unit/host/runtime/envResumePark.test.ts > polls Calendar at 120s then 125s and resumes on the first slow tick after a 300_000 ms grant
+AssertionError: expected [ 119000, 120000, 121000 ] to deeply equal [ 119000, 120000, 125000 ]
+ ❯ tests/unit/host/runtime/envResumePark.test.ts:44:36
+      Tests  1 failed | 15 skipped (16)
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > polls Calendar at 120s then 125s and resumes on the first slow tick after a 300_000 ms grant 12ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 224ms
+ Test Files  1 passed (1)
+      Tests  2 passed | 14 skipped (16)
+```
+
+### 公开检查
+
+首次安装失败，perm-ci.log:17 为 `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`。依赖缺失导致 ESLint 无法加载 @eslint/js，host、attention、copy 无法加载 typescript（perm-lint:7、perm-host-chinese-error-ratchet:5、perm-attention-budget-ratchet:5、perm-check-copy:5）。按 .agents/environment.json 使用 npm ci --ignore-scripts --replace-registry-host=always 和 npm run rebuild-native:system，perm-bootstrap:17 原生 SQLite 冒烟通过。恢复后下列命令均退出 0。
+
+```sh
+GOMAXPROCS=2 npm run typecheck
+npx eslint tests/unit/host/runtime/envResumePark.test.ts
+for s in host-chinese-error-ratchet attention-budget-ratchet check-copy check-design-system; do node scripts/$s.mjs; done
+TZ=America/New_York npx vitest run tests/unit/host/runtime/envResumePark.test.ts tests/unit/host/runtime/envResumeCalendarAsk.test.ts tests/unit/host/permissions/envAssist/loginExpiredRecovery.test.ts --reporter=verbose --maxWorkers=2
+```
+
+perm-types:2–5、perm-eslint:1、perm-final-{host-chinese-error-ratchet,attention-budget-ratchet,check-copy,check-design-system} 各第 4、4、7、65 行。perm-suite:354,967,977,991,994,998,1050–1051 覆盖 157 秒单次审批、登录窗口、两条晚授权、超时手动继续和离线窗口。31 通过，0 失败，0 跳过。
+
+```text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit=0
+eslint exit=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+✓ 设计系统门通过
+ ✓ tests/unit/host/runtime/envResumeCalendarAsk.test.ts > calendar perm_calendars park reuses the user approval once on continueEnvBlockedRun replay > delayed grant after 157s (past fast polling, within 600s TTL): production grant handler re-arms auto-resume ~1s later with 1 total approval 1165ms
+ ✓ tests/unit/host/permissions/envAssist/loginExpiredRecovery.test.ts > N-ENV-ASSIST-S7-RELOGIN layered recovery (ToolExecutionEngine -> toolResolver -> envAssist.ipc -> envResumeWaiter -> continueParkedDurableRun) > login_expired waiter window covers OAUTH_FLOW_TIMEOUT_MS (300s), not 120s default 25ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > polls Calendar at 120s then 125s and resumes on the first slow tick after a 300_000 ms grant 33ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > resumes once for a grant at 300_000 ms without a second action 265ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > slows after two minutes and times out at ten with manual Continue intact 285ms
+ ✓ tests/unit/host/runtime/envResumePark.test.ts > environment parks through production engine, finalizer, registry and continuation > keeps offline probes five seconds apart until the original ten-minute deadline 160ms
+ Test Files  3 passed (3)
+      Tests  31 passed (31)
+```
