@@ -465,6 +465,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
         : plainTask ? backgroundTaskLabel(plainTask, t) : '';
+      const delegatedGoal = plainNode ? undefined : delegatedTaskGoal(sessionMessages, plainTask?.toolCallId);
       // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；未确认的文件变更随目标状态展示。
       const plainWorking = plainNode
         ? !isAgentNodeTerminalStatus(plainNode.status)
@@ -567,7 +568,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
               {plainNode ? receivedTask(plainNode.task, name)
-                : receivedTask(plainTask?.title, plainTask?.title ?? '', delegatedTaskGoal(sessionMessages, plainTask?.toolCallId))}
+                : receivedTask(plainTask?.title, plainTask?.title ?? '', delegatedGoal)}
             </div>
           </section>
 
