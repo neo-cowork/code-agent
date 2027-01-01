@@ -37,6 +37,7 @@ export interface DurableRunView {
   abandonedParked?: true;
   sessionFailedAfterChild?: true;
   interruptedCommandChild?: true;
+  settledCommandChild?: 'completed' | 'error' | 'cancelled';
   attempt?: number;
   updatedAt?: number;
   interruptCause?: RunInterruptCause;
@@ -97,11 +98,17 @@ export class DurableRunReadService {
     // A replay opened before lease expiry otherwise hydrates a streaming turn
     // that stays busy even after the deferred close. Never change run ownership.
     if (consumer === 'session_replay' && run.parentRunId && !view.hasActionablePendingInput
-      && (run.status === 'running' || run.status === 'recovering' || run.status === 'waiting')) {
+      && (run.status === 'running' || run.status === 'recovering' || run.status === 'waiting'
+        || (run.status === 'cancelled' && run.terminal?.reason === 'parked_approval_closed'))) {
       const task = getBackgroundTaskLedger().getTask(run.runId);
       if (task?.sessionId === sessionId && task.kind === 'session_command_task'
         && task.status === 'failed' && task.failure?.reason === SESSION_COMMAND_TASK_INTERRUPTED_REASON) {
         view.interruptedCommandChild = true;
+      } else if (task?.sessionId === sessionId && task.kind === 'session_command_task'
+        && task.source === 'session_command_center'
+        && (task.metadata?.parkedApprovalSettled === true || run.terminal?.reason === 'parked_approval_closed')
+        && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled')) {
+        view.settledCommandChild = task.status === 'failed' ? 'error' : task.status;
       }
     }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
@@ -209,6 +216,7 @@ export function projectDurableRunToSessionPayload(view: DurableRunView, origin?:
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
+  if (view.settledCommandChild && !view.hasActionablePendingInput) return { status: view.settledCommandChild };
   if (view.interruptedCommandChild && !view.hasActionablePendingInput) return { status: 'interrupted' };
   if (view.sessionFailedAfterChild) return { status: 'error' };
   // The approval card is the only valid continuation control for an expert wake.

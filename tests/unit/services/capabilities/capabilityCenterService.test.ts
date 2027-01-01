@@ -3,10 +3,15 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import shippedRegistry from '../../../../docs/capabilities/local-curated-registry.json';
 import type { ParsedSkill } from '../../../../src/shared/contract/agentSkill';
 import type { ChannelAccount } from '../../../../src/shared/contract/channel';
 import type { CapabilityCenterItem } from '../../../../src/shared/contract/capability';
 import type { ControlPlaneEnvelope } from '../../../../src/shared/contract/controlPlane';
+
+// Exercise the actual shipped catalog on both sides of its trust boundary.
+// Date.now is restored by this suite's afterEach. No registry contents change.
+const registryExpiry = Date.parse(shippedRegistry.source.expiresAt);
 
 const agentEngineList = vi.hoisted(() => vi.fn());
 /** 落到真实远程注册表单例的次数；任何一次都说明有用例漏传 opt-out（见下方 vi.mock 注释）。 */
@@ -414,6 +419,7 @@ describe('CapabilityCenterService', () => {
   });
 
   it('builds a local inventory without leaking secrets', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(registryExpiry - 1);
     const service = new CapabilityCenterService();
     const inventory = await service.listCapabilities({
       workingDirectory: '/repo',
@@ -1226,7 +1232,26 @@ describe('CapabilityCenterService', () => {
     await fs.rm(workspace, { recursive: true, force: true });
   });
 
+  it('blocks the same shipped MCP draft at the exact expiry boundary', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(registryExpiry);
+    const service = new CapabilityCenterService();
+    const context = {
+      configService: { getSettings: () => ({ connectors: { enabledNative: [] } }) } as never,
+      remoteCapabilityRegistryService: null,
+    };
+    const id = 'curated:mcp_template%3Amcp-filesystem-readonly';
+    const inventory = await service.listCapabilities(context);
+    expect(inventory.items.find(item => item.id === id)).toMatchObject({
+      state: { runtime: 'blocked' },
+      actions: { canInstallDraft: false, reason: expect.stringContaining('expired_registry') },
+    });
+    await expect(service.setEnabled({ id, kind: 'mcp_template', enabled: true }, context))
+      .rejects.toThrow('expired_registry');
+    expect(mcpSetEnabled).not.toHaveBeenCalled();
+  });
+
   it('rejects non-toggleable capability actions before they reach runtime services', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(registryExpiry - 1);
     const service = new CapabilityCenterService();
     const configService = {
       getSettings: () => ({ connectors: { enabledNative: ['calendar'] } }),

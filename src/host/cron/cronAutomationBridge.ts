@@ -24,6 +24,7 @@ import { isCronUrgency } from '../../shared/cronUrgency';
 import { hasCronRunResult, isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import {
   isReplayableUnattendedDenial,
+  readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
 } from '../../shared/cronDeniedApprovalReplay';
 import { readCronPermissionDenied } from './cronNormalizers';
@@ -369,6 +370,7 @@ export async function recordCronAutomationExecution(
       : undefined;
     const replayableDenials = readUnattendedApprovalDenials(execution.result)
       .filter(isReplayableUnattendedDenial);
+    const existingReplays = readDeniedApprovalReplays(execution.result);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
       : cancelled || isCronJobLoginWallPaused(withRuntimeState)
@@ -393,6 +395,7 @@ export async function recordCronAutomationExecution(
           ...(digest ? { digest } : {}),
           ...(permissionDenied ? { permissionDenied } : {}),
           ...(replayableDenials.length > 0 ? { executionId: execution.id, unattendedApprovalDenials: replayableDenials } : {}),
+          ...(existingReplays.length > 0 ? { deniedApprovalReplays: existingReplays } : {}),
           mailboxFollowUpDue: existing?.config?.pendingReview?.mailboxFollowUpDue,
           // 同次运行里已写入的「连接器未登录」记录：recordEvent 只做 config 浅合并，这里整体替换 pendingReview，
           // 必须带上。days（同日去重）始终保留；summary 只在仍是写入当天时保留，之后的运行不再显示过期提示。

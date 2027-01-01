@@ -14,6 +14,7 @@ import { useReviewExecution, type ReviewRun } from './useReviewExecution';
 import { CronRecordedActions } from './CronRecordedActions';
 import { useCronRecordedActions } from './useCronRecordedActions';
 import { CronArtifactRows } from './CronArtifactRows';
+import { CronRunText } from './CronRunText';
 import { interpolatePlural } from '../../../i18n/interpolate';
 
 type ReviewDigest = NonNullable<NonNullable<SessionAutomationConfig['pendingReview']>['digest']>;
@@ -68,7 +69,7 @@ export const CronReviewDigest: React.FC<{
             <div data-testid="automation-review-summary" className={`whitespace-pre-wrap break-words ${summaryOpen ? '' : 'line-clamp-2'}`}>
               {summaryOpen && recorded.disposition
                 ? <CronRecordedActions rows={recorded.rows} disposition={recorded.disposition} />
-                : <>· {summary}</>}
+                : <>· <CronRunText text={summary} /></>}
             </div>
             <GhostButton
               type="button"

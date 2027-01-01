@@ -71,3 +71,17 @@ it('serves no keys or redirects and prevents the update fallback', async () => {
     child.kill();
   }
 });
+
+it('triggers every pull_request workflow on ready_for_review so promoted cloud drafts run fresh CI', () => {
+  const required = ['opened', 'synchronize', 'reopened', 'ready_for_review'];
+  for (const file of readdirSync(dir).filter(f => /\.ya?ml$/.test(f))) {
+    const doc = load(readFileSync(`${dir}/${file}`, 'utf8')) as {
+      on?: Record<string, { types?: string[] } | null>;
+    };
+    if (!doc?.on || !Object.prototype.hasOwnProperty.call(doc.on, 'pull_request')) continue;
+    const types = doc.on.pull_request?.types;
+    expect(types, `${file} must declare pull_request.types including ready_for_review`).toEqual(
+      expect.arrayContaining(required),
+    );
+  }
+});

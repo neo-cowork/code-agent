@@ -205,6 +205,21 @@ describe('指挥台任务：宿主重启后的收口', () => {
     expect(await transcript()).toHaveLength(0);
   });
 
+  it('同会话中只保留待批任务，其他中断任务仍有回执', async () => {
+    const { markSessionCommandTaskRunning } = await import('../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery');
+    for (const id of ['mine', 'other']) {
+      markSessionCommandTaskRunning({ id, sessionId: SESSION_ID, shortName: id, title: id, createdAt: Date.now() });
+    }
+    coreDb.getPendingApprovalRepo().insert({
+      id: 'review', kind: 'tool_approval', agentId: 'mine', coordinatorId: SESSION_ID, agentName: null,
+      payload: { sessionId: SESSION_ID, nativeRunId: 'mine', toolCallId: 'check', requestedAt: Date.now() },
+      submittedAt: Date.now(),
+    });
+    await restartHost();
+    expect((await transcript()).map(m => m.id)).toEqual(['session-task-result-interrupted-other']);
+    expect(getBackgroundTaskLedger().getTask('mine')).toBeNull();
+  });
+
   it('运行中被重启打断：下次启动在原会话补且只补一条失败消息，第二次启动不再写', async () => {
     await spawnHangingTask();
     expect(await transcript()).toHaveLength(0);
