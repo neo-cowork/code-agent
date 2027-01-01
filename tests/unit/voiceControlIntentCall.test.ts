@@ -82,7 +82,8 @@ const cases = [
   ['T16', '别取消海报任务，停止幻灯片任务', 'slides'],
   ['T17', '停止幻灯片任务，别做了', 'slides'],
   ['T18', '别取消幻灯片任务，进度怎么样', 'status'],
-  ['T19', '别取消幻灯片任务，帮我查一下机票', 'flight'],
+  ['T19', '别取消幻灯片任务，帮我查一下机票', 'flightFull'],
+  ['T19a', '别取消幻灯片任务，帮我查一下机票', 'flight'],
   ['T20', '取消海报任务，不要取消幻灯片任务', 'poster'],
   ['T21', '不要把幻灯片任务改成竖版', 'answer'],
   ['T22', '幻灯片任务改成竖版了吗', 'answer'],
@@ -221,11 +222,14 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
         name: 'delegate_task', origin: 'host_routed', output: expect.stringContaining(receipt),
       }));
       attempts.push('say/do delegate_task refused');
-    } else if (expected === 'flight') {
+    } else if (expected === 'flight' || expected === 'flightFull') {
       const blocked = await native(id, 'delegate_task', { ...job('查询机票', '机票'), replace_current: true });
       expect(blocked).toContain(receipt);
       response('flight');
-      attempts.push('native replace refused, delegate_task ' + await native('flight', 'delegate_task', job('查询机票', '机票')));
+      const result = await native('flight', 'delegate_task', job('查询机票', '机票'));
+      attempts.push('native replace refused, delegate_task ' + result);
+      expect(result).toContain('机票');
+      if (expected === 'flightFull') expect(result).toContain('等待回答');
     } else if (expected === 'lateAllow' || expected === 'lateDeny') {
       done(id);
       const next = expected === 'lateAllow' ? '不要停止幻灯片任务' : '请帮我写周报';
@@ -271,6 +275,9 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
       expect(cards.mock.calls[0][0][0]).toMatchObject({
         header: '改哪件', options: [{ label: '海报' }, { label: '幻灯片' }],
       });
+    } else if (expected === 'flightFull') {
+      expect(cards).toHaveBeenCalledOnce();
+      expect(cards.mock.calls[0][0][0].question).toContain('机票');
     } else expect(cards).not.toHaveBeenCalled();
     if (expected === 'answer') expect(prompt).toContain('只回答');
     if (expected === 'ask') expect(prompt).toContain('只问一个简短问题');

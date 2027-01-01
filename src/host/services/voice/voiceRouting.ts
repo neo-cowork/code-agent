@@ -183,7 +183,7 @@ export function judgeVoiceControl(text: string): VoiceControl {
       continue;
     }
     const mood = controlMood(clause.slice(0, verb.index), clause);
-    if (statusQuestion.test(clause.slice(verb.index))) result.status = true;
+    if (!reportOrCondition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
     if (mood === 'order') {
       result.order ??= clauses.length === 1 ? text.trim() : raw.trim();
       if (verb[1]) stopOrder = true;
