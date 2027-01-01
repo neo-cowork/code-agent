@@ -675,3 +675,33 @@ it('RR273 destination search alone stays on the ordinary route', async () => {
   expect(driver.actions).toHaveLength(1);
   expect(payload.verified_outcome).not.toBe('document_append');
 });
+
+const pendingAppend = '在文末追加一行。\n1. 点击搜索框，输入：昨天。\n';
+const sampleSource = '请在文末加一行「正文样例」';
+const operationCases = [
+  { name: 'modified query', task: pendingAppend + '2. 修改查询词，输入这一行：活动安排.txt' },
+  { name: 'standalone line', task: searchTask + '\n4. 输入这一行：周三交报告。', line: '周三交报告。' },
+  { name: 'search line', task: searchLine },
+  { name: 'literal filename', task: '在文末追加一行「活动安排.txt」', line: '活动安排.txt' },
+  { name: 'semicolon', task: pendingAppend + '2、改掉原来的词；键入这一行「明天」' },
+  { name: 'same clause', task: pendingAppend + '2) 修改后再输入这一行：周三交报告。' },
+  { name: 'ambiguous action', task: pendingAppend + '2）切到另一处。输入这一行：“待办”' },
+  { name: 'explicit return', task: pendingAppend + '2. 回到正文，输入这一行：明天', line: '明天' },
+  { name: 'independent instruction', task: pendingAppend + '2、请用键盘键入这一行「明天」', line: '明天' },
+];
+
+it.each(operationCases)('append operation $name without source', async ({ task, line }) => {
+  const result = await runFixture('RR273', { task, mockJudge: true });
+  if (line) expectAppend(result, line);
+  else expectMissing(result);
+});
+
+it.each(operationCases)('append operation $name with source', async ({ task, line }) => {
+  const result = await runFixture('RR273', { task, source: sampleSource, mockJudge: true });
+  expectAppend(result, line ?? '正文样例');
+});
+
+it('append operation rejects conflicting source lines after a query edit', async () => {
+  const source = '请在文末加一行「甲」，最后一行是「乙」';
+  expectMissing(await runFixture('RR273', { task: operationCases[0].task, source, mockJudge: true }));
+});
