@@ -428,7 +428,7 @@ async function decideLateUnattendedApproval(input: {
     });
     const fast = await Promise.race([sendPromise, ackTimeout]);
     if (ackTimer) clearTimeout(ackTimer);
-    if (fast === 'ack_timeout' || fast === 'OUTBOUND_DRAFT_SENT') {
+    if (fast === 'ack_timeout' || fast === 'OUTBOUND_DRAFT_SENT' || fast === 'OUTBOUND_DRAFT_HANDED_OFF') {
       return { toast: { type: 'success', content: copy.toastContinuing } };
     }
     if (fast === 'OUTBOUND_DRAFT_RECONFIRM' || fast === 'OUTBOUND_DRAFT_ATTACHMENT_UNAVAILABLE') {

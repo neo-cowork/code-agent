@@ -17,7 +17,7 @@ export function OutboundDraftCard({ draft, onChange }: { draft: OutboundDraftInb
     try {
       const code = await sessionAutomationClient.resolveOutboundDraft(draft.id, decision, draft.revision);
       toast.info(copy.outcomes[code]);
-      if (code === 'OUTBOUND_DRAFT_SENT' || code === 'OUTBOUND_DRAFT_DISCARDED') {
+      if (code === 'OUTBOUND_DRAFT_SENT' || code === 'OUTBOUND_DRAFT_HANDED_OFF' || code === 'OUTBOUND_DRAFT_DISCARDED') {
         void useCronStore.getState().loadRecentExecutions();
       }
     } catch {

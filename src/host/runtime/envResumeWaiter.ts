@@ -1,7 +1,7 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause, hasCalendarAutoRecoveryFallback, isCalendarEnvBlock } from '../../shared/contract/durableRun';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { ENV_RESUME_FAST_PHASE_MS, ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { isNativeAutomationTarget, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
@@ -81,7 +81,12 @@ export function armEnvResumeOnPark(input: {
   loop.tolerateUnavailable = input.tolerateUnavailableProbe === true;
   const stalled = progressBounded(input.envBlocked);
   const offline = input.envBlocked.class === 'offline' ? input.envBlocked : undefined;
-  const interval = offline ? OFFLINE_RESUME_POLL_INTERVAL_MS : ENV_RESUME_POLL_INTERVAL_MS;
+  const login = input.envBlocked.class === 'login_expired';
+  const slowAfter = offline || stalled || login ? Infinity : Date.now() + ENV_RESUME_FAST_PHASE_MS;
+  const interval = () => {
+    if (offline) return OFFLINE_RESUME_POLL_INTERVAL_MS;
+    return Date.now() >= slowAfter ? ENV_RESUME_SLOW_INTERVAL_MS : ENV_RESUME_POLL_INTERVAL_MS;
+  };
   const active = () => loops.get(input.runId) === loop;
   const stop = (reason: string, error?: unknown) => {
     if (!active()) return;
@@ -94,7 +99,7 @@ export function armEnvResumeOnPark(input: {
   // A permission wait is bounded by one fixed window; a runtime install only by lack of progress (re-armed below on each change).
   const armDeadline = () => {
     if (loop.deadline) clearTimeout(loop.deadline);
-    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : input.envBlocked.class === 'login_expired' ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
+    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : login ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
     loop.deadline = setTimeout(() => stop(stalled ? 'stalled' : 'timeout'), window);
     loop.deadline.unref?.();
   };
@@ -156,12 +161,12 @@ export function armEnvResumeOnPark(input: {
         }
         return;
       }
-      loop.poll = setTimeout(() => { void poll(); }, interval);
+      loop.poll = setTimeout(() => { void poll(); }, interval());
       loop.poll.unref?.();
     } catch (error) { stop('probe_unavailable', error); }
   };
   // Defer until finalization has unloaded the parked handle.
-  loop.poll = setTimeout(() => { void poll(); }, interval);
+  loop.poll = setTimeout(() => { void poll(); }, interval());
   loop.poll.unref?.();
 }
 

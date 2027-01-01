@@ -573,6 +573,9 @@ function buildToolStep(
   stepLabel?: ToolStepLabelKey,
   renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt>; resultMetadata?: Record<string, unknown> } = {},
 ): string {
+  if (name === 'mail_send' && status === 'completed' && renderContext.resultMetadata?.deliveryState === 'handed_off') {
+    return t.receiptPresentation.mailHandoff;
+  }
   const memory = memoryActionForTool(name, args);
   if (memory === 'read') return t.memorySource.read[status];
   if (memory === 'delete') return t.toolStepHumanize.domainActions[status].tool.delete;
