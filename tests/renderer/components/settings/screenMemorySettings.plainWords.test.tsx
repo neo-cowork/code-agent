@@ -417,14 +417,27 @@ describe('④ Installed but start fails: locale sentence, raw host text stays ou
     const toggle = screen.getByRole('switch', { name: COPY[lang].toggle }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(false);
     expect(container.textContent).not.toContain(COPY[lang].notInstalled);
+    const warnCallsBeforeClick = warn.mock.calls.length;
     fireEvent.click(toggle);
 
     await screen.findByText(COPY[lang].runError, {}, { timeout: WAIT_MS });
+    // 原文只进日志：useEffect 是 passive effect，DOM 提交后可能尚未 flush，用 waitFor 等本次点击后的组件告警落盘。
+    await waitFor(() => {
+      expect(
+        warn.mock.calls.slice(warnCallsBeforeClick).some(
+          (args) =>
+            typeof args[0] === 'string' &&
+            args[0].includes('[OpenchronicleSettings]') &&
+            typeof args[1] === 'object' &&
+            args[1] !== null &&
+            (args[1] as { detail?: unknown }).detail === HOST_TEXT.cliMissing,
+        ),
+      ).toBe(true);
+    }, { timeout: WAIT_MS });
+    expect(screen.getByText(COPY[lang].runError)).toBeTruthy();
     expect(calls.filter(([domain, action]) => domain === IPC_DOMAINS.OPENCHRONICLE && action === 'setEnabled')).toEqual([
       [IPC_DOMAINS.OPENCHRONICLE, 'setEnabled', { enabled: true }],
     ]);
     expect(pageStrings(container).join('\n')).not.toContain(HOST_TEXT.cliMissing);
-    // 原文只进日志
-    expect(warn.mock.calls.some((args) => JSON.stringify(args).includes(HOST_TEXT.cliMissing))).toBe(true);
   });
 });

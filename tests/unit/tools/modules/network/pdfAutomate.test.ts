@@ -224,13 +224,16 @@ describe('pdfAutomateModule (native dispatcher)', () => {
     });
 
     it('returns failure when python reports error', async () => {
-      executePythonScriptMock.mockResolvedValue({ success: false, error: 'merge fail' });
+      const ctx = makeCtx();
+      executePythonScriptMock.mockResolvedValue({ success: false, error: 'merge fail', userMessage: 'Try again.' });
       const result = await run({
         action: 'merge',
         input_files: ['a.pdf', 'b.pdf'],
         output_path: 'out.pdf',
-      });
+      }, ctx);
       expect(result.ok).toBe(false);
+      expect(ctx.logger.warn).toHaveBeenCalledWith('PDF operation failed', { action: 'merge', error: 'merge fail' });
+      expect(result).toMatchObject({ userMessage: 'Try again.' });
       if (!result.ok) expect(result.error).toBe('merge fail');
     });
   });

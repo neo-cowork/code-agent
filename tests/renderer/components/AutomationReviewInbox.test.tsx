@@ -1398,7 +1398,10 @@ describe('AutomationReviewInbox parked row origin (N-APPROVAL-CARD-USER-QUOTE-FU
 });
 
 describe('outbound drafts in the review inbox', () => {
-  it('counts mail, shows all addresses, and sends only the refreshed revision on the second click', async () => {
+  it.each([
+    ['OUTBOUND_DRAFT_SENT', 'Email sent.'],
+    ['OUTBOUND_DRAFT_HANDED_OFF', 'Handed to the Mail app, not yet confirmed as sent. Check Outbox and Sent.'],
+  ] as const)('counts mail, shows all addresses, and sends only the refreshed revision on the second click (%s)', async (code, notice) => {
     i18nState.language = 'en';
     const draft: OutboundDraftInboxItem = {
       id: 'draft-weekly', revision: 'initial', scheduledTaskName: 'Weekly progress',
@@ -1412,7 +1415,7 @@ describe('outbound drafts in the review inbox', () => {
       return 'OUTBOUND_DRAFT_RECONFIRM';
     }).mockImplementationOnce(async () => {
       listOutboundDrafts.mockResolvedValue([]);
-      return 'OUTBOUND_DRAFT_SENT';
+      return code;
     });
     const pendingChange = vi.fn();
     render(<AutomationReviewInbox onDraftPendingChange={pendingChange} />);
@@ -1430,6 +1433,6 @@ describe('outbound drafts in the review inbox', () => {
     await screen.findByTestId('automation-review-all-clear');
     expect(resolveOutboundDraft).toHaveBeenLastCalledWith(draft.id, 'send', 'updated');
     await waitFor(() => expect(pendingChange).toHaveBeenLastCalledWith(0));
-    expect(toastInfo).toHaveBeenLastCalledWith('Email sent.');
+    expect(toastInfo).toHaveBeenLastCalledWith(notice);
   });
 });

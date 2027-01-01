@@ -16,6 +16,7 @@ import { Input } from '../primitives/Input';
 import { DateTimeInput24 } from '../primitives/DateTimeInput24';
 import { Textarea } from '../primitives/Textarea';
 import { useI18n } from '../../hooks/useI18n';
+import { interpolate } from '../../i18n/interpolate';
 
 /** 编辑态草稿：列表保留用户输入串，datetime 保留 datetime-local 的本机时间串。 */
 export type WritebackDraft = Record<string, string>;
@@ -80,10 +81,21 @@ function localDatetimeToIso(value: string, millis: number): string {
   return `${withSeconds}${sign}${pad(Math.floor(absoluteOffset / 60))}:${pad(absoluteOffset % 60)}`;
 }
 
-function formattedDatetime(raw: unknown, language: string): string {
+function formattedDatetime(raw: unknown, language: string, relativeDayTemplate: string): string {
   const date = typeof raw === 'number' || typeof raw === 'string' ? new Date(raw) : null;
   if (!date || Number.isNaN(date.getTime())) return '';
-  return formatDateTime(date, language === 'en' ? 'en' : 'zh');
+  const locale = language === 'en' ? 'en' : 'zh';
+  const absolute = formatDateTime(date, locale);
+  // Compare local calendar dates, even when a day contains 23 or 25 hours.
+  const day = new Date();
+  for (let offset = 0; offset <= 2; offset++) {
+    if (day.toDateString() === date.toDateString()) {
+      const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(offset, 'day');
+      return interpolate(relativeDayTemplate, { absolute, relative });
+    }
+    day.setDate(day.getDate() + 1);
+  }
+  return absolute;
 }
 
 /** 更新是局部补丁：缺失字段和查出来的快照字段不进草稿，确认时也不回传。 */
@@ -225,7 +237,7 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
         const text = field.kind === 'string_list'
           ? (Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').join(', ') : '')
           : field.kind === 'datetime'
-            ? formattedDatetime(raw, language)
+            ? formattedDatetime(raw, language, t.env.datetimeWithRelativeDay)
             : (typeof raw === 'string' ? raw : '');
         // 空值整行不渲染：「日历：无」这类占位对用户没有信息量
         if (!text) return null;
