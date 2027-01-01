@@ -6,6 +6,7 @@
 // （投影为 interrupted）。只收口，不续跑、不派发（A′ 不变）。
 // ============================================================================
 
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import { randomUUID } from 'node:crypto';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
@@ -40,6 +41,7 @@ const deferredCloses = new Map<string, { repository: DurableRunRepository; appro
 const deferredChildCloses = new Map<string, {
   repository: DurableRunRepository;
   pendingApprovals: PendingApprovalRepository;
+  settled: boolean;
   sessionId: string;
 }>();
 
@@ -68,7 +70,7 @@ export async function retryDeferredParkedRunCloses(now: number): Promise<void> {
     }
   }
   for (const [runId, entry] of [...deferredChildCloses]) {
-    await closeInterruptedCommandTaskChild(entry.repository, entry.pendingApprovals, entry.sessionId, runId, now);
+    await closeInterruptedCommandTaskChild(entry.repository, entry.pendingApprovals, entry.sessionId, runId, now, entry.settled);
   }
 }
 
@@ -111,8 +113,10 @@ export async function closeInterruptedCommandTaskChild(
   sessionId: string,
   runId: string,
   now: number,
+  settled = false,
 ): Promise<boolean> {
-  const context = { sessionId, runId, reason: LOST_APPROVAL_REASON };
+  const reason = settled ? PARKED_APPROVAL_RUN_CLOSE_REASON : LOST_APPROVAL_REASON;
+  const context = { sessionId, runId, reason };
   const skip = (skippedReason: string): false => {
     if (skippedReason !== 'child_run_lease_live') deferredChildCloses.delete(runId);
     logger.warn('Interrupted command child run not closed', { ...context, skippedReason });
@@ -126,7 +130,23 @@ export async function closeInterruptedCommandTaskChild(
     }
     if (sessionHasPendingToolApproval(pendingApprovals, sessionId)) return skip('pending_tool_approval');
     if (!run.owner) return skip('child_run_owner_missing');
-    deferredChildCloses.set(runId, { repository, pendingApprovals, sessionId });
+    deferredChildCloses.set(runId, { repository, pendingApprovals, sessionId, settled });
+    // The sweeper may already have reclaimed this parked child. Its own
+    // heartbeat would otherwise renew the lease forever. Never take a live handle.
+    if (settled && run.status === 'waiting') {
+      const registry = getConfiguredApplicationRunRegistry();
+      const local = registry?.getDurableEnvelope(runId);
+      if (registry?.hasDurableOwner(runId) && !registry.get(runId)
+        && local?.owner?.processInstanceId === run.owner.processInstanceId
+        && local.owner.epoch === run.owner.epoch && local.sessionId === sessionId
+        && local.parentRunId === run.parentRunId && local.status === 'waiting') {
+        await registry.terminalDurable(runId, {
+          now, status: 'cancelled', reason, event: { type: 'run_cancelled', payload: context, recordedAt: now },
+        }, undefined, run.owner.epoch);
+        deferredChildCloses.delete(runId);
+        return true;
+      }
+    }
     if (run.owner.leaseExpiresAt > now) return skip('child_run_lease_live');
     const claimed = await repository.claimAbandonedLease({
       runId,
@@ -151,7 +171,7 @@ export async function closeInterruptedCommandTaskChild(
       expectedOwnerEpoch: claimed.owner.epoch,
       expectedNextEventSeq: claimed.envelope.cursor.nextEventSeq,
       status: 'cancelled',
-      reason: LOST_APPROVAL_REASON,
+      reason,
       terminalAt: now,
       event: { type: 'run_cancelled', payload: context, recordedAt: now },
     });

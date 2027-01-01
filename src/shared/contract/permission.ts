@@ -458,6 +458,25 @@ export type PermissionDeliveryOutcome =
    */
   | 'storage_unavailable';
 
+type ParkedDecision = {
+  outcome: 'unknown_request' | 'no_orchestrator';
+  resumed: 'executed' | 'denied' | 'already_present' | 'not_executed' | 'closed' | 'lost_race';
+};
+
+export type PermissionServiceResult = PermissionDeliveryOutcome | ParkedDecision;
+
+export type PermissionHostReply = ParkedDecision | {
+  outcome: PermissionDeliveryOutcome | typeof import('../constants/cronErrors').CLOUD_CRON_APPROVAL_RETRY;
+};
+
+/** Web unwraps successful data and forwards the failure envelope. */
+export type PermissionInvokeReply = PermissionHostReply
+  | { requestId: string; sessionId?: string | null; source: string; decision?: 'approved' | 'rejected' }
+  | { requestId: string; sessionId?: string | null; outcome: PermissionDeliveryOutcome }
+    & ({ resumed: ParkedDecision['resumed'] } | { closed: true })
+  | { success: false; error: { code: string; message: string } };
+
+
 /**
  * 「这次审批是被谁拒的」——`'user'` 之外**全部是机器做的判断**。
  *

@@ -1,3 +1,4 @@
+import { resolveParkedTask, watchParkedTask } from '../services/commandCenter/parkedTaskResult';
 import { watchRestoredWake } from '../services/roleAssets/roleWakeStartupRecovery';
 // ============================================================================
 // 停车审批的重启收口（D0 上报的 host 根因，2026-07-27）
@@ -30,7 +31,7 @@ import {
   describeParkedApprovalClosure,
   parseParkedApprovalPayload,
 } from './parkedApprovalSurvival';
-import { closeSessionParkedRun } from './parkedApprovalRunClosure';
+import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
 import { rejectLedgerToolApproval, type LedgerToolExecutionPorts } from '../runtime/ledgerToolExecution';
 
 const logger = createLogger('ParkedApprovalHydration');
@@ -137,6 +138,23 @@ export function hydrateApprovalGatesAtBoot(
       if (verdict.wake) {
         watchRestoredWake(repo, row.id, verdict.wake.runId, (payload?.requestedAt ?? now) + INTERACTION_TIMEOUTS.PARKED_APPROVAL);
       }
+      if (!verdict.wake && sessionId) {
+        const deadline = (payload?.requestedAt ?? row.submittedAt) + INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+        watchParkedTask(repo, row.id, deadline, now, () => {
+          const at = Date.now();
+          try {
+            if (!repo.resolve({ id: row.id, status: 'rejected', resolvedAt: at,
+              feedback: 'Auto-rejected after restart: expired_after_restart_24h' })) return;
+            void resolveParkedTask(repo, row, 'closed');
+            const repository = getRunRepository();
+            if (repository && !sessionHasPendingToolApproval(repo, sessionId)) {
+              void closeSessionParkedRun(repository, sessionId, at, row.submittedAt);
+            }
+          } catch (error) {
+            logger.warn('Could not expire restored approval', { reason: 'parked_expiry_failed', requestId: row.id, error });
+          }
+        });
+      }
       markSurvivorRestartOrigin(repo, row, payload);
       if (sessionId) {
         survivingSessions.add(sessionId);
@@ -153,6 +171,7 @@ export function hydrateApprovalGatesAtBoot(
       resolvedAt: now,
     });
     parked += changes;
+    if (changes > 0) void resolveParkedTask(repo, row, 'closed');
     if (changes > 0 && verdict.reason === 'run_ended_after_restart') {
       logger.warn('Voided parked approval of unattended run after restart', {
         requestId: row.id,
@@ -405,6 +424,7 @@ export function closeDeadParkedApproval(requestId: string, now: number = Date.no
     resolvedAt: now,
   });
   if (changes > 0) {
+    void resolveParkedTask(repo, row, 'closed');
     logger.warn('Parked approval rejected on dead resolve', { requestId, kind: row.kind });
     return true;
   }
