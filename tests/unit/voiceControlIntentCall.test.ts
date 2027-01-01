@@ -1,7 +1,10 @@
+import { logger } from '../../src/host/services/infra/logger';
+import * as questions from '../../src/host/tools/utils/userQuestionPrompt';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { VOICE_TEARDOWN_DRAIN_MS } from '../../src/shared/constants/voice';
 import { expect, it, vi } from 'vitest';
 import { attachVoiceClient, endActiveVoiceSession, getActiveVoiceSessionId } from '../../src/host/services/voice/voiceSessionService';
 
@@ -19,6 +22,7 @@ vi.mock('../../src/host/services/infra/sessionManager', () => ({
     getMessages: async () => [],
     getSessionMetadata: () => undefined,
     addMessageToSession: vi.fn(),
+    updateMessage: vi.fn(),
     patchSessionMetadata: async () => undefined,
   }),
 }));
@@ -48,10 +52,8 @@ vi.mock('ws', async () => {
   } };
 });
 
-import { logger } from '../../src/host/services/infra/logger';
-import * as questions from '../../src/host/tools/utils/userQuestionPrompt';
-
 const tm = vi.hoisted(() => ({
+  getOrchestrator: () => undefined,
   on: vi.fn(),
   off: vi.fn(),
   observeAgentEvents: () => () => undefined,
@@ -65,13 +67,59 @@ const cases = [
   ['T01', '不要取消幻灯片任务', 'answer'],
   ['T02', '先别停止幻灯片任务', 'answer'],
   ['T03', '我没说要取消幻灯片任务', 'answer'],
+  ['T04', '停止幻灯片任务', 'slides'],
+  ['T05', '不是海报，是停止幻灯片任务', 'slides'],
+  ['T06', '不是海报是停止幻灯片任务', 'slides'],
+  ['T07', '先别取消，改为竖版', 'choice'],
+  ['T08', '先别取消改为竖版', 'steer'],
+  ['T09', '你是不是取消了幻灯片任务', 'answer'],
+  ['T10', '为什么要停止幻灯片任务', 'answer'],
+  ['T11', '他说要停止幻灯片任务', 'answer'],
+  ['T12', '能不能停止幻灯片任务', 'ask'],
+  ['T13', '能帮我停止幻灯片任务吗', 'slides'],
+  ['T14', '别停幻灯片', 'answer'],
+  ['T15', '不要停止幻灯片任务，继续做', 'answer'],
+  ['T16', '别取消海报任务，停止幻灯片任务', 'slides'],
+  ['T17', '停止幻灯片任务，别做了', 'slides'],
+  ['T18', '别取消幻灯片任务，进度怎么样', 'status'],
+  ['T19', '别取消幻灯片任务，帮我查一下机票', 'flight'],
+  ['T20', '取消海报任务，不要取消幻灯片任务', 'poster'],
+  ['T21', '不要把幻灯片任务改成竖版', 'answer'],
+  ['T22', '幻灯片任务改成竖版了吗', 'answer'],
+  ['T23', '先别取消，改为竖版', 'steer'],
+  ['X01', '不用终止幻灯片任务，谢谢', 'answer'],
+  ['X02', '请勿中止幻灯片任务', 'answer'],
+  ['X03', '先别停掉幻灯片任务好吗', 'answer'],
+  ['X04', '如果取消幻灯片任务会怎么样', 'answer'],
+  ['X05', '刚才说停止幻灯片任务', 'answer'],
+  ['X06', '我说停止幻灯片任务', 'slides'],
+  ['X07', '不是不想停止幻灯片任务', 'ask'],
+  ['X08', '幻灯片任务别追加封面', 'answer'],
+  ['X09', '她说要把幻灯片任务调整为横版', 'answer'],
+  ['X10', '幻灯片任务补充过说明了吗？', 'answer'],
+  ['X11', '幻灯片任务改成横版', 'named'],
+  ['X12', '请终止幻灯片任务', 'slides'],
+  ['X13', '停止幻灯片任务？', 'answer'],
+  ['X14', '别取消，但是改成竖版', 'choice'],
+  ['X15', '我没说，停止幻灯片任务', 'answer'],
+  ['X16', '先不要取消海报任务但请停止幻灯片任务', 'slides'],
+  ['X17', '请不要取消幻灯片任务，麻烦你继续做', 'answer'],
+  ['X18', '不要取消幻灯片任务，帮我继续做', 'answer'],
+  ['X19', '他说：“停止幻灯片任务”', 'answer'],
+  ['X20', '你取消幻灯片任务了没有', 'answer'],
+  ['X21', '能不能改为竖版', 'ask'],
+  ['X22', '先别取消，幻灯片任务改成竖版', 'named'],
+  ['X23', '别取消海报任务停止幻灯片任务', 'slides'],
+  ['N01', '别取消幻灯片任务', 'answer'],
+  ['L01', '不要停止幻灯片任务', 'lateDeny'],
+  ['L02', '请停幻灯片', 'lateAllow'],
 ];
 
 it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
   const dir = mkdtempSync(join(tmpdir(), 'voice-control-'));
   vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
   vi.stubEnv('CODE_AGENT_HOME', dir);
-  vi.stubEnv('DASHSCOPE_API_KEY', undefined);
+  for (const key of ['DASHSCOPE_API_KEY', 'ZHIPU_API_KEY', 'ZHIPU_OFFICIAL_API_KEY']) vi.stubEnv(key, undefined);
   const info = vi.spyOn(Object.getPrototypeOf(logger) as typeof logger, 'info');
   const cards = vi.spyOn(questions, 'promptUserInChat');
   const client = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send: vi.fn(), close: vi.fn() });
@@ -88,8 +136,10 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     const done = (key: string) => emit('response.done', { response: { id: key } });
     async function turn(text: string, key: string) {
       const mark = upstream.sent.length;
-      emit('input_audio_buffer.speech_started');
-      emit('input_audio_buffer.speech_stopped');
+      if (id !== 'N01') {
+        emit('input_audio_buffer.speech_started');
+        emit('input_audio_buffer.speech_stopped');
+      }
       emit('conversation.item.input_audio_transcription.completed', { item_id: key, transcript: text });
       const create = () => frames(mark).find(f => f.type === 'response.create');
       await wait(create);
@@ -116,7 +166,8 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
       }
       return [...tasks.values()];
     };
-    const names = [['做2张海报', '海报'], ['制作幻灯片', '幻灯片']];
+    const names = [[transcript.includes('海报') ? '做海报' : '做2张海报', '海报'], ['制作幻灯片', '幻灯片']];
+    if (expected === 'steer' || expected === 'flight') names.shift();
     for (const [title, short] of names) {
       await turn('请帮我生成' + title, short);
       await native(short, 'delegate_task', job(title, short));
@@ -129,22 +180,122 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     calls.forEach(fn => fn.mockClear());
     info.mockClear();
     const prompt = await turn(transcript, id);
-    done(id);
+    const attempts: string[] = [];
+    const receipt = '没有停止、改动或新建任务';
+    if (id === 'T01') {
+      const probes: [string, object][] = [
+        ['cancel_task', { target: '幻灯片' }],
+        ['steer_task', { target: '幻灯片', instruction: '改成竖版' }],
+        ['delegate_task', job('另做报告', '报告')],
+        ['delegate_task', { ...job('替换报告', '替换'), replace_current: true }],
+        ['task_status', {}],
+      ];
+      for (const [i, [name, args]] of probes.entries()) {
+        const key = i ? 'probe-' + i : id;
+        if (i) response(key);
+        const result = await native(key, name, args);
+        attempts.push('native ' + name + (i === 3 ? ' replace_current' : '') + ' ' + result);
+        if (name === 'task_status') {
+          expect(result).toContain('幻灯片');
+          expect(result).toContain('海报');
+        } else expect(result).toContain(receipt);
+      }
+      response('xml');
+      const mark = upstream.sent.length;
+      emit('response.audio_transcript.done', { response_id: 'xml', transcript: '<invoke name="cancel_task"></invoke>' });
+      done('xml');
+      const xml = () => frames(mark).find(f => f.item?.type === 'message')?.item.content[0].text;
+      await wait(xml);
+      attempts.push('XML cancel_task ' + xml());
+      expect(xml()).toContain(receipt);
+    } else if (id === 'N01' || id === 'T21' || id === 'X21') {
+      const result = await native(id, 'cancel_task', { target: '幻灯片' });
+      attempts.push('native cancel_task ' + result);
+      expect(result).toContain(receipt);
+      if (id === 'X21') expect(result).toContain('只问一个简短问题');
+    } else if (id === 'T03') {
+      emit('response.audio_transcript.done', { response_id: id, transcript: '我正在为你生成新的幻灯片。' });
+      done(id);
+      await wait(() => info.mock.calls.some(([msg]) => msg === 'voice say/do guard intervened'));
+      expect(info).toHaveBeenCalledWith('voice tool output', expect.objectContaining({
+        name: 'delegate_task', origin: 'host_routed', output: expect.stringContaining(receipt),
+      }));
+      attempts.push('say/do delegate_task refused');
+    } else if (expected === 'flight') {
+      const blocked = await native(id, 'delegate_task', { ...job('查询机票', '机票'), replace_current: true });
+      expect(blocked).toContain(receipt);
+      response('flight');
+      attempts.push('native replace refused, delegate_task ' + await native('flight', 'delegate_task', job('查询机票', '机票')));
+    } else if (expected === 'lateAllow' || expected === 'lateDeny') {
+      done(id);
+      const next = expected === 'lateAllow' ? '不要停止幻灯片任务' : '请帮我写周报';
+      await turn(next, 'B');
+      const late = await native(id, 'cancel_task', { target: '幻灯片' });
+      attempts.push('B=' + next + ' late A native cancel_task ' + late);
+      expect(late.includes(receipt)).toBe(expected === 'lateDeny');
+      done('B');
+    } else done(id);
     const host = info.mock.calls.filter(([msg]) => msg === 'voice action tool accepted').map(([, data]) => data);
     const counts = calls.map(fn => fn.mock.calls.length);
     const cancelled = tm.cancelBackgroundTask.mock.calls.map(([key]) => names[ids.indexOf(key)]?.[1]);
-    console.info('CASE ' + JSON.stringify({ id, transcript, expected, entry: 'host', host, counts, cancelled, before, after: status(), prompt }));
-    expect(counts).toEqual([0, 0, 0]);
-    expect(status()).toEqual(before);
-    expect(host).toEqual([]);
-    expect(cards).not.toHaveBeenCalled();
+    const stop = ['slides', 'poster', 'lateAllow'].includes(expected);
+    const steer = ['steer', 'named'].includes(expected);
+    const toolName = expected === 'status' ? 'task_status'
+      : steer || expected === 'choice' ? 'steer_task'
+      : stop && expected !== 'lateAllow' ? 'cancel_task' : undefined;
+    const wanted = [Number(expected === 'flight'), Number(stop), Number(steer)];
+    // Deliver terminal events only for actual TaskManager cancels.
+    function confirmStops() {
+      for (const [taskId] of tm.cancelBackgroundTask.mock.calls) {
+        for (const [event, listener] of tm.on.mock.calls) {
+          if (event === 'event') listener({ type: 'task_cancelled', sessionId: 'control-' + id, data: { taskId } });
+        }
+      }
+      return status();
+    }
+    const after = confirmStops();
+    const refusals = info.mock.calls.filter(([msg]) => msg === 'voice control refused').map(([, data]) => data);
+    console.info('CASE ' + JSON.stringify({
+      id, transcript, expected, entry: 'host', host, attempts, refusals, wanted, counts, cancelled, before, after, prompt,
+    }));
+    expect(counts).toEqual(wanted);
+    expect(host).toEqual(toolName ? [expect.objectContaining({ origin: 'host_routed', toolName })] : []);
+    expect(cancelled).toEqual(stop ? [expected === 'poster' ? '海报' : '幻灯片'] : []);
+    const expectedAfter = [...before];
+    if (stop) expectedAfter[expected === 'poster' ? 0 : 1] = 'cancelled';
+    if (expected === 'flight') expectedAfter.push('running');
+    expect(after).toEqual(expectedAfter);
+    if (id === 'T01') expect(refusals).toHaveLength(5);
+    if (steer) expect(tm.interruptBackgroundTask.mock.calls[0][0]).toBe(ids.at(-1));
+    if (expected === 'choice') {
+      expect(cards.mock.calls[0][0][0]).toMatchObject({
+        header: '改哪件', options: [{ label: '海报' }, { label: '幻灯片' }],
+      });
+    } else expect(cards).not.toHaveBeenCalled();
+    if (expected === 'answer') expect(prompt).toContain('只回答');
+    if (expected === 'ask') expect(prompt).toContain('只问一个简短问题');
+    if (id === 'T12') {
+      const follow = await turn('停止幻灯片任务', 'follow');
+      done('follow');
+      expect(tm.cancelBackgroundTask.mock.calls).toEqual([[ids[1]]]);
+      expect(confirmStops()).toEqual(['running', 'cancelled']);
+      console.info('FOLLOW ' + JSON.stringify({ id, follow, counts: calls.map(fn => fn.mock.calls.length), before, after: status() }));
+    }
   } finally {
     for (const [event, listener] of tm.on.mock.calls) {
-      if (event === 'event') for (const taskId of tasks.keys()) {
+      if (event !== 'event') continue;
+      for (const [taskId, state] of tasks) {
+        if (state !== 'running') continue;
         listener({ type: 'task_cancelled', sessionId: 'control-' + id, data: { taskId } });
       }
     }
-    await endActiveVoiceSession();
+    // Skip only the post-call ASR drain window.
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const ended = endActiveVoiceSession();
+    await vi.advanceTimersByTimeAsync(VOICE_TEARDOWN_DRAIN_MS);
+    vi.useRealTimers();
+    await ended;
+    sockets.length = 0;
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllEnvs();

@@ -16,13 +16,13 @@ import type { VoiceToolCallOrigin, VoiceToolDefinition } from '../../../shared/c
 import { normalizeSpokenFileName } from '../../../shared/utils/normalizeSpokenFileName';
 import { createLogger } from '../infra/logger';
 import type { ActiveSession } from './voiceSessionTypes';
-import { voiceControlReply, type judgeVoiceControl } from './voiceRouting';
+import { voiceControlReply, type VoiceControl } from './voiceRouting';
 import { dispatchVoiceIntent } from './voiceAgentCoordinator';
 import type { VoiceIntent } from './voiceDispatchTypes';
 
 // Only one call can be active. Relay turn IDs restart at zero on reconnect.
 // Keep no transcript or strong reference to an ended session.
-type ControlPolicy = Pick<ReturnType<typeof judgeVoiceControl>, 'reply' | 'stopBlocked'>;
+type ControlPolicy = Pick<VoiceControl, 'reply' | 'stopBlocked'>;
 const policies = new Map<string | undefined, ControlPolicy>();
 let owner: WeakRef<ActiveSession> | undefined;
 let live: ((session: ActiveSession) => boolean) | undefined;
@@ -202,7 +202,8 @@ export async function executeVoiceTool(
   origin: VoiceToolCallOrigin = 'function_call',
   utteranceId?: string,
 ): Promise<string> {
-  const output = await runVoiceTool(name, rawArguments, origin, utteranceId);
+  const output = controlRefusal(name, rawArguments, origin, utteranceId)
+    ?? await runVoiceTool(name, rawArguments, origin, utteranceId);
   // 三条出口（参数解析失败 / 正常派发 / 抛异常）共用这一个记录点：分散到各出口去记，
   // 迟早会漏掉一条，而漏掉的那条恰恰是出问题时最想看的。
   logger.info('voice tool output', {
@@ -214,12 +215,9 @@ export async function executeVoiceTool(
   return output;
 }
 
-async function runVoiceTool(
-  name: string,
-  rawArguments: string,
-  origin: VoiceToolCallOrigin,
-  utteranceId?: string,
-): Promise<string> {
+function controlRefusal(
+  name: string, rawArguments: string, origin: VoiceToolCallOrigin, utteranceId?: string,
+): string | undefined {
   const session = owner?.deref();
   const policy = session && live?.(session) ? policies.get(utteranceId) : undefined;
   if (policy && (name === 'cancel_task' || name === 'steer_task' || name === 'delegate_task')) {
@@ -230,6 +228,15 @@ async function runVoiceTool(
       return '本次工具调用没有停止、改动或新建任务。' + voiceControlReply(verdict);
     }
   }
+  return undefined;
+}
+
+async function runVoiceTool(
+  name: string,
+  rawArguments: string,
+  origin: VoiceToolCallOrigin,
+  utteranceId?: string,
+): Promise<string> {
   const intent = toIntent(name, rawArguments, origin, utteranceId);
   if (typeof intent === 'string') return intent;
   try {

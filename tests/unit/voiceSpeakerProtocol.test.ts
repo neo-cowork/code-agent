@@ -439,3 +439,27 @@ describe('④ prompt 不许把分层暴露给用户', () => {
     expect(resolveVoiceActionRoute('我们讨论一下任务状态设计')).toBeUndefined();
   });
 });
+
+describe('voice control turn contract', () => {
+  it.each(['不用取消那件任务', '我没说停止任务', '能不能停止任务', '别把报告任务改成英文', '报告任务改成英文了吗'])(
+    'does not require an action for %s', text => {
+      expect(resolveVoiceActionRoute(text)).toBeUndefined();
+      expect(requiresVoiceActionTool(text)).toBe(false);
+    },
+  );
+
+  it.each(['别做了', '算了', '别等它了'])('keeps ordinary turn handling for %s', text => {
+    expect(buildVoiceTurnPrompt(text)).toContain('只回应并严格执行用户最新一句话');
+    expect(requiresVoiceActionTool(text)).toBe(false);
+  });
+
+  it('keeps the original single order and isolates the redirect clause', () => {
+    expect(resolveVoiceActionRoute('报告任务改为英文。')?.rawArguments)
+      .toBe(JSON.stringify({ instruction: '报告任务改为英文。', target: '报告' }));
+    expect(resolveVoiceActionRoute('先别取消，改为竖版')).toEqual({
+      toolName: 'steer_task', rawArguments: JSON.stringify({ instruction: '改为竖版' }),
+    });
+    expect(resolveVoiceActionRoute('取消海报任务，不要取消幻灯片任务')?.rawArguments)
+      .toBe(JSON.stringify({ target: '海报' }));
+  });
+});

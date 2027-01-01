@@ -129,42 +129,48 @@ export function detectVoiceReceptionAmbiguity(text: string): VoiceReceptionAmbig
 }
 
 type ControlMood = 'order' | 'denied' | 'unclear';
-interface VoiceControl {
+export interface VoiceControl {
   stopBlocked: boolean;
   reply?: 'denied' | 'unclear';
   order?: string;
   status: boolean;
+  hasControl: boolean;
 }
 
 const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;
 
+const reportOrCondition = /(?:他|她|对方|别人|有人|刚才|之前|听|没|没有)(?:刚才)?说|转述|提到|如果|假如|假设|要是/u;
+const questionPrefix = /是否|是不是|有没有|为什么|为何|怎么|何时|什么时候|谁|为啥/u;
+
 function controlMood(prefix: string, clause: string): ControlMood {
-  if (/(?:他|她|对方|别人|有人|刚才|之前|听|没|没有)说|如果|假如|假设|要是|是否|是不是|有没有|为什么|为何|怎么|何时|什么时候/u.test(prefix)) return 'denied';
+  if (reportOrCondition.test(prefix) || questionPrefix.test(prefix)) return 'denied';
   if (/(?:能不能|可不可以|要不要|能否)/u.test(prefix)) return 'unclear';
   const negatives = prefix.match(/不要|不用|无需|不必|不许|不能|禁止|别|勿|没|不/gu);
   if (negatives) return negatives.length > 1 ? 'unclear' : 'denied';
   if (/(?:能|可以)(?:请你)?帮我/u.test(prefix) && /吗[？?]?$/u.test(clause)) return 'order';
-  if (/(?:吗|么|呢|没有|了没|对吧|[？?])$/u.test(clause)) return 'denied';
+  if (/(?:吗|么|呢|没有|了没|对吧|是不是|[？?]|了吧|怎么样|什么状态)$/u.test(clause)) return 'denied';
   return 'order';
 }
 
 const statusQuestion = /进度|怎么样|怎样了|什么状态|好了吗|做完了吗/u;
 
 function independentRequest(clause: string): boolean {
-  if (/^(?:请|麻烦你)?(?:继续|接着|照常|照旧|谢谢|辛苦|好的|不用|不要|别)/u.test(clause)) return false;
+  if (/^(?:请|麻烦你?|帮我)?(?:继续做|接着做|照常|照旧|谢谢|辛苦|好的|不用|不要|别)/u.test(clause)) return false;
   return /帮我|给我|查|搜|写|生成|制作|打开|创建|派发|调用|使用|翻译|安排|提醒|发给|整理|预订/u.test(clause);
 }
 
 export function judgeVoiceControl(text: string): VoiceControl {
-  const result: VoiceControl = { stopBlocked: false, status: false };
-  if (!controlVerb.test(text)) return result;
+  const result: VoiceControl = { stopBlocked: false, status: false, hasControl: controlVerb.test(text) };
+  if (!result.hasControl) return result;
   // Keep question marks for mood. ASR may omit the break before a
   // correction or between a denied stop and a fresh change instruction.
   const clauses = text.trim()
     .replace(/^(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
     .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
+    .replace(/((?:停掉|停止|取消|终止|中止|停)[^，,。！？?、；;]*?任务)\s*(?=停|取消|中止|终止|改成|改为|调整|追加|补充)/gu, '$1，')
     .replace(/(说)[，,:：]\s*(?=停|取消|终止|中止|改|调整|追加|补充)/gu, '$1')
-    .split(/[，,。！!；;、\n]+|(?<=[？?])|但是|不过|然而|而是/u);
+    .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
+    .filter(part => part.trim());
   let stopOrder = false;
   let anotherRequest = false;
   let held: VoiceControl['reply'];
@@ -177,8 +183,9 @@ export function judgeVoiceControl(text: string): VoiceControl {
       continue;
     }
     const mood = controlMood(clause.slice(0, verb.index), clause);
+    if (statusQuestion.test(clause.slice(verb.index))) result.status = true;
     if (mood === 'order') {
-      result.order ??= raw.trim();
+      result.order ??= clauses.length === 1 ? text.trim() : raw.trim();
       if (verb[1]) stopOrder = true;
     } else {
       if (verb[1]) result.stopBlocked = true;
@@ -230,14 +237,14 @@ function explicitTarget(prefix: string): string | undefined {
  * 明确的改项、状态和取消语句在 Host 侧直接落到窄工具；只有已绑定说话轮的单一网址命令可以直接派新任务。
  */
 export function resolveVoiceActionRoute(text: string, utteranceId?: string, control = judgeVoiceControl(text)): VoiceActionRoute | undefined {
-  if (!control.order && controlVerb.test(text)) {
+  if (control.hasControl && !control.order) {
     return control.status ? { toolName: 'task_status', rawArguments: '{}' } : undefined;
   }
   const instruction = control.order ?? text.trim();
   const normalized = instruction.toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return undefined;
 
-  const url = !control.order && utteranceId && explicitVoiceWebOpen(text);
+  const url = utteranceId && explicitVoiceWebOpen(text);
   if (url) {
     const copy = VOICE_WEB_OPEN[getHostUiLocale()];
     return {
