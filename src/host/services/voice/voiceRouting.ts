@@ -188,7 +188,9 @@ export function judgeVoiceControl(text: string): VoiceControl {
     .replace(/^(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
     .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
     .replace(/((?:停掉|停止|取消|终止|中止|停)[^，,。！？?、；;]*?任务)\s*(?=停|取消|中止|终止|改成|改为|调整|追加|补充)/gu, '$1，')
-    .replace(/(说)[，,:：]\s*(?=停|取消|终止|中止|改|调整|追加|补充)/gu, '$1')
+    // A pause before a modal still introduces the reported clause, including
+    // targets between the modal and verb (她说，想把…改成…). Keep contrast breaks.
+    .replace(/(说)\s*[，,:：]\s*(?=[“「"]?(?:要|想|打算|需要|应该|可以|能|得|停|取消|终止|中止|改|调整|追加|补充))/gu, '$1')
     .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
     .filter(part => part.trim());
   let extendingSteer = false;
