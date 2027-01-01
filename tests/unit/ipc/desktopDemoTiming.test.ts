@@ -9,6 +9,7 @@ import { synthesizeDemo } from '../../../src/host/services/surfaceExecution/demo
 import { confirmSkillDraft } from '../../../src/host/services/skills/skillDraftQueue';
 import type { DesktopSnapshot } from '../../../src/shared/contract/desktopDemo';
 import type { DemoDraft } from '../../../src/shared/contract/demoDraft';
+import EB1 from './desktopDemo/EB1.json';
 
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async original => {
   const lib = await original<typeof import('../../../src/host/permissions/envAssist/shellBridge/client')>();
@@ -259,6 +260,87 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     expect(result.reply).toMatchObject({ steps: [], gaps: ['late-commit'] });
   });
 
+  // The fixture workbook keeps 80 in E2 after esc and takes the typed text otherwise.
+  // The notifications are the same either way, so only the cell can tell them apart.
+  const click = { ...move, node: { ...move.node, AXValue: 'G7' }, wait: 0.2 };
+  const arrow = { ...move, wait: 0.1 };
+  const live = { ...move, focus: grid.node };
+  it.each([
+    ['a mouse move in the wait', [grid, click]],
+    ['a keyboard move in the wait', [grid, arrow]],
+    ['a move after the wait', [grid, { ...move, wait: 0.6 }]],
+    ['the Name Box first, grid focus live', [live]],
+    ['the Name Box first, then the grid', [move, grid]],
+    ['a duplicate Name Box, then the grid', [move, move, grid]],
+    ['a move seen only by the check', [grid, { ...check, liveBox: 'E3' }, move]],
+  ] as const)('separates Esc from Return before %s', (_, [first, ...rest]) => {
+    expect(replay([...typing, { ...first, esc: true }, ...rest, stop]).reply).toMatchObject({ reason: 'done', steps: [], gaps: [] });
+    expect(replay([...typing, first, ...rest, stop]).reply).toMatchObject({ reason: 'done', ...clean });
+  });
+  it('drops only the edit when the real capture ends with Esc', () => {
+    const closed = EB1.findIndex(row => row.node.AXValue === '85') + 1;
+    const kinds = (rows: readonly unknown[]) => replay([...rows, stop]).reply;
+    expect(kinds(EB1).steps.map(step => step.kind)).toEqual(['cell', 'sheet', 'sheet', 'copy']);
+    const cancelled = kinds(EB1.map((row, index) => index === closed ? { ...row, esc: true } : row));
+    expect(cancelled.steps.map(step => step.kind)).toEqual(['sheet', 'sheet', 'copy']);
+    expect(cancelled.gaps).toEqual([]);
+  });
+  it('records only the second edit when Esc is followed by fast typing elsewhere', () => {
+    const typed = (value: string) => ({ ...editor, node: { ...editor.node, AXValue: value } });
+    const move4 = { ...move, node: { ...move.node, AXValue: 'E4' } };
+    for (const value of ['90', '85']) {
+      const second = [typed(value), grid, move4, stop];
+      const steps = [{ ...cell, address: 'E3', value }];
+      for (const [first, ...rest] of [[grid, move], [live], [move, grid], [move]]) {
+        expect(replay([...typing, { ...first, esc: true }, ...rest, ...second]).reply).toMatchObject({ steps, gaps: [] });
+        expect(replay([...typing, first, ...rest, ...second]).reply).toMatchObject({ steps: [cell, ...steps], gaps: [] });
+      }
+    }
+    expect(replay([...typing, { ...grid, esc: true }, typed('90'), grid, move, stop]).reply)
+      .toMatchObject({ steps: [{ ...cell, value: '90' }], gaps: [] });
+  });
+  it('switches sheets after Esc without an edit or a gap', () => {
+    for (const rest of [[click, button, next], [arrow, next], [{ ...tick, liveBox: 'E3' }, next], [next]]) {
+      expect(replay([...typing, { ...grid, esc: true }, ...rest, stop]).reply).toMatchObject({ steps: [sheet], gaps: [] });
+    }
+  });
+  it.each(['AXCellForColumnAndRow', 'AXSelected', 'AXValue'])('notes a gap if the cell cannot prove the edit (%s)', cellFailure => {
+    for (const esc of [true, false]) {
+      for (const [first, ...rest] of [[grid, arrow], [live], [move, grid], [grid, check], [grid, back]]) {
+        const result = replay([{ ...initial, cellFailure }, editor, { ...first, esc }, ...rest, stop]);
+        expect(result.reply).toMatchObject({ reason: 'done', steps: [], gaps: ['value-in-doubt'] });
+        expect(result.lines.join(' ')).toContain('excel-demo cell');
+      }
+    }
+  });
+  it('notes a gap if only the reading after the edit fails', () => {
+    for (const esc of [true, false]) {
+      const result = replay([...typing, { ...grid, esc, cellFailure: 'AXValue' }, move, stop]);
+      expect(result.reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+      expect(result.lines.join(' ')).not.toMatch(/E2|E3|80|85/);
+    }
+  });
+  it('fills an empty cell but never takes two blank readings for Esc', () => {
+    const empty = { ...initial, cells: { E2: '' } };
+    expect(replay([empty, editor, grid, move, stop]).reply).toMatchObject(clean);
+    expect(replay([empty, editor, { ...grid, esc: true }, move, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+  });
+  it('records a changed cell even if Return leaves the selection in place', () => {
+    const kept = { ...grid, cells: { E2: '85' } };
+    for (const [after, steps] of [[[check], [cell]], [[back], [cell]], [[next], [cell, sheet]], [[], [cell]]] as const) {
+      expect(replay([...typing, kept, ...after, stop]).reply).toMatchObject({ steps, gaps: [] });
+    }
+  });
+  it('compares against the value the cell held when typing began', () => {
+    const pasted = { ...check, focus: grid.node, cells: { E2: '90' } };
+    expect(replay([initial, pasted, editor, { ...grid, esc: true }, move, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+    // The first text equals the changed cell: it may be unfinished input, so neither is a baseline.
+    const same = { ...editor, node: { ...editor.node, AXValue: '90' } };
+    expect(replay([initial, pasted, same, { ...grid, esc: true }, move, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+  });
+
   const requests: string[] = [];
   async function synthesize(events: readonly unknown[], gaps: string[], steps: unknown[]) {
     const windowId = randomUUID();
@@ -295,6 +377,7 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     ['missed switch', [missed], 'unknown-sheet'],
     ['unknown destination', [{ ...next, tabs: [] }], 'unknown-sheet'],
     ['unproven edit', [editor, move], 'unfinished-entry'],
+    ['cell without a reading', [editor, { ...grid, esc: true, cellFailure: 'AXCellForColumnAndRow' }, arrow], 'value-in-doubt'],
     ['unreadable value', [{ ...editor, node: { ...editor.node, failure: 'AXValue' } }], 'value-in-doubt'],
   ] as const)('blocks trial and enabling after %s', async (_, events, reason) => {
     const { draft, input, session } = await synthesize([...events, ...save], [reason], [copy]);
