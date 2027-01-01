@@ -235,9 +235,8 @@ function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string
 function buildPermissionDeniedNoticeSummary(
   marker: CronPermissionDeniedMarker,
   digest: unknown,
-  locale: CronNotificationLocale,
-): string {
-  if (marker.steps.every((step) => step.tool === 'MemoryWrite')) return CRON_MEMORY_CHANGE_NOT_APPROVED[locale];
+): string | Record<CronNotificationLocale, string> {
+  if (marker.steps.every((step) => step.tool === 'MemoryWrite')) return CRON_MEMORY_CHANGE_NOT_APPROVED;
   const reason = readCronDigestReason(digest);
   const quotesStep = (text: string) => marker.steps.some((step) => {
     const raw = step.summary.replace(/…$/, '').trim();
@@ -245,7 +244,7 @@ function buildPermissionDeniedNoticeSummary(
   });
   return reason && redactCommandSecrets(reason) === reason && !/[`|]|&&/.test(reason) && !quotesStep(reason)
     ? reason
-    : cronPermissionDeniedRunSentence(marker, locale);
+    : { zh: cronPermissionDeniedRunSentence(marker, 'zh'), en: cronPermissionDeniedRunSentence(marker, 'en') };
 }
 
 /**
@@ -366,30 +365,34 @@ export function notifyCronAgentExecution(
       ? digestReason : firstCronReasonSentence(digestReason);
     const modelReason = sentence === undefined
       ? readCronAlertReason(execution.result)
-      : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
+      : sentence;
     const result = isCronAgentActionResult(execution.result) ? execution.result : undefined;
     const recorded = succeeded && execution.sessionId && definition.runsOn !== 'cloud'
       && hasRecordedCronAction(definition.id, execution.id, execution.sessionId);
-    const confirmedSummary = recorded ? cronRecordedAction[locale].disposition : definition.runsOn !== 'cloud' && !incomplete
-      ? result?.memorySaved === true ? CRON_MEMORY_SAVED[locale]
+    const confirmedSummary = recorded ? {
+      zh: cronRecordedAction.zh.disposition, en: cronRecordedAction.en.disposition,
+    } : definition.runsOn !== 'cloud' && !incomplete
+      ? result?.memorySaved === true ? CRON_MEMORY_SAVED
         : typeof result?.readFinding === 'string' ? result.readFinding : undefined
       : undefined;
+    const summary = succeeded
+      ? permissionDenied
+        ? buildPermissionDeniedNoticeSummary(permissionDenied, digest)
+        : confirmedSummary ?? (modelReason
+          ? redactCommandSecrets(modelReason)
+          : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY : { zh: cronNoticeCopy.zh.completed, en: cronNoticeCopy.en.completed })
+      : presentation
+        ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
+          ? noticeError ?? copy.unknownError
+          : cronFailureNoticeSentence(presentation.kind, locale, presentation)}`
+        : undefined;
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
         sessionTitle: buildScheduledSessionTitle(locale, definition.name),
         jobId: definition.id,
-        summary: succeeded
-          ? permissionDenied
-            ? buildPermissionDeniedNoticeSummary(permissionDenied, digest, locale)
-            : confirmedSummary ?? (modelReason
-              ? redactCommandSecrets(modelReason)
-              : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed)
-          : presentation
-            ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
-              ? noticeError ?? copy.unknownError
-              : cronFailureNoticeSentence(presentation.kind, locale, presentation)}`
-            : undefined,
+        // Keep the current-language preview for notification observers.
+        ...(typeof summary === 'object' ? { summary: summary[locale], localizedSummary: summary } : { summary }),
         duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
         succeeded,

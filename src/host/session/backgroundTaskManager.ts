@@ -203,13 +203,14 @@ class BackgroundTaskManager extends EventEmitter {
     // （与 loop/定时任务同一档「默默长跑、完成才冒头」）。通知摘要不吃裸 code
     // （USER_CANCELLED 由 renderer 翻译面板行；系统通知这头就地给人话）。
     logger.info('notifyTaskComplete', { sessionId });
+    const summary = message === BACKGROUND_TASK_CANCELLED
+      ? { en: 'Task stopped', zh: '任务已停止' }
+      : message || { en: 'Task completed', zh: '任务已完成' };
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
       ...(message === BACKGROUND_TASK_CANCELLED ? { code: message } : {}),
-      summary: message === BACKGROUND_TASK_CANCELLED
-        ? (readUiLanguage() === 'en' ? 'Task stopped' : '任务已停止')
-        : message || (readUiLanguage() === 'en' ? 'Task completed' : '任务已完成'),
+      summary: source.userInitiated && typeof summary !== 'string' ? summary[readUiLanguage()] : summary,
       duration,
       toolsUsed: [],
     }, { force: true, userInitiated: source.userInitiated });

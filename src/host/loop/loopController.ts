@@ -65,11 +65,11 @@ const LOOP_TO_TASK_STATUS: Record<Exclude<LoopStatus, 'running'>, TaskStatus> = 
   stopped: 'cancelled',
 };
 
-function loopTaskTitle(prompt: string): string {
+function loopTaskTitle(prompt: string, locale = getHostUiLocale()): string {
   const flat = prompt.replace(/\s+/g, ' ').trim();
   const clipped =
     flat.length > LOOP_TASK_TITLE_MAX_LEN ? `${flat.slice(0, LOOP_TASK_TITLE_MAX_LEN)}…` : flat;
-  return sessionAutomationNoticeCopy[getHostUiLocale()].loopTitle(clipped);
+  return sessionAutomationNoticeCopy[locale].loopTitle(clipped);
 }
 
 function formatLoopCadence(state: Pick<LoopRunState, 'intervalMs'>, locale: HostUiLocale): string {
@@ -366,11 +366,14 @@ export class LoopController {
     const durationMs = completedAt - state.startedAt;
     const title = loopTaskTitle(state.prompt);
     const succeeded = state.status === 'completed';
-    const summary = state.error
-      ? state.error
-      : succeeded
-        ? sessionAutomationNoticeCopy[getHostUiLocale()].loopCompleted(state.turn)
-        : sessionAutomationNoticeCopy[getHostUiLocale()].loopStopped(state.turn);
+    const notice = succeeded ? {
+      zh: sessionAutomationNoticeCopy.zh.loopCompleted(state.turn),
+      en: sessionAutomationNoticeCopy.en.loopCompleted(state.turn),
+    } : {
+      zh: sessionAutomationNoticeCopy.zh.loopStopped(state.turn),
+      en: sessionAutomationNoticeCopy.en.loopStopped(state.turn),
+    };
+    const summary = state.error || notice[getHostUiLocale()];
 
     try {
       const ledger = getBackgroundTaskLedger();
@@ -400,7 +403,8 @@ export class LoopController {
           {
             sessionId: state.sessionId,
             sessionTitle: title,
-            summary,
+            localizedSessionTitle: { zh: loopTaskTitle(state.prompt, 'zh'), en: loopTaskTitle(state.prompt, 'en') },
+            summary: state.error || notice,
             duration: durationMs,
             toolsUsed: [],
             succeeded,
