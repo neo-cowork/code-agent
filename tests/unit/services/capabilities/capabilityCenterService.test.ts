@@ -398,10 +398,10 @@ describe('CapabilityCenterService', () => {
     // 漏传 opt-out 会在这里当场红（而不是换台机器才慢成 30s 超时）——见文件头 vi.mock 那段。
     const hits = remoteSingletonHits.count;
     remoteSingletonHits.count = 0;
-    expect(hits, '本条用例落到了真实 RemoteCapabilityRegistryService 单例：给 listCapabilities/setEnabled 的 options 补 remoteCapabilityRegistryService（null 或 stub）').toBe(0);
     mcpStates = [];
     vi.restoreAllMocks();
     vi.resetAllMocks();
+    expect(hits, '本条用例落到了真实 RemoteCapabilityRegistryService 单例：给 listCapabilities/setEnabled 的 options 补 remoteCapabilityRegistryService（null 或 stub）').toBe(0);
   });
 
   it('runs cleanup after a mock throws', () => {
@@ -1248,6 +1248,25 @@ describe('CapabilityCenterService', () => {
     await expect(service.setEnabled({ id, kind: 'mcp_template', enabled: true }, context))
       .rejects.toThrow('expired_registry');
     expect(mcpSetEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { when: 'at expiry', now: registryExpiry },
+    { when: 'after expiry', now: registryExpiry + 1 },
+  ])('rejects installDraft for the shipped MCP template $when', async ({ now }) => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'code-agent-capability-expiry-'));
+    try {
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const service = new CapabilityCenterService();
+      await expect(service.installDraft(
+        { id: 'curated:mcp_template%3Amcp-filesystem-readonly', kind: 'mcp_template', inputs: { allowedRoot: workspace } },
+        { workingDirectory: workspace, remoteCapabilityRegistryService: null },
+      )).rejects.toThrow('expired_registry');
+      expect(mcpAddServer).not.toHaveBeenCalled();
+      await expect(fs.access(path.join(workspace, '.code-agent', 'mcp.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(workspace, { recursive: true, force: true });
+    }
   });
 
   it('rejects non-toggleable capability actions before they reach runtime services', async () => {

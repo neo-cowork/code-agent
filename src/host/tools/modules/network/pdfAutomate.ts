@@ -212,7 +212,9 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, code: result.code, error: result.error || 'PDF 合并失败' };
+        const error = result.error || 'PDF merge failed';
+        ctx.logger.warn('PDF operation failed', { action, error });
+        return { ok: false, code: result.code, error, userMessage: result.userMessage };
       }
 
       onProgress?.({ stage: 'completing', percent: 100 });
@@ -274,7 +276,9 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, code: result.code, error: result.error || 'PDF 拆分失败' };
+        const error = result.error || 'PDF split failed';
+        ctx.logger.warn('PDF operation failed', { action, error });
+        return { ok: false, code: result.code, error, userMessage: result.userMessage };
       }
 
       const outputs = result.outputs as Array<{
@@ -336,7 +340,9 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, code: result.code, error: result.error || 'PDF 表格提取失败' };
+        const error = result.error || 'PDF table extraction failed';
+        ctx.logger.warn('PDF operation failed', { action, error });
+        return { ok: false, code: result.code, error, userMessage: result.userMessage };
       }
 
       const tables = result.tables as Array<{
