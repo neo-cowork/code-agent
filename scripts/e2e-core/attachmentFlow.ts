@@ -86,6 +86,8 @@ const ASIDE_COMPARE = new RegExp(`${ASIDE_LEAD}(${REGION})?区?\\s*${ASIDE_MONTH
 const ASIDE_VERSUS = new RegExp(`${ASIDE_LEAD}(${REGION})?区?\\s*(\\d{1,2})\\s*月\\s*比\\s*(\\d{1,2})\\s*月${SLIGHTLY}(高|多|增长|上涨|上升|增加|低|少|回落|下降|下滑|减少)${DELTA}\\s*外?$`);
 // 「华北是唯一 3 月回落的区域」（比的是上个月）
 const ASIDE_TREND = new RegExp(`${ASIDE_LEAD}(${REGION})区?(?:则)?是?(?:唯一|仅有的?)?(?:一个)?\\s*(\\d{1,2})\\s*月${SLIGHTLY}(回落|下降|下滑|回调|走低|上涨|增长|上升|走高)${DELTA}(?:的(?:区域|区|一个))?$`);
+// 「且 1 月到 3 月逐月上涨」：跨几个月的连续走势，必须带「逐月 / 持续」这类词
+const ASIDE_SPAN = new RegExp(`^(?:而且|并且?|且|同时|也)?\\s*(?:(${REGION})区?)?\\s*(?:从)?\\s*(\\d{1,2})\\s*月\\s*(?:到|至|-|~|～)\\s*(\\d{1,2})\\s*月(?:份)?\\s*(?:一直|一路|持续|连续|逐月|稳步)在?(上涨|增长|上升|走高|回落|下降|下滑|走低)$`);
 // 「除华北外」「华北例外」
 const ASIDE_EXCEPT = new RegExp(`^(?:除了?(${REGION})区?(?:以?外)?|(${REGION})区?(?:则?是)?例外)$`);
 // 「三个区域」「各区」这类一次说全部区域的主语
@@ -401,6 +403,26 @@ function trueAsideRegion(clause: string, region: string | null): string | null {
 }
 
 /**
+ * 月份区间的走势分句换成等长占位：一段区间答不了「哪个月」，不能拿区间开头的月份给峰值点名。
+ * 只换对得上销售表的（每个月都按说的方向走）；区域没写明时，认同一句前文里唯一点到的那个。
+ */
+function withoutTrendSpans(text: string): string {
+  let before = '';
+  return text.split(new RegExp(`([${CLAUSE_BREAK.source.slice(1, -1)}])`)).map((piece, i) => {
+    const subjects = new Set(regionsIn(before).map((r) => r.region));
+    before += piece;
+    const span = i % 2 === 0 ? ASIDE_SPAN.exec(piece.replace(LEAD_SYMBOLS, '').trim()) : null;
+    if (!span) return piece;
+    const [, named, from, to, word] = span;
+    const region = named ?? (subjects.size === 1 ? [...subjects][0] : '');
+    const months = MONTHLY_SALES[region]?.slice(Number(from) - 1, Number(to)) ?? [];
+    const holds = months.length > 1 && months.length === Number(to) - Number(from) + 1
+      && months.every((value, k) => k === 0 || (UP_WORD.test(word) ? value > months[k - 1] : value < months[k - 1]));
+    return holds ? 'x'.repeat(piece.length) : piece;
+  }).join('');
+}
+
+/**
  * 把旁注分句换成等长占位（别的字符位置不变），只在给峰值点名时用。带排名词的分句、
  * 紧跟在「…是 / 为 / 的 / ：」后面的分句（那是回答本身）不算旁注。
  */
@@ -433,10 +455,11 @@ function peakClaims(reply: string): PeakClaim[] {
       const after = [...(tail ? [tail] : []), ...follow];
       const anchors = rankAnchors(sentence);
       // 旁注以外已经说清月份和区域（或全部区域）的，点名时跳过旁注；说不清的整句照原样判
-      const masked = withoutRegionAsides(sentence);
+      const spanless = withoutTrendSpans(sentence);
+      const masked = withoutRegionAsides(spanless);
       const selfContained = monthsIn(masked).length > 0 && (regionsIn(masked).length > 0 || EVERY_REGION.test(masked));
       for (const [i, anchor] of anchors.entries()) {
-        const claim = claimAt(selfContained ? masked : sentence, anchor, anchors[i + 1]?.at ?? Infinity);
+        const claim = claimAt(selfContained ? masked : spanless, anchor, anchors[i + 1]?.at ?? Infinity);
         if (!claim) continue;
         // 这一句没点名的，从紧跟的内容里取；以区域开头时只看紧接的第一行（逐月明细行的 1 月不是在说峰值）
         const followed = claim.scope === 'answer' ? after.join('\n') : after[0] && new Set(monthsIn(after[0]).map((m) => m.month)).size < 2 ? after[0] : '';

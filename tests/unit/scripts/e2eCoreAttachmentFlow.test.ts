@@ -2290,3 +2290,51 @@ describe('F10 峰值判定：区域内部的月份比较不是在答「谁最好
     await expect(judge(reply)).rejects.toThrow(message);
   });
 });
+
+describe('F10 峰值判定：月份区间的走势不是峰值月份', () => {
+  // 返工轮第 2 轮第 3 次的真实回复原文
+  const RANGE_REPLY = [
+    '卖得最好的一格是**华东 · 3月，15 万元**，也是全表唯一的 15 万级数字。',
+    '',
+    '各区域一季度（1–3月）合计：',
+    '',
+    '| 区域 | 1月 | 2月 | 3月 | 一季度合计 |',
+    '|---|---|---|---|---|',
+    '| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |',
+    '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
+    '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
+    '',
+    '华东在三个区域里领先最多，且 1 月到 3 月逐月上涨；华北 3 月比 2 月回落了 8,000；华南体量最小，但同样逐月走高。',
+    '',
+    '数据来自 `q1-sales.xlsx` 的「销售」表。',
+  ].join('\n');
+  const TREND = '且 1 月到 3 月逐月上涨';
+  const judge = (reply: string) => runVerdictSteps(createReadEnv([PROMPT, assistant(reply)], READ_SALES));
+
+  it('accepts the recorded reply in full', async () => {
+    expect(RANGE_REPLY).toContain(TREND);
+    await expect(judge(RANGE_REPLY)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['至 / 持续增长', '且从 1 月至 3 月持续增长'],
+    ['点名区域', '并且华东 1 月到 3 月连续上涨'],
+    ['半角连字符', '同时 1 月-3 月稳步走高'],
+    ['分两句', '。华东 1 月到 3 月一路上涨'],
+  ])('accepts a true month-range trend (%s)', async (_label, trend) => {
+    await expect(judge(RANGE_REPLY.replace(TREND, trend))).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['走势方向说反', RANGE_REPLY.replace(TREND, '且 1 月到 3 月逐月下降'), '说成了华东 1 月'],
+    ['走势不属实的区域领先', RANGE_REPLY.replace('华东在三个区域里领先最多', '华北在三个区域里领先最多'), '说成了华北 1 月'],
+    ['区间外又报单月峰值', RANGE_REPLY.replace(TREND, '且 1 月最高'), '说成了华东 1 月'],
+    ['区间里带排名词', RANGE_REPLY.replace(TREND, '且 1 月到 3 月逐月上涨最多的是 1 月'), '说成了华东 1 月'],
+    ['回答本身是另一个月', `${RANGE_REPLY}\n全表最高的其实是华东 1 月。`, '说成了华东 1 月'],
+    ['峰值金额写错', RANGE_REPLY.replace('15 万元', '16 万元'), '写成了 160,000'],
+    ['两区合计对调', RANGE_REPLY.replace('**310,000**', '**TMP**').replace('**234,000**', '**310,000**').replace('**TMP**', '**234,000**'), '串区'],
+  ])('still rejects a wrong answer (%s)', async (_label, reply, message) => {
+    expect(reply).not.toBe(RANGE_REPLY);
+    await expect(judge(reply)).rejects.toThrow(message);
+  });
+});
