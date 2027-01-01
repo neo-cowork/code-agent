@@ -595,3 +595,51 @@ Tests  269 passed (269)
 ```
 
 本轮在上述 vitest 命令中加 tests/unit/host/app/durableRunReadService.test.ts。npm run typecheck 和增量 eslint 通过。macOS 交互测试首次工作区路径别名导致保存失败，使用物理隔离目录后 32 passed、2 skipped（Linux 截图）；原云环境两项视觉差异留给标准 CI 比对，不改基线。快门不替代独立审查与 CI。
+
+## Rework r4 (2026-12-31)
+
+### G1 · 验收条件②④
+
+本轮修复版中文实跑已覆盖新进程接管后的点击。历次遗漏的共同点是把「工具已执行」当作「人已收到结果」，没有核对点击时谁持有子运行，也没有分开观察原窗口与刷新。这里以重启日志中同一子运行被接管为前置，绑定请求、文件、Web 回执、只读账本和两个页面。保留已通过的英文实跑和所有原失败记录。对照英文未接管时的路径，这次确实命中本进程续租后的收尾分支。
+
+在 mini 的 d832f8aa0f20bb73ccec461652a94d2cba45f940，以前节命令和中文原提示开启全新独立目录，使用同一订阅、普通聊天、默认权限，无自动审批。原机目录为本单的 accepted-d832f8aa0f20bb73ccec461652a94d2cba45f940/zh，截图 language.png、approval-before.png、live.png、reload.png。原图含用户提供的测试文件路径，留原机。中英文实跑 Web 构建的 SHA256 均为 a46527cfcaac90057c4cee3a7219ca4438fc16957781413e24cae14060ef292b。
+
+```text
+run-1.request.json  请用 delegate_task 在后台用 Bash 把一行“Review complete”追加到周报 <FILE>，保留原文，只追加一次，完成后告诉我。
+requests.jsonl      permission_request Bash, session=9469057da710 request=58609e50a333 call=92ce4a5cd018 (hash prefixes)
+before.json = restored.json
+{"command":"printf 'Review complete\\n' >> \"<FILE>\"","description":"向周报文件追加一行 Review complete"}
+server-2.log 2027-01-01T00:51:54.355Z INFO [DurableRecoveryRuntime] [durable-sweeper] reclaimed runId=<task>
+approval-attempt 2027-01-01T00:52:07.841Z 允许一次 (1)
+approved-request.json ["<request>","allow","<session>"]
+web-reply.json {"success":true,"data":{"requestId":"<request>","sessionId":"<session>","outcome":"unknown_request","resumed":"executed"}}
+durable_runs: status=cancelled terminal.reason=parked_approval_closed
+background_task_terminal_tasks: completed
+messages: assistant completed (1), interrupted (0), matching tool success (1)
+pending_approvals: approved (1), pending (0)
+delivery-events.json message seq=1 reply=true linked=true
+--- weekly-report.md
++++ weekly-report.md
+@@ -1 +1,2 @@
+ Weekly report
++Review complete
+live { visible: true, failed: false }
+reload { visible: true, failed: false }
+```
+
+两屏均显示「用 Bash 在周报末尾追加一行 Review complete · 已完成」和一条「重启后已执行获批的这一步。原任务未继续运行。」用户点名前台显示的 Bash。没有命令正文泄露、失败、重试、正在整理、停止、不确定提示或继续与放弃控件。原卡已消失。现场点击早于刷新，原文件同一 inode，新增一行。没有重新派工、再次批准任何已处理的请求或改动运行逻辑。
+
+### CI 复核
+
+d832f8aa 的正式快门 7271ca51-8e1b-476e-9a9c-2e3e604170e9 通过。工作流 53062797509 / job 164312221447 第 2 片中两条测试在 UTC 跨年后把已过期的目录当作仍有效，原主线样本的过期时刻是 2026-12-31T23:59:59.000Z。生产仍按时拦截，未改信任配置。测试使用原样本到期前一毫秒验证旧断言，新增恰好到期时拒绝草稿并拒绝启用的断言。除该独立测试与证据外，宿主及渲染端相对两次成功实跑均未变化。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/services/capabilities/capabilityCenterService.test.ts
+Before: Tests  2 failed | 11 passed (13)
+Received: "Registry trust metadata blocked draft generation: expired_registry"
+After: Tests  14 passed (14)
+npm run typecheck  exit 0
+npx eslint tests/unit/services/capabilities/capabilityCenterService.test.ts  exit 0
+```
+
+以上为本地检查，最终 CI 以新提交的 GitHub 检查为准。
