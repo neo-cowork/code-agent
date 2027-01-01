@@ -626,6 +626,37 @@ describe('MCPSettings status', () => {
     expectManagementCount('3/3');
   });
 
+  it.each([
+    ['en', 'in-process services the host list omits', ['deepwiki'], 3],
+    ['zh', 'in-process services the host list omits', ['deepwiki'], 3],
+    ['en', 'no in-process services', ['deepwiki', 'context7'], 2],
+    ['zh', 'no in-process services', ['deepwiki', 'context7'], 2],
+  ] as const)('runtime status in %s shows one connected total above and below with %s', (language, _setup, hostList, expected) => {
+    const text = (language === 'en' ? en : zh).settings.mcp;
+    const cellValue = (label: string, scope: HTMLElement = document.body) => {
+      const cell = within(scope).getAllByText(label, { exact: true }).find((element) => element.tagName === 'DIV')?.parentElement;
+      expect(cell).toBeTruthy();
+      return cell!.children[label === text.management.stats.overview.label ? 1 : 0].textContent;
+    };
+    // 下方概览卡：经「已连接服务器」标签定位，读同一张卡里的数字。
+    const lowerCard = () => screen.getByText(text.diagnostics.connectedServers, { exact: true }).closest('.rounded-lg') as HTMLElement;
+    mockLanguage.value = language;
+    mcpStatus = { connectedServers: [...hostList], toolCount: 41, resourceCount: 17 };
+    mcpServers = expected === 3
+      ? [makeConnectedServer('deepwiki', 'http-streamable'), makeConnectedServer('memory-kv', 'in-process'), makeConnectedServer('code-index', 'in-process'), disconnectedSlackServer]
+      : [makeConnectedServer('deepwiki', 'http-streamable'), makeConnectedServer('context7', 'http-streamable'), disconnectedSlackServer];
+
+    render(React.createElement(MCPSettings));
+
+    const connectedRows = screen.getAllByTestId(/^mcp-diagnostic-status-dot-/)
+      .filter((dot) => dot.className.includes('bg-mark-success'));
+    expect(connectedRows).toHaveLength(expected);
+    expect(cellValue(text.management.stats.overview.label)).toBe(`${connectedRows.length}/${mcpServers.length}`);
+    expect(cellValue(text.diagnostics.connectedServers, lowerCard())).toBe(String(connectedRows.length));
+    expect(cellValue(text.diagnostics.availableTools, lowerCard())).toBe('41');
+    expect(cellValue(text.diagnostics.availableResources, lowerCard())).toBe('17');
+  });
+
   it('uses visible cards for the grid total and all servers for management', () => {
     mcpStatus = { connectedServers: ['deepwiki'], toolCount: 12, resourceCount: 3 };
     mcpServers = [

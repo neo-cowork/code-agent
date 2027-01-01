@@ -910,7 +910,7 @@ export const MCPSettings: React.FC = () => {
                 <h4 className="mb-3 text-sm font-medium text-zinc-200">{mcpText.diagnostics.overview}</h4>
                 <div className="grid grid-cols-3 gap-4 text-center">
                   <div>
-                    <div className="text-2xl font-semibold text-zinc-200">{mcpStatus.connectedServers.length}</div>
+                    <div className="text-2xl font-semibold text-zinc-200">{serverSummary.connected}</div>
                     <div className="text-xs text-zinc-400">{mcpText.diagnostics.connectedServers}</div>
                   </div>
                   <div>
