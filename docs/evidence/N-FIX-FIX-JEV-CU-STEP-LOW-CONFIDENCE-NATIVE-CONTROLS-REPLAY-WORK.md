@@ -974,3 +974,27 @@ eslint / 两个 ratchet            exit=0
 mq-focus.py 回放文件   119 passed, 0 failed, 0 skipped
 eslint                exit=0
 ```
+
+## Rework r6 · e7bb030e58a4e54d [①] · 2027-01-01
+## 验收条件对照
+Linux Node 24.22.3, hermetic-protocol + fault-injection. Run IDs below name local /tmp/rr-* logs. T = tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts (frozen faa29f60ffe00dead8004823982701197b499b12 plus lines 643–677). Headless execute_goal, recorded TextEdit 36951/4454. Tests use tests/fixtures/cua-desktop/RR273.json:5–18 (168/354/307 chars, 3 lines).
+Failed rr-red:216–254,359 on e57497ca3 (7033dc8c5 parser), npx vitest run --maxWorkers=2 T -t 'RR273 destination'. 9 failed | 7 passed | 119 skipped. T:644 returned done_verified without source and wrote 活动安排.txt with source. The line descriptor reset focus. This differs from the original shortcut symptom.
+Passed rr-detail:3213–3215,3274–3277,3336–3337,3396–3397,3514–3518 on 1d3147f80a20d747f46cdb599ec5fd672d5b3e3d. Same 16 cases 16/16 vs 7/16. T:644–660 query, newline, quotes, malformed query/body and embedded instruction each passed both ways. Without source all six match T:311–319 (append_literal_missing, zero steps/actions/approvals/judge/quickType). With source all six match T:299–309 (exact user line). T:662–677 filename as body, both returns to body and ordinary search passed individually.
+1a–c rr-detail:324–325,394,444–445,497,510. T:321–359 both tasks preserve 社区图书交换活动 / 周六 10:00 开始。 / 请自带一本可交换的书。 and add 活动结束后把桌椅归位。 once with source, also task2 without source. One approved e2 set_value, done_verified/document_append, zero quickType, retry sticky. Both missing task1 sources stopped untouched. Retries share one incident.
+1d–g rr-detail:643,812–813,1989–2215,2545. Conflict stopped, everyday goals appended exactly, ordinary edits including replacement retained one quickType and approval, B7/B9/CRLF passed.
+## 反向变异
+rr-mut:61701,61703,61726,62258. Temporary copy, chineseAppend forced false, npx vitest run --maxWorkers=2 T, restored by cp and verified by cmp and git diff. rr-green:5–6 after restoration.
+~~~text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 without the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with no user request hands back before judging
+      Tests  102 failed | 33 passed (135)
+ Test Files  4 passed (4)
+      Tests  184 passed (184)
+~~~
+## Acceptance self-check
+Passed rr-green and rr-detail:4926 via npx vitest run --maxWorkers=2 tests/unit/agent/runtime/desktop/jevCua*.test.ts (also --reporter=verbose). Replay 135, Step 25, StepCandidates 17, StepQuickType 7, zero failures/skips. npm ci hit EAI_AGAIN api.nuget.org, repository --ignore-scripts bootstrap and rebuild-native:system passed. rr-type:5–6 TS2353 on d5b6f8598 corrected, npm run typecheck and npx eslint on both TS files exit 0 (rr-type2, rr-lint2). node scripts/host-chinese-error-ratchet.mjs current=138 baseline=146, node scripts/attention-budget-ratchet.mjs current=86 baseline=86, voice 103/103. git diff --stat shows no schema, judge, adapter or UI changes. Playwright inapplicable.
+## 真实运行
+Unrun ③ on this revision, SystemOne 0/6 attempted, Xiaomi pending. No device build/actions or native result. Earlier live evidence remains historical. Prior probe MISSING, NOT_RUN gates:fast / private-inputs / mini. Full gate, mq-focus, CI and queue receipt pending on delivered HEAD.
+## 任务书缺什么、我假设了什么
+Desktop loop owns input routing outside the lane. A numbered line instruction after a consumed query can resume the document goal (T:428–431). Focus is inferred from text. No private lookup or prompt change. Receipt path resolved by npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path, hash b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.
