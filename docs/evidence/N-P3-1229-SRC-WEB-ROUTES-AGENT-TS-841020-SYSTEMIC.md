@@ -275,3 +275,124 @@ node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/tes
 MISSING
 NOT_RUN gates:fast / private-inputs / mini
 ```
+
+
+## 返修 5a077597-5a82-45c8-8bb2-c15f8982fdeb
+
+从 PR #5557 的 873c6c97170349355fef19eea3f584ae43c95c5c 继续。抓取的 origin/main 仍为 8e6f23b708908177c4bf321951ed49ab6f7b8437。以下本地运行 ID 与同名原始日志对应，测试提交 413dd7703c3137ec1fd1a5975ef778e7f1955ffd，Linux、Node v24.22.3、Vitest 5.1.2。仅增加测试和证据，生产文件、提示和前述验收范围不变。
+
+### 验收条件对照（增量）
+
+> Add a hermetic vitest test covering every listed path and a reverse mutation that turns that test red.
+
+① 0f6df5100a04412d、③、⑤、⑧ 的补证。入口 tests/unit/web/agentRouter.test.ts:6188–6234 使用临时工作根、内存会话行、模拟 agent loop 和本地 HTTP 服务。另一会话已占用“季度总结报告”原名但未建目录。对 colliding-retry 发送两次 POST /api/run，prompt 为“补充数据”。第一次会话忙，第二次已解除占用。预期与 Rbase、Rsuite 实测一致，409 RUN_SESSION_CONFLICT 后仍为原始计划且没有终态读取，重试 200 agent_complete，行和运行目录均为标题加 -2，仅一次读取。这里 -2 属于正常撞名，③(b) 的无撞名用例仍要求无后缀。
+
+### 反向变异（新增，预期失败）
+
+每次只改一处，运行以下命令。每轮 finally 从独立 .bak 复制还原并逐字节比较，git diff --exit-code -- src 返回 0。三个变异均退出 1，筛选未选的 488 例不计通过。
+
+```sh
+npx vitest run tests/unit/web/agentRouter.test.ts -t 'reuses only the refused claim' --reporter=verbose
+```
+
+|运行|路径与变异|预期失败与实测|
+|---|---|---|
+|R1|src/web/routes/agent.ts:741 删除 releaseSessionWorkDirectoryClaim 调用|占名泄漏，重试得到 -3|
+|R2|src/host/config/sessionWorkDirectory.ts:462 把 delete 改为 clear()|误释放其它会话占名，重试得到无后缀目录|
+|R3|src/host/task/backgroundTaskTerminal.ts:259 去掉 if (!settlementInput) 条件|来自路由 1973、2014 的同一轮结算再次读 verdict，1 次变为 2 次|
+
+```text
+/tmp/R1
+594: FAIL  tests/unit/web/agentRouter.test.ts > createAgentRouter > reuses only the refused claim on a colliding retry and settles it once
+595:AssertionError: expected '/tmp/code-agent-vitest-run-grFBFE/cod…' to be '/tmp/code-agent-vitest-run-grFBFE/cod…' // Object.is equality
+597:Expected: "/tmp/code-agent-vitest-run-grFBFE/code-agent-data-RL7vVo-work/任务_0101_季度总结报告-2"
+598:Received: "/tmp/code-agent-vitest-run-grFBFE/code-agent-data-RL7vVo-work/任务_0101_季度总结报告-3"
+600: ❯ tests/unit/web/agentRouter.test.ts:6228:32
+612:      Tests  1 failed | 488 skipped (489)
+613:   Start at  02:51:38
+/tmp/R2
+594: FAIL  tests/unit/web/agentRouter.test.ts > createAgentRouter > reuses only the refused claim on a colliding retry and settles it once
+595:AssertionError: expected '/tmp/code-agent-vitest-run-BuCpkV/cod…' to be '/tmp/code-agent-vitest-run-BuCpkV/cod…' // Object.is equality
+597:Expected: "/tmp/code-agent-vitest-run-BuCpkV/code-agent-data-XoILX1-work/任务_0101_季度总结报告-2"
+598:Received: "/tmp/code-agent-vitest-run-BuCpkV/code-agent-data-XoILX1-work/任务_0101_季度总结报告"
+600: ❯ tests/unit/web/agentRouter.test.ts:6228:32
+612:      Tests  1 failed | 488 skipped (489)
+613:   Start at  02:51:52
+/tmp/R3
+602: FAIL  tests/unit/web/agentRouter.test.ts > createAgentRouter > reuses only the refused claim on a colliding retry and settles it once
+603:AssertionError: expected [ [ 'colliding-retry', …(1) ], …(1) ] to deeply equal [ [ 'colliding-retry', Any<String> ] ]
+606:+ Received
+611:      "run-a9d5e0de-dc83-4cd5-bf9f-691cb3f29aff",
+613:+   [
+614:+     "colliding-retry",
+615:+     "run-a9d5e0de-dc83-4cd5-bf9f-691cb3f29aff",
+616:+     "closeBackgroundRunAtTerminal",
+617:+   ],
+620: ❯ tests/unit/web/agentRouter.test.ts:6230:34
+632:      Tests  1 failed | 488 skipped (489)
+633:   Start at  02:52:05
+```
+
+### 通过（还原后）
+
+Rsuite 重跑原 U 的全套 13 文件。Rbase 为变异前的单例对照。Rstatus 汇总以下五项独立命令（任一失败即中止），ESLint 无输出。receipt 只解析路径。
+
+```sh
+npx vitest run tests/unit/web/agentRouter.test.ts tests/unit/web/selfWakeUserReturnCancel.test.ts tests/unit/web/cloudRunWorkspace.test.ts tests/unit/web/backgroundApprovalFollowupSurvival.test.ts tests/unit/task/backgroundSettlementHold.test.ts tests/unit/host/config/sessionWorkDirectory.test.ts tests/unit/agent/backgroundSubagentCompletionBanner.test.ts tests/unit/cli/bootstrap.spaceContext.test.ts tests/unit/prompts/builder.test.ts tests/unit/task/parkedBrowserApprovedRmTerminalError.test.ts tests/unit/task/refusedRmDeleteSettlement.test.ts tests/unit/session/backgroundRunSettlement.test.ts tests/unit/task/taskManagerBackgroundCompletion.test.ts --maxWorkers=3 --reporter=verbose
+npm run typecheck
+npx eslint $(git diff --name-only origin/main... | grep '\.ts$')
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+```
+
+```text
+/tmp/Rbase
+558: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > reuses only the refused claim on a colliding retry and settles it once 194ms
+593:      Tests  1 passed | 488 skipped (489)
+594:   Start at  02:50:59
+/tmp/Rsuite
+64259: ✓ tests/unit/task/backgroundSettlementHold.test.ts > background settlement through the parent and delegated run entries > notifies on real POST /api/run with origin=manual background=false service=false 187ms
+64353: ✓ tests/unit/task/backgroundSettlementHold.test.ts > background settlement through the parent and delegated run entries > notifies on real POST /api/run with origin=manual background=true service=false 69ms
+64354: ✓ tests/unit/task/backgroundSettlementHold.test.ts > background settlement through the parent and delegated run entries > notifies on real POST /api/run with origin=cron background=false service=false 62ms
+64516: ✓ tests/unit/task/backgroundSettlementHold.test.ts > background settlement through the parent and delegated run entries > notifies on real POST /api/run with origin=manual background=false service=true 65ms
+72052: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > reuses only the refused claim on a colliding retry and settles it once 24ms
+72053: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > releases a refused folder replan and commits only after registration (busy) 25ms
+72054: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > releases a refused folder replan and commits only after registration (limited) 31ms
+72055: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > releases a refused folder replan and commits only after registration (write failure) 31ms
+72636: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > releases a refused folder replan and commits only after registration (external busy) 31ms
+72637: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > re-plans an unmaterialized per-session folder with the smart title on a later turn (N-DELIVERABLE-WORKDIR-LAZY) 21ms
+73172: ✓ tests/unit/web/agentRouter.test.ts > createAgentRouter > does not mint a per-session folder when persistence died at runtime (getSession null via dead backend); every run falls back to the flat default (rework r2) 64ms
+82577: ✓ tests/unit/web/selfWakeUserReturnCancel.test.ts > POST /api/run：用户回到对话再发消息，撤掉定时唤醒（PR#4425 I1） > refreshes the short-tier wait budget once per web turn 369ms
+83440: Test Files  13 passed (13)
+83441:      Tests  758 passed (758)
+83442:   Start at  02:52:41
+83443:   Duration  75.31s (import 42%, tests 36%, transform 22%)
+/tmp/Rtype
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+/tmp/Rhost
+1:[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+2:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+3:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+/tmp/Rattention
+1:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+2:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+3:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+/tmp/Rreceipt
+1:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+/tmp/Rstatus
+1:typecheck eslint host attention receipt exit=0
+```
+
+### 启动失败与恢复
+
+npm ci --replace-registry-host=always 在 onnxruntime-node 安装阶段失败，/tmp/p3ci:17 为 `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`。依 .agents/environment.json 用 npm ci --ignore-scripts --replace-registry-host=always --no-audit 和 npm run rebuild-native:system 恢复，/tmp/Rinstall:10 安装 1347 包，:17 原生 smoke 通过。安装未就绪时的 R0:4 及并行命令工作目录错误的 Rgreen:3 均报 `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite'`，未进入测试。Rbase 和 Rsuite 在仓库根目录使用本地依赖重新执行。
+
+### Acceptance self-check（增量）
+
+- [x] 同一条用例覆盖三处，独立变异 3/3 红，还原后全套通过。没有新增生产导出或 UI 改动，Playwright swarm 不适用。原有超长测试文件按指定位置追加，未新增超限文件。
+- [ ] ② ac1cae02cde0767a、⑥、⑦ 真实运行仍未执行。上述每个变异窗口只含一次拒绝和一次重试，分母 1 个会话。R1、R2 各 1/1 目录错误，Rsuite 0/1。没有 A 的两文件实测、B 的浏览器或通知记录，也没有工单数量读数。
+- [ ] 单次执行上文 P 的原命令，本轮 stdout 第 1 行 MISSING。NOT_RUN gates:fast / private-inputs / mini。mq-focus、真实运行、队列 prompt gate 和最终 HEAD CI 待下游，各 job 只证明其明列范围。
