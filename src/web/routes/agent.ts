@@ -142,6 +142,7 @@ import {
   needsWorkspaceModelTitleForDeliverable,
   maybeReplanSessionWorkDirectory,
   planSessionWorkDirectory,
+  releaseSessionWorkDirectoryClaim,
 } from '../../host/config/sessionWorkDirectory';
 import { listSessionWorkDirectoryReservations } from '../../host/config/sessionWorkDirectoryReservations';
 import { materializeRunWorkDirectoryOnce } from '../../host/agent/runtime/workDirectoryMaterializer';
@@ -731,10 +732,20 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       ? await listSessionWorkDirectoryReservations({ exceptSessionId: sessionId })
       : [];
     let selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
+    // 请求退出（包括预检抛错）时只归还本次新占的名字，绝不释放行内原路径。
+    using claim = {
+      pending: undefined as string | undefined,
+      [Symbol.dispose]() { this.release(); },
+      release() {
+        if (this.pending) releaseSessionWorkDirectoryClaim(this.pending);
+        this.pending = undefined;
+      },
+    };
     let firstRunNoFolderSession = false;
     if (!resolvedProject) {
       // 无文件夹首轮只规划路径，首次非只读工具或外部引擎 preflight 才 mkdir。
-      // 只给健康持久态且确知零历史的会话规划；不能粘住目录时继续用扁平默认目录。
+      // 数据库降级后仍可能 durable: true，必须同时检查 status，否则每轮都会新开带后缀的目录。
+      // 读取失败或会话行缺失时继续用扁平默认目录。
       const persistenceHealth = getPersistenceHealth();
       const persistenceIsDurable = persistenceHealth.durable === true
         && (persistenceHealth.status === 'available' || persistenceHealth.status === 'recovered');
@@ -763,6 +774,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             exhaustedSuffix: transport.cloudRunId?.slice(0, 8),
           })
           : await ensureDefaultWebWorkingDirectory();
+        if (firstRunNoFolderSession && !transport.cloudRunId) claim.pending = resolvedProject;
         if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_setup');
         logger.info(`[AgentRouter] No project/sessionDir/context workingDirectory, falling back to app work dir ${resolvedProject}`);
       } catch (error) {
@@ -799,6 +811,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           reservedPaths: workDirReservations,
         });
       const nextWorkingDirectory = replanned ?? diverted;
+      if (nextWorkingDirectory && !transport.cloudRunId) {
+        claim.pending = nextWorkingDirectory;
+        resolvedProject = nextWorkingDirectory;
+        return;
+      }
       if (nextWorkingDirectory) {
         try {
           await sessionManagerForRun.updateSession(sessionId, {
@@ -911,7 +928,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // 外部引擎把 resolvedProject 当子进程 cwd，缺失会被 assertWorkspaceCwd 硬拒
     // （"must exist"）——懒开目录对它们没有「等首个写工具」的余地，preflight 落盘。
     if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_workspace_materialization');
-    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan) {
+    const deferExternalDirectory = isExternalAgentEngine(selectedEngine.kind) && claim.pending === resolvedProject && !firstRunNoFolderSession;
+    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan && !deferExternalDirectory) {
       await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
     }
     // 会话有真实 Project scope 时把 native run（durable 与非 durable 同一份）的写边界钉成该项目，
@@ -982,6 +1000,25 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       runContext = runHandle.context;
       runCorrelationId = runContext.runId;
       if (transport.cloudRunId) cloudRunRuntime.bindExecutionRunId(transport.cloudRunId, runCorrelationId);
+      if (claim.pending === resolvedProject && !firstRunNoFolderSession) {
+        try {
+          if (!sessionManagerForRun?.updateSession) throw new Error('SESSION_WORKSPACE_UPDATE_UNAVAILABLE');
+          await sessionManagerForRun.updateSession(sessionId, {
+            workingDirectory: resolvedProject,
+            updatedAt: Date.now(),
+          });
+          claim.pending = undefined;
+          if (deferExternalDirectory) await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
+        } catch (err) {
+          logger.warn(`[AgentRouter] Failed to prepare re-planned workingDirectory for ${sessionId}:`, err);
+          claim.release();
+          const failure = new CloudRunWorkspaceError(err);
+          failure.message = 'Session workspace could not be prepared';
+          throw failure;
+        }
+      } else if (firstRunNoFolderSession) {
+        claim.pending = undefined;
+      }
       // 会话独占到手才复制前一轮文件、改会话目录：撞活跃 run 被拒时什么都没动过。
       cloudWorkspaceNote = (await cloudWorkspacePlan?.materialize())?.seededNote;
       if (!transport.connectedClient) {

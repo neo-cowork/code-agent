@@ -457,6 +457,11 @@ function resolveReservationSet(root: string, reservedPaths: readonly string[] | 
  */
 const claimedSessionWorkDirectories = new Set<string>();
 
+/** 仅撤销本次规划新取得、尚未提交给会话的占名。 */
+export function releaseSessionWorkDirectoryClaim(directory: string): void {
+  claimedSessionWorkDirectories.delete(path.resolve(directory));
+}
+
 interface SessionWorkDirectoryClaimExemption {
   /** 重规划可以保住的那条当前路径（绝对路径） */
   path: string;
