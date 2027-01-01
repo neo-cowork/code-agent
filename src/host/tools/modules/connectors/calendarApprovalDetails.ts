@@ -2,7 +2,8 @@
 // 必须在工具执行前那唯一一次审批里补上：工具体内 canUseTool 一旦拿到和已批准不同的参数，就会再弹一张卡
 // （真机第四轮：建 / 删各弹了两张，第二张 sessionId 还是空的）。
 // - 建日程没指定日历：补上实际会写进的系统默认日历名；
-// - 改 / 删日程：补上那条的标题、时间、地点、所在日历；更新只补模型未传的字段。
+// - 改 / 删日程：补上那条的标题、时间、地点、所在日历；更新只补模型未传的字段，
+//   另带一份改之前的原值（calendarApprovalOriginal），卡片据此显示「旧值 → 新值」。
 // 取不到（未授权、桥不通）就什么都不补，卡片照常出，只是少几行；
 // 改 / 删的目标日程找不到（not_found）则抛出该 CalendarFailure，调用方据此不弹卡、直接把失败还给模型。
 import { getConnectorRegistry } from '../../../connectors';
@@ -50,6 +51,13 @@ export async function calendarApprovalDetails(toolName: string, params: Record<s
       // Preserve provenance: these current values may prefill the form, but are not proposed writes.
       const snapshotFields = Object.keys(details);
       if (snapshotFields.length > 0) details.calendarApprovalSnapshotFields = snapshotFields;
+      // What the event holds now, so the card can show what changes. Empty location = had none, not unread. No UID.
+      details.calendarApprovalOriginal = {
+        ...(typeof event.title === 'string' ? { title: event.title } : {}),
+        ...(typeof event.startAtMs === 'number' ? { start_ms: event.startAtMs } : {}),
+        ...(typeof event.endAtMs === 'number' ? { end_ms: event.endAtMs } : {}),
+        location: typeof event.location === 'string' ? event.location : '',
+      };
     }
     return details;
   } catch (error) {

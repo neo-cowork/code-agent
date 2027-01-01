@@ -1228,6 +1228,24 @@
                 "type": "string"
               }
             },
+            "calendarApprovalOriginal": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "start_ms": {
+                  "type": "number"
+                },
+                "end_ms": {
+                  "type": "number"
+                },
+                "location": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
             "calendarBatchReadScopes": {
               "type": "array",
               "items": {
