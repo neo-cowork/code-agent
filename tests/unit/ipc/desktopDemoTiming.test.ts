@@ -40,7 +40,7 @@ const sheet = { kind: 'sheet', sheet: '汇总' };
 const copy = { kind: 'copy', fileName: 'copy.xlsx' };
 const clean = { steps: [cell], gaps: [] };
 
-if (process.platform === 'darwin') describe('Excel AX timing', () => {
+describe.runIf(process.platform === 'darwin')('Excel AX timing', () => {
   let root: string;
   const replay = (events: unknown[]) => {
     const result = JSON.parse(execFileSync(join(root, 'replay'), {
