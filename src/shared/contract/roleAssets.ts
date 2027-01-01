@@ -169,7 +169,20 @@ export type RoleWakeDecision = 'advance' | 'report' | 'suggest' | 'silence';
 /** 醒来触发方式 */
 export type RoleWakeTrigger = 'cadence' | 'event';
 
+export type RoleWakeSource = 'schedule' | 'event' | { kind: 'role'; roleId: string };
+
+export interface RoleIdleWakeSummary {
+  count: number;
+  topSource?: RoleWakeSource;
+  currentLevel?: RoleProactivityLevel;
+  /** The schedule in effect. Absent when the role has no scheduled wakes. */
+  currentCadence?: string;
+  /** Set only when the complete schedule proves more than one wake every day. */
+  wakesRepeatDaily?: true;
+}
+
 export interface RoleWakeFunnel {
+  idleWakes?: RoleIdleWakeSummary;
   skipped?: number;
   wakes: number;
   reports: number;
@@ -195,6 +208,7 @@ export interface RoleWakeLedgerBasisCounts {
 
 /** roles IPC wakeLedgerRecent 的一行。reason 是已知原因码，或模型写下的第一句。 */
 export interface RoleWakeLedgerRecentRow {
+  wakeSource?: RoleWakeSource;
   preflightUnreadable?: true;
   at: number;
   decision: RoleWakeLedgerStoredDecision;

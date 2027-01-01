@@ -113,6 +113,30 @@ describe('PermissionCard argsPreview 呈现', () => {
     expect(html).not.toContain('permission-args-preview');
   });
 
+  it.each(['zh', 'en'] as const)('separates a retained schedule from a daily wake on the role card (%s)', (language) => {
+    storeState.language = language;
+    const before = { level: 'realtime', cadence: '0 0 */3 * * *' };
+    const card = (cadence: string, level = 'daily') => {
+      const details = {
+        roleId: '溯真', before, after: { level, cadence },
+        preview: { type: 'generic' as const, summary: 'Host preview' },
+      };
+      storeState.request = baseRequest({ tool: 'set_role_proactivity', type: 'command', forceConfirm: true, details });
+      cleanup();
+      return mount(<PermissionCard />).container.textContent ?? '';
+    };
+    const en = language === 'en';
+    const unchanged = en ? 'Scheduled wakes unchanged: Every 3 hours' : '定时唤醒不变：每 3 小时';
+    const retained = card(before.cadence);
+    expect(retained).toContain(en ? 'Real-time -> Daily brief' : '实时介入 -> 每日简报');
+    expect(retained).toContain(unchanged);
+    expect(retained).not.toContain('09:00');
+    const daily = card('0 0 9 * * *');
+    expect(daily).toContain(en ? 'Every 3 hours) -> Daily brief (at 09:00)' : '每 3 小时） -> 每日简报（09:00）');
+    expect(daily).not.toContain(unchanged);
+    expect(card(before.cadence, 'silent')).not.toContain(unchanged);
+  });
+
   it('set_role_proactivity 默认展开旧->新复述，不允许藏进文件写入紧凑卡', () => {
     storeState.language = 'zh';
     storeState.request = baseRequest({

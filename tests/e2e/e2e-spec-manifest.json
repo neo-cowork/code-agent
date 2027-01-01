@@ -546,6 +546,18 @@
       "reason": "Cross-viewport UI geometry sensor guard (960x640, 1200x800) with zero-exemption ScheduleConfirmCard footer check and red-flag fault injections"
     },
     {
+      "path": "tests/e2e/roles-tab-idle-wake.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Weekly idle wake hint and handoff on the roster and role wake panel"
+    },
+    {
       "path": "tests/e2e/notification-triage.spec.ts",
       "bucket": "pr-required",
       "ciStatus": "wired",

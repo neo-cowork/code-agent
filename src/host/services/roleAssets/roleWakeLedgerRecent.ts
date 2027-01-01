@@ -57,6 +57,7 @@ function projectRow(row: WakeLedgerStoredRow, previousBasis: string[] | null): R
     decision: row.decision,
     ...(row.preflightUnreadable === true ? { preflightUnreadable: true } : {}),
     reason: transportReason(row.reason),
+    ...(row.wakeSource ? { wakeSource: row.wakeSource } : {}),
     newBasis: previousBasis === null ? { mail: 0, calendar: 0 } : countNewBasis(basisIdsOf(row), previousBasis),
   };
   if (typeof row.firstReportedAt === 'number' && Number.isFinite(row.firstReportedAt)) {

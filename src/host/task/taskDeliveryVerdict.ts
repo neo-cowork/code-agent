@@ -213,6 +213,11 @@ export function getTaskDeliveryFailure(
       if (isWrite && refusalWasAnswered && isAttendedRefusal(toolName, result.metadata)) continue;
       const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
         || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
+      // In an attended conversation, declining a role-proactivity confirmation card keeps the
+      // existing cadence by user choice rather than failing a write or background task.
+      if (toolName === 'set_role_proactivity' && refusalWasAnswered && deniedByUser && result.metadata?.changed === false) {
+        continue;
+      }
       if (isWrite) {
         if (!isPlanning || deniedByUser) {
           writeFailed = true;

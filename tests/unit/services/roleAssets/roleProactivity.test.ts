@@ -1099,7 +1099,10 @@ describe('roleProactivity', () => {
       // 主 run 的会话（非醒来会话）
       mockSessionManager.getSession.mockImplementation(async (id: string) => {
         if (id === runSessionId) {
-          return { id: runSessionId, origin: { kind: 'manual' }, messages: [] };
+          return {
+            id: runSessionId, origin: { kind: 'manual' }, messages: [],
+            metadata: { expertThread: { roleId: 'delegating-role', setAt: 1 } },
+          };
         }
         return {
           id,
@@ -1127,6 +1130,9 @@ describe('roleProactivity', () => {
       await vi.waitFor(async () => {
         const history = await loadRoleHistory(RESEARCHER, 100);
         expect(history.some((l) => l.includes(`${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}(event)`))).toBe(true);
+        expect(await readWakeLedgerRows(RESEARCHER)).toEqual([
+          expect.objectContaining({ wakeSource: { kind: 'role', roleId: 'delegating-role' } }),
+        ]);
       });
       await vi.waitFor(() => {
         expect(mockSessionAutomation.recordCreated).toHaveBeenCalledWith(expect.objectContaining({
@@ -1139,6 +1145,39 @@ describe('roleProactivity', () => {
           status: 'completed',
           resultSessionId: 'event-wake-session',
         }));
+      });
+    });
+
+    it('attributes an event wake from the role’s own expert thread as event instead of self-delegation', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('silence', 'self-event-wake-session');
+
+      const ownSessionId = 'researcher-own-thread-1';
+      recordRoleParticipation(ownSessionId, RESEARCHER);
+
+      mockSessionManager.getSession.mockImplementation(async (id: string) => {
+        if (id === ownSessionId) {
+          return {
+            id: ownSessionId,
+            origin: { kind: 'manual' },
+            messages: [],
+            metadata: { expertThread: { roleId: RESEARCHER, setAt: 1 } },
+          };
+        }
+        return {
+          id,
+          messages: [
+            { id: 'm1', role: 'user', content: 'wake', timestamp: 1 },
+            { id: 'm2', role: 'assistant', content: '暂无新增。<decision>silence</decision>', timestamp: 2 },
+          ],
+        };
+      });
+
+      await triggerEventWakes(ownSessionId, ROLE_PROACTIVITY.LONG_TASK_MIN_TURNS, '主任务结束');
+      await vi.waitFor(async () => {
+        expect(await readWakeLedgerRows(RESEARCHER)).toEqual([
+          expect.objectContaining({ wakeSource: 'event', decision: 'silent' }),
+        ]);
       });
     });
 

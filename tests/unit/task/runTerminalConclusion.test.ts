@@ -1078,4 +1078,54 @@ describe('isStoredRunDelegateHandoff', () => {
       spy.mockRestore();
     }
   });
+
+  it('settles completed when a user declines set_role_proactivity in an attended conversation, while preserving real failures and unattended denials', () => {
+    const proposeCall: ToolCall = { id: 'rp-1', name: 'set_role_proactivity', arguments: { once_a_day: true } };
+    const declinedTurn: Message[] = [
+      userMessage('4 idle wakes in the last 7 days (primary source: schedule)\n\nReview these idle wakes.'),
+      assistantMessage('', [proposeCall]),
+      toolMessage([{
+        toolCallId: proposeCall.id,
+        success: false,
+        error: 'User declined the confirmation card for role "溯真". The confirmation card is now closed and no proactivity or cadence changes were written.',
+        metadata: {
+          code: 'PERMISSION_DENIED',
+          roleId: '溯真',
+          changed: false,
+          denialSource: 'user',
+          executionStarted: false,
+          hostReason: { code: HostReasonCode.PermissionDeniedByUser },
+        },
+      }]),
+      assistantMessage('Understood — no changes were made, and your current cadence remains unchanged.'),
+    ];
+
+    // Attended user choice to decline the cadence proposal is a clean completion, not a failed background task.
+    expect(resolveRunTerminalConclusion(declinedTurn, { attended: true })).toEqual({ status: 'completed' });
+
+    // Unattended run (attended omitted/false) still reports user_denied error.
+    expect(resolveRunTerminalConclusion(declinedTurn, { attended: false })).toMatchObject({
+      status: 'error',
+      code: 'delivery_failure',
+      detail: 'user_denied',
+    });
+
+    // Real write error on set_role_proactivity still reports write_failed error.
+    const failedWriteTurn: Message[] = [
+      userMessage('Switch to daily brief.'),
+      assistantMessage('', [proposeCall]),
+      toolMessage([{
+        toolCallId: proposeCall.id,
+        success: false,
+        error: 'disk full',
+        metadata: { code: 'ROLE_PROACTIVITY_WRITE_FAILED' },
+      }]),
+      assistantMessage('Failed to save proactivity settings.'),
+    ];
+    expect(resolveRunTerminalConclusion(failedWriteTurn, { attended: true })).toMatchObject({
+      status: 'error',
+      code: 'delivery_failure',
+      detail: 'write_failed',
+    });
+  });
 });

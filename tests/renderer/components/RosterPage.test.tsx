@@ -38,10 +38,11 @@ async function mount(entries: RolePanelEntry[], onNewChat = vi.fn()) {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   invoke.mockReset();
   useRoleLabelsStore.setState(useRoleLabelsStore.getInitialState());
-  useAppStore.setState({ language: 'zh' });
+  useAppStore.setState({ language: 'zh', pendingRoleChatSeed: null });
   useSessionStore.setState(useSessionStore.getInitialState());
 });
 
@@ -57,6 +58,83 @@ describe('RosterPage', () => {
     await act(async () => { fireEvent.click(rows.getByText('Alice')); });
     expect(go).toHaveBeenCalledWith('alpha', { title: 'Alice' });
     expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', { roleId: 'alpha', title: 'Alice', workspaceSessionId: 'existing' });
+  });
+
+  it.each([
+    {
+      language: 'en' as const,
+      summary: '2 idle wakes in the last 7 days (primary source: Research lead)',
+      action: 'Hand this to it',
+      promptFragment: 'wait for me to approve the confirmation card',
+    },
+    {
+      language: 'zh' as const,
+      summary: '过去 7 天有 2 次空转唤醒（主要来源：Research lead）',
+      action: '交给它处理',
+      promptFragment: '确认卡上批准',
+    },
+  ])('shows the delegating role, hides zero idle counts and opens a plain-language role conversation ($language)', async ({ language, summary, action, promptFragment }) => {
+    useAppStore.setState({ language });
+    const entries = [role('idle', { displayName: 'Researcher' }), role('lead', { displayName: 'Research lead' }), role('active')];
+    useRoleLabelsStore.getState().setRoles(entries);
+    useSessionStore.setState({ currentSessionId: 'existing' });
+    invoke.mockImplementation(async (_domain, rpcAction, payload) => {
+      if (rpcAction === 'wakeLedgerGet') {
+        return { idleWakes: payload.roleId === 'idle'
+          ? { count: 2, topSource: { kind: 'role', roleId: 'lead' } }
+          : { count: 0 } };
+      }
+      if (rpcAction === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
+      return null;
+    });
+    render(<RosterPage onNewChat={vi.fn()} />);
+    expect(await screen.findByText(summary)).toBeTruthy();
+    expect(screen.getAllByTestId('role-idle-wake-insight')).toHaveLength(1);
+    const handoff = screen.getByRole('button', { name: action });
+    expect(handoff.parentElement?.closest('button')).toBeNull();
+    await act(async () => { fireEvent.click(handoff); });
+    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', expect.objectContaining({ roleId: 'idle', title: 'Researcher' }));
+    const seed = useAppStore.getState().pendingRoleChatSeed ?? '';
+    expect(seed).toContain(summary);
+    expect(seed).toContain(language === 'en' ? 'Reply in English throughout' : '请用中文回复');
+    expect(seed).toContain(language === 'en' ? 'plain text' : '纯文本');
+    expect(seed).toContain(language === 'en' ? 'send me a card' : '请发一张确认卡');
+    expect(seed).toContain(promptFragment);
+    expect(seed).not.toMatch(/schedule one wake per day|每天只定时唤醒一次/);
+    expect(seed).not.toContain('set_role_proactivity');
+    expect(seed).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
+    expect(invoke.mock.calls.some(([, rpcAction]) => rpcAction === 'setProactivity')).toBe(false);
+  });
+
+  it.each([
+    ['zh', '0 0 */3 * * *', '每 3 小时'],
+    ['en', '0 0 */3 * * *', 'Every 3 hours'],
+    ['zh', '0 */30 9-17 * * *', '每天 09:00–17:59 每 30 分钟'],
+    ['en', '0 */30 9-17 * * *', 'Every 30 minutes, 09:00–17:59, every day'],
+  ] as const)('hands off frequent scheduled wakes for a once-daily proposal (%s, %s)', async (language, currentCadence, schedule) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 28, 0, 30) });
+    useAppStore.setState({ language });
+    useSessionStore.setState({ currentSessionId: 'existing' });
+    useRoleLabelsStore.getState().setRoles([role('researcher')]);
+    invoke.mockImplementation(async (_domain, action) => {
+      if (action === 'wakeLedgerGet') return {
+        idleWakes: { count: 4, topSource: 'schedule', currentLevel: 'realtime', currentCadence, wakesRepeatDaily: true },
+      };
+      if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
+      return null;
+    });
+    render(<RosterPage onNewChat={vi.fn()} />);
+    const handoff = await screen.findByRole('button', { name: language === 'en' ? 'Hand this to it' : '交给它处理' });
+    await act(async () => { fireEvent.click(handoff); });
+    const seed = useAppStore.getState().pendingRoleChatSeed;
+    expect(seed).toContain(schedule);
+    expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
+    // The daily cap and quiet hours decide how many scheduled times become wakes, so the message never counts them.
+    expect(seed).not.toMatch(/每天计划唤醒 \d+ 次|\d+ wakes per day/);
+    expect(seed).toContain(language === 'en' ? 'more than once a day' : '每天会定时唤醒不止一次');
+    expect(seed).toContain(language === 'en' ? 'send me a card proposing to schedule' : '请发一张确认卡，提议改为');
+    expect(seed).not.toMatch(/once_a_day|set_role_proactivity/);
+    expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);
   });
 
   it('routes the lead to New task without calling goToExpertThread', async () => {

@@ -1,6 +1,6 @@
 import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
-import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
+import type { RoleWakeResult, RoleWakeSource, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { getSessionAutomationService } from '../sessionAutomation';
 import type { RecordAutomationEventInput } from '../sessionAutomation/sessionAutomationService';
 import { createLogger } from '../infra/logger';
@@ -15,6 +15,8 @@ import type { preflightCadence } from './roleWakePreflight';
 export interface WakeRecoveryData {
   startedAt: number;
   executionId?: string;
+  wakeSource?: RoleWakeSource;
+  sourceSessionId?: string;
   checkpoint?: Awaited<ReturnType<typeof preflightCadence>>['checkpoint'];
   unreadable?: boolean;
   externalSources?: readonly string[];

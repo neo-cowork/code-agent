@@ -15,7 +15,7 @@ import type {
   RoleProactivityLevel,
   RoleWakeDecision,
   RoleWakeResult,
-  RoleWakeTrigger,
+  RoleWakeSource, RoleWakeTrigger,
 } from '../../../shared/contract/roleAssets';
 import { instantiateRole, appendRoleHistory, loadRoleHistory, listPersistentRoles, isPersistentRole } from './roleAssetService';
 import { runRoleWriteBack } from './roleWriteBack';
@@ -176,6 +176,7 @@ export function parseWakeDecision(finalOutput: string): RoleWakeDecision {
 // 醒来循环（设计 §3）
 export interface WakeRoleOptions {
   executionId?: string;
+  wakeSource?: RoleWakeSource;
   /** event 触发时的来源会话（长任务所在会话） */
   sourceSessionId?: string;
   /** event 触发时传入的 run 产出摘要（角色总结 + next steps 的输入） */
@@ -262,7 +263,7 @@ async function runRoleWake(
     ?? await resolveBackgroundSessionWorkspace(currentSession?.workingDirectory, settings, roleId, 'role-wake');
 
   const recordDecision = (input: Parameters<typeof recordWakeDecision>[4]) =>
-    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), input);
+    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), input, options);
 
   // Event wakes have a run summary of their own and never consume cadence checkpoints.
   let preflight: Awaited<ReturnType<typeof preflightCadence>> | undefined;
@@ -351,12 +352,12 @@ async function runWakeSession(input: {
   const { getSessionManager } = await import('../infra/sessionManager');
   const sessionManager = getSessionManager();
   const recordDecision = (value: Parameters<typeof recordWakeDecision>[4]) =>
-    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), value);
+    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), value, options ?? resume?.recovery);
   const firstWeekCheckin = !!input.firstWeekPrompt || !!resume?.recovery.firstWeekCheckin;
   const finishRouting = beginReportRouting(session.id, roleId);
   return withRoleWakeAutomation({
     resuming: !!resume,
-    recovery: { startedAt: now.getTime(), executionId: options?.executionId,
+    recovery: { startedAt: now.getTime(), executionId: options?.executionId, wakeSource: options?.wakeSource, sourceSessionId: options?.sourceSessionId,
       checkpoint: preflight?.checkpoint, unreadable: preflight?.unreadable,
       externalSources: externalDelta?.section ? externalDelta.sourceNames : undefined,
       ...(firstWeekCheckin ? { firstWeekCheckin } : {}) },

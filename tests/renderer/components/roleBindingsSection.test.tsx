@@ -86,6 +86,8 @@ describe('RoleBindingsSection', () => {
     await waitFor(() => {
       expect(screen.getByTestId('role-binding-library-select')).toBeTruthy();
     });
+    expect(screen.getByRole('combobox', { name: '索引方式' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: '资料库条目' })).toBeTruthy();
 
     fireEvent.change(screen.getByTestId('role-binding-library-select'), { target: { value: 'lib_1' } });
     fireEvent.click(screen.getByTestId('role-binding-add-library'));

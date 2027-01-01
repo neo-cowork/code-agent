@@ -205,6 +205,20 @@ export const expertZh = {
     roleDetail: {
       roleWakeLabel: '角色唤醒',
       roleWakeWeeklyTitle: '过去 7 天',
+      idleWake: {
+        summary: {
+          one: '过去 7 天有 {count} 次空转唤醒（主要来源：{source}）',
+          other: '过去 7 天有 {count} 次空转唤醒（主要来源：{source}）',
+        },
+        sources: { schedule: '定时唤醒', event: '事件触发', unknown: '未记录' },
+        levels: { silent: '静默（不主动）', daily: '每日简报', realtime: '实时介入' },
+        currentSetting: '当前设置：{level}',
+        currentSettingWithCadence: '当前设置：{level}（{cadence}）',
+        action: '交给它处理',
+        scheduledReview: '按当前计划，你每天会定时唤醒不止一次。请发一张确认卡，提议改为每天只定时唤醒一次，写明调整前后的时间。如果只改打扰方式，请说明定时唤醒不变。',
+        prompt: '请根据这些空转记录评估你的主动唤醒频率。如果建议调整，请发一张确认卡，列出调整前后的节奏。',
+        approval: '等我在确认卡上批准后再改。保留其他设置。请用中文回复，沿用设置里的名称，用一两句纯文本说明建议或结果。',
+      },
       roleWakeWeeklyCounts: '查了 {wakes} 轮 · 报了 {reports} 条 · 压下重复 {suppressed} 条',
       roleWakeSkipped: '无新增跳过 {skipped} 次',
       roleWakeUnreadable: '巡检前未能读取全部来源，下次会再检查',
@@ -637,6 +651,20 @@ export const expertEn: typeof expertZh = {
     roleDetail: {
       roleWakeLabel: 'Role wake',
       roleWakeWeeklyTitle: 'Last 7 days',
+      idleWake: {
+        summary: {
+          one: '{count} idle wake in the last 7 days (primary source: {source})',
+          other: '{count} idle wakes in the last 7 days (primary source: {source})',
+        },
+        sources: { schedule: 'schedule', event: 'event trigger', unknown: 'unrecorded' },
+        levels: { silent: 'Silent', daily: 'Daily brief', realtime: 'Real-time' },
+        currentSetting: 'Current setting: {level}',
+        currentSettingWithCadence: 'Current setting: {level} ({cadence})',
+        action: 'Hand this to it',
+        scheduledReview: 'The current schedule wakes you more than once a day. Please send me a card proposing to schedule one wake per day. Show the old and new times. If only the interruption mode changes, say that the schedule stays the same.',
+        prompt: 'Please review your proactive wake cadence based on these idle wakes. If you recommend a change, send me a card showing both schedules.',
+        approval: 'Please wait for me to approve the confirmation card before making changes. Keep my other settings unchanged. Reply in English throughout, using one or two plain text sentences and the names in Settings.',
+      },
       roleWakeWeeklyCounts: 'Checked: {wakes} · Reported: {reports} · Duplicates withheld: {suppressed}',
       roleWakeSkipped: 'Skipped: {skipped} (no changes)',
       roleWakeUnreadable: 'Some sources could not be read before this run. They will be checked again.',

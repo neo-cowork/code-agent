@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Search, Users } from 'lucide-react';
 import type { ExpertRosterActivity, ExpertRosterActivityRequest } from '@shared/contract/expertThread';
+import type { RoleIdleWakeSummary } from '@shared/contract/roleAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { useI18n } from '../../../hooks/useI18n';
 import ipcService from '../../../services/ipcService';
-import { listRoles } from '../../../services/rolesClient';
+import { getRoleWakeFunnel, listRoles } from '../../../services/rolesClient';
 import { useAppStore } from '../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useRoleLabelsStore, useRoleName } from '../../../stores/roleLabelsStore';
@@ -48,6 +49,8 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   const roles = useRoleLabelsStore((state) => state.roles);
   const roleName = useRoleName(language);
   const [query, setQuery] = useState('');
+  const [idleWakes, setIdleWakes] = useState<Map<string, RoleIdleWakeSummary>>(new Map());
+
   const [hostActivity, setHostActivity] = useState<ExpertRosterActivity | null>(null);
   const [activityError, setActivityError] = useState(false);
   const [retryToken, bumpRetry] = useReducer((n: number) => n + 1, 0);
@@ -70,6 +73,26 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   useEffect(() => {
     // App normally warms this store. Mine also refreshes it after edits and restores.
     if (roles === null) void listRoles().catch((error) => logger.warn('Failed to load roster', { error: String(error) }));
+  }, [roles]);
+
+  useEffect(() => {
+    if (!roles) return;
+    let cancelled = false;
+    void Promise.all(roles.map(async ({ roleId }) => {
+      const funnel = await getRoleWakeFunnel(roleId).catch((error) => {
+        logger.warn('Failed to load idle wakes', { roleId, error: String(error) });
+        return undefined;
+      });
+      return [roleId, funnel?.idleWakes] as const;
+    })).then((summaries) => {
+      if (cancelled) return;
+      const next = new Map<string, RoleIdleWakeSummary>();
+      for (const [roleId, summary] of summaries) {
+        if (summary) next.set(roleId, summary);
+      }
+      setIdleWakes(next);
+    });
+    return () => { cancelled = true; };
   }, [roles]);
 
   // Track sessions whose live waiting state just cleared in the store so counts
@@ -233,6 +256,7 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
         quickLabel={t.expertHome.quick}
         copy={text}
         summary={summaries.get(roleId)}
+        idleWakes={idleWakes.get(roleId)}
         hideWaitingCount={activityError}
         expanded={expandedRoles.has(roleId)}
         showAll={showAllRoles.has(roleId)}

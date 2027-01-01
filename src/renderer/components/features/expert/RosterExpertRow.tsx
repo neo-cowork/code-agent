@@ -1,11 +1,12 @@
 import React from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { RolePanelEntry } from '@shared/contract/roleAssets';
+import type { RoleIdleWakeSummary, RolePanelEntry } from '@shared/contract/roleAssets';
 import type { Language } from '../../../i18n';
 import { getLocalizedSessionTitle } from '../../../utils/sessionPresentation';
 import { Badge } from '../../primitives/Badge';
 import { Button } from '../../primitives/Button';
 import { IconButton } from '../../primitives/IconButton';
+import { RoleIdleWakeInsight } from './RoleIdleWakeInsight';
 import { RoleAvatarTile } from './RoleAvatarTile';
 import { ROSTER_EXPANDED_LIMIT, type ExpertRosterSummary } from './rosterActivityModel';
 
@@ -32,6 +33,7 @@ export interface RosterExpertRowProps {
   quickLabel: string;
   copy: RosterRowCopy;
   summary?: ExpertRosterSummary;
+  idleWakes?: RoleIdleWakeSummary;
   hideWaitingCount?: boolean;
   expanded: boolean;
   showAll: boolean;
@@ -49,6 +51,7 @@ export function RosterExpertRow({
   quickLabel,
   copy,
   summary,
+  idleWakes,
   hideWaitingCount = false,
   expanded,
   showAll,
@@ -115,6 +118,7 @@ export function RosterExpertRow({
           />
         )}
       </div>
+      <RoleIdleWakeInsight roleId={roleId} summary={idleWakes} />
       {expanded && hasChats && (
         <div
           className="ml-12 mr-2 mb-2 flex flex-col gap-0.5 border-l border-zinc-800 pl-3"
