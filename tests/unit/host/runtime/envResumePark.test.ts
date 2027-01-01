@@ -6,7 +6,7 @@ vi.unmock('better-sqlite3');
 import * as continuation from '../../../../src/host/app/durableRunContinuation';
 import { harness, databasePorts } from './envResumeHarness';
 import { registerEnvResumeContinuer, armEnvResumeOnPark } from '../../../../src/host/runtime/envResumeWaiter';
-import { ENV_RESUME_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
+import { ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { assertRunEnvelope, withRunInterruptMetadata } from '../../../../src/shared/contract/durableRun';
 
@@ -51,6 +51,47 @@ describe('environment parks through production engine, finalizer, registry and c
     f.dump();
   });
 
+  it('resumes once for a grant at 300_000 ms without a second action', async () => {
+    const f = await setup();
+    let granted = false;
+    let probes = 0;
+    f.wire(async () => {
+      probes++;
+      return granted ? 'green' : 'red';
+    });
+    await f.park();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(f.counts().resumes).toBe(0);
+    granted = true;
+    f.green();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.counts().resumes).toBe(1);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(f.counts().resumes).toBe(1);
+    expect(probes).toBe(157);
+  });
+
+  it('slows after two minutes and times out at ten with manual Continue intact', async () => {
+    const f = await setup();
+    let probes = 0;
+    f.wire(async () => { probes++; return 'red'; });
+    await f.park();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(probes).toBe(120);
+    for (let minute = 2; minute < 10; minute++) {
+      const before = probes;
+      await vi.advanceTimersByTimeAsync(minute === 9 ? 59_999 : 60_000);
+      expect(probes - before).toBeLessThanOrEqual(13);
+      expect(probes - before).toBeGreaterThanOrEqual(11);
+    }
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(warn).toHaveBeenCalledWith('Environment auto-continue stopped', expect.objectContaining({ reason: 'timeout' }));
+    f.green();
+    await f.continueRun();
+    expect((await f.repository.get('env-run'))?.status).toBe('completed');
+  });
+
   it('never re-executes a sideEffect tool; the model receives an interrupted result', async () => {
     const f = await setup(true);
     f.wire(async () => 'red'); await f.park();
@@ -88,7 +129,7 @@ describe('environment parks through production engine, finalizer, registry and c
     expect(warn.mock.calls).toHaveLength(stopped);
     expect(f.counts().resumes).toBe(0);
     answered = true; f.green();
-    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_SLOW_INTERVAL_MS);
     await vi.waitFor(() => expect(f.counts()).toMatchObject({ executions: 2, resumes: 1 }));
     expect(await f.repository.get('env-run')).toMatchObject({ status: 'completed' });
     expect(warn.mock.calls).toHaveLength(stopped);
