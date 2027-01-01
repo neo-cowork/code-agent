@@ -3,7 +3,7 @@
 // 走 useMessageActionStore.sendPrompt 解耦发送通道，主循环按文本自路由到 ppt_edit/excel_edit。
 // 与 Phase 1 网页 LivePreviewFrame 的内联反馈框同一 UX。
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Send } from 'lucide-react';
 import { localityFeedbackBarCopy } from '../../i18n/localityFeedbackBar';
 import { useI18n } from '../../hooks/useI18n';
@@ -38,10 +38,13 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const sendPrompt = useMessageActionStore((s) => s.sendPrompt);
+  // state 要等下一次渲染才变，同一帧里的连按靠它挡。
+  const inFlight = useRef(false);
 
   const submit = useCallback(async () => {
     const feedback = text.trim();
-    if (!feedback || sending) return;
+    if (!feedback || inFlight.current) return;
+    inFlight.current = true;
     setSending(true);
     try {
       // 文本给模型读，锚点给写前 guard 对账（ADR-040）。renderer 只报它诚实知道的
@@ -50,13 +53,16 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
       const message = locator
         ? buildLocatorFeedbackMessage(locator, feedback, language)
         : buildLocalityFeedbackMessage(anchor, feedback, language);
-      await sendPrompt(message, { localityAnchor });
+      const delivery = await sendPrompt(message, { localityAnchor });
+      // 没送达就留着文字和选中位置，用户可以直接再发一次。
+      if (delivery?.outcome === 'failed') return;
       setText('');
       onSubmitted?.();
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
-  }, [text, sending, sendPrompt, anchor, locator, onSubmitted, language]);
+  }, [text, sendPrompt, anchor, locator, onSubmitted, language]);
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-badge-info/30 bg-cyan-500/[0.06] px-3 py-2">
@@ -72,7 +78,7 @@ export const LocalityFeedbackBar: React.FC<Props> = ({ anchor, locator, location
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               void submit();
             }

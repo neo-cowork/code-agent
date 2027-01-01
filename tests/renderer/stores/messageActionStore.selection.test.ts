@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { STARTUP_TIMEOUTS } from '../../../src/shared/constants';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import { useWorkbenchFocusStore } from '../../../src/renderer/stores/workbenchFocusStore';
+
+const actions = () => useMessageActionStore.getState();
+const element = (line: number, text: string) => ({
+  file: '/demo/src/Hero.tsx', relativeFile: 'src/Hero.tsx', line, column: 7, tag: 'button', text,
+  rect: { x: 0, y: 0, width: 90, height: 32 },
+});
+const sent = (line: number, text: string) => ({
+  location: { file: '/demo/src/Hero.tsx', line, column: 7 }, tag: 'button', text, rect: { x: 0, y: 0, width: 90, height: 32 },
+});
+let tabId = '';
+const choose = (value: ReturnType<typeof element> | null) => useAppStore.getState().setSelectedElement(tabId, value);
+const draft = () => actions().previewFeedback[tabId];
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+beforeEach(() => {
+  vi.useRealTimers();
+  useAppStore.setState({ previewTabs: [], activePreviewTabId: null, workbenchTabs: [], workbenchCollapsed: false, workbenchCollapsedByUser: false });
+  useAppStore.getState().openLivePreview('http://localhost:5173', 'dev-1');
+  tabId = useAppStore.getState().activePreviewTabId!;
+  useSessionStore.setState({ currentSessionId: 'session-a' });
+  useWorkbenchFocusStore.setState({ workbenchFocused: false });
+  useMessageActionStore.setState({ _send: null, _getMessages: null, _restoreComposer: null, previewFeedback: {}, undeliveredSelections: {} });
+  useToastStore.setState({ toasts: [] });
+  choose(element(42, 'Book'));
+  actions().setPreviewFeedbackText(tabId, '  make it blue ');
+});
+afterEach(() => vi.useRealTimers());
+
+describe('sendPrompt without a chat to send through', () => {
+  it('leaves focus mode, waits for the chat, then sends once', async () => {
+    useWorkbenchFocusStore.setState({ workbenchFocused: true });
+    const send = vi.fn(async () => ({ outcome: 'sent' as const }));
+    const result = actions().sendPrompt('hello');
+    expect(useWorkbenchFocusStore.getState().workbenchFocused).toBe(false);
+    expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+    actions().register(send, () => []);
+    await expect(result).resolves.toEqual({ outcome: 'sent' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a workbench that covers the chat without recording it as the user\'s choice', async () => {
+    const result = actions().sendPrompt('hello');
+    expect(useAppStore.getState().workbenchCollapsed).toBe(true);
+    expect(useAppStore.getState().workbenchCollapsedByUser).toBe(false);
+    actions().register(() => {}, () => []);
+    await expect(result).resolves.toEqual({ outcome: 'sent' });
+  });
+
+  it.each([true, false])('reports failure and restores the layout when the chat never comes (focus mode: %s)', async (focused) => {
+    vi.useFakeTimers();
+    useWorkbenchFocusStore.setState({ workbenchFocused: focused });
+    const result = actions().submitPreviewFeedback(tabId);
+    await vi.advanceTimersByTimeAsync(STARTUP_TIMEOUTS.RENDERER_WINDOW_READY);
+    await result;
+    expect(useWorkbenchFocusStore.getState().workbenchFocused).toBe(focused);
+    expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+    expect(draft()).toMatchObject({ text: '  make it blue ', sending: false });
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it('does not claim success when the chat leaves again before the send', async () => {
+    const send = vi.fn();
+    const result = actions().sendPrompt('hello');
+    actions().register(send, () => []);
+    actions().unregister();
+    await expect(result).resolves.toEqual({ outcome: 'failed' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing into another session opened while waiting', async () => {
+    const send = vi.fn();
+    const result = actions().sendPrompt('hello');
+    useSessionStore.setState({ currentSessionId: 'session-b' });
+    actions().register(send, () => []);
+    await expect(result).resolves.toEqual({ outcome: 'failed' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('leaves the workbench alone while a full page covers both', async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({ showLibraryPanel: true });
+    const result = actions().sendPrompt('hello');
+    expect(useAppStore.getState().workbenchCollapsed).toBe(false);
+    await vi.advanceTimersByTimeAsync(STARTUP_TIMEOUTS.RENDERER_WINDOW_READY);
+    await expect(result).resolves.toEqual({ outcome: 'failed' });
+    useAppStore.setState({ showLibraryPanel: false });
+  });
+});
+
+describe('Live Preview feedback', () => {
+  it('sends the trimmed text once with the element selected at that moment', async () => {
+    let accept = (_: { outcome: 'sent' }) => {};
+    const send = vi.fn(() => new Promise<{ outcome: 'sent' }>((resolve) => { accept = resolve; }));
+    actions().register(send, () => []);
+    const first = actions().submitPreviewFeedback(tabId);
+    choose(element(95, 'Hours'));
+    await actions().submitPreviewFeedback(tabId);
+    expect(draft()).toMatchObject({ text: '  make it blue ', sending: true });
+    accept({ outcome: 'sent' });
+    await first;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('make it blue', { clientMessageId: expect.any(String), livePreviewSelection: sent(42, 'Book') });
+    expect(draft()).toBeUndefined();
+  });
+
+  it.each([
+    ['a refusal', async () => ({ outcome: 'failed' as const })],
+    ['an error', async () => { throw new Error('boom'); }],
+  ])('keeps the text and selection after %s and retries as the same message', async (_name, fail) => {
+    const send = vi.fn(fail as () => Promise<{ outcome: 'failed' | 'sent' }>);
+    actions().register(send, () => []);
+    await actions().submitPreviewFeedback(tabId);
+    expect(draft()).toMatchObject({ text: '  make it blue ', sending: false });
+    expect(useAppStore.getState().previewTabs[0].selectedElement).toEqual(element(42, 'Book'));
+    send.mockImplementation(async () => ({ outcome: 'sent' }));
+    await actions().submitPreviewFeedback(tabId);
+    const ids = send.mock.calls.map((call) => (call as unknown as [string, { clientMessageId: string }])[1].clientMessageId);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+    expect(draft()).toBeUndefined();
+  });
+
+  it('starts a new message when the retry happens in another session', async () => {
+    const send = vi.fn(async (_content: string, _context?: { clientMessageId?: string }) => ({ outcome: 'failed' as const }));
+    actions().register(send, () => []);
+    await actions().submitPreviewFeedback(tabId);
+    useSessionStore.setState({ currentSessionId: 'session-b' });
+    await actions().submitPreviewFeedback(tabId);
+    expect(send.mock.calls[1][1]?.clientMessageId).not.toBe(send.mock.calls[0][1]?.clientMessageId);
+  });
+
+  it('clears the draft when the same message gets through from the chat instead', async () => {
+    actions().register(async () => ({ outcome: 'failed' }), () => []);
+    await actions().submitPreviewFeedback(tabId);
+    actions().settleSend('someone-else', { outcome: 'sent' });
+    expect(draft()).toBeDefined();
+    actions().settleSend(draft().clientMessageId!, { outcome: 'steered' });
+    expect(draft()).toBeUndefined();
+  });
+
+  it('keeps words typed after the failed attempt when that attempt gets through later', async () => {
+    const send = vi.fn(async (_content: string, _context?: { clientMessageId?: string }) => ({ outcome: 'failed' as const }));
+    actions().register(send, () => []);
+    await actions().submitPreviewFeedback(tabId);
+    const first = draft().clientMessageId!;
+    actions().setPreviewFeedbackText(tabId, 'make it green');
+    actions().settleSend(first, { outcome: 'sent' });
+    expect(draft()).toEqual({ text: 'make it green', sending: false });
+    await actions().submitPreviewFeedback(tabId);
+    expect(send.mock.calls[1][1]?.clientMessageId).not.toBe(first);
+  });
+
+  it('ignores blank text', async () => {
+    const send = vi.fn();
+    actions().register(send, () => []);
+    actions().setPreviewFeedbackText(tabId, '   ');
+    await actions().submitPreviewFeedback(tabId);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('which selection goes with a message', () => {
+  const composer = { workingDirectory: '/demo', livePreviewSelection: sent(95, 'Hours') };
+
+  it('uses the current one for a new message and the pinned one when the caller has it', () => {
+    expect(actions().resolveSendContext(composer, undefined)).toEqual(composer);
+    expect(actions().resolveSendContext(composer, { livePreviewSelection: sent(42, 'Book') })?.livePreviewSelection).toEqual(sent(42, 'Book'));
+    expect(actions().resolveSendContext(composer, { livePreviewSelection: null })).toEqual({ workingDirectory: '/demo' });
+  });
+
+  it('retries with the one the message was written about, or none', () => {
+    actions().settleSend('message-1', { outcome: 'failed' }, sent(42, 'Book'));
+    expect(actions().resolveSendContext(composer, { clientMessageId: 'message-1' })?.livePreviewSelection).toEqual(sent(42, 'Book'));
+    expect(actions().resolveSendContext(composer, { clientMessageId: 'message-2' })).toEqual({ workingDirectory: '/demo' });
+    actions().settleSend('message-1', { outcome: 'sent' }, sent(42, 'Book'));
+    expect(actions().undeliveredSelections).toEqual({});
+  });
+
+  it('keeps the locality anchor and leaves an empty context empty', () => {
+    const localityAnchor = { kind: 'slide', filePath: '/demo/deck.pptx', slideIndex: 1 } as never;
+    expect(actions().resolveSendContext(undefined, { localityAnchor })).toEqual({ localityAnchor });
+    expect(actions().resolveSendContext(undefined, undefined)).toBeUndefined();
+  });
+});

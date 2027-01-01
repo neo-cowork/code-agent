@@ -189,24 +189,13 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
   const [refreshNonce, setRefreshNonce] = useState(0);
   // V2-B TweakPanel 折叠状态（默认展开，让用户立刻看到能力）
   const [tweakCollapsed, setTweakCollapsed] = useState(false);
-  // 定点反馈：选中元素后内联留言。提交走聊天发送通道（sendPrompt），选区由
-  // composerStore.buildContext() → readActiveLivePreviewSelection() 随 envelope 自动带出，
-  // main 侧 workbenchTurnContext 注入 <live_preview_selection> 引导模型用 visual_edit 定向迭代。
-  const [feedbackText, setFeedbackText] = useState('');
-  const [feedbackSending, setFeedbackSending] = useState(false);
-  const sendPrompt = useMessageActionStore((s) => s.sendPrompt);
-
-  const handleSubmitFeedback = useCallback(async () => {
-    const text = feedbackText.trim();
-    if (!text || feedbackSending) return;
-    setFeedbackSending(true);
-    try {
-      await sendPrompt(text);
-      setFeedbackText('');
-    } finally {
-      setFeedbackSending(false);
-    }
-  }, [feedbackText, feedbackSending, sendPrompt]);
+  // 定点反馈：选中元素后内联留言。草稿和发送都在 messageActionStore：跳去源码会卸载本组件，
+  // 没送达的字要留得住。选区随 envelope 带出，main 侧 workbenchTurnContext 注入
+  // <live_preview_selection> 引导模型用 visual_edit 定向迭代。
+  const feedbackText = useMessageActionStore((s) => s.previewFeedback[tabId]?.text ?? '');
+  const feedbackSending = useMessageActionStore((s) => s.previewFeedback[tabId]?.sending ?? false);
+  const setFeedbackText = useMessageActionStore((s) => s.setPreviewFeedbackText);
+  const submitFeedback = useMessageActionStore((s) => s.submitPreviewFeedback);
 
   const iframeSrc = useMemo(() => {
     if (refreshNonce === 0) return devServerUrl;
@@ -221,9 +210,8 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
     setFrameLoaded(false);
     setFrameError(null);
     setRefreshNonce(0);
-    setSelectedElement(tabId, null);
-    setFeedbackText('');
-  }, [devServerUrl, tabId, setSelectedElement]);
+    // 不清选区和草稿：从源码页切回来会重新挂载，vg:ready 会让 bridge 重新高亮或报 stale。
+  }, [devServerUrl]);
 
   // 读当前页面生效的 CSP（Tauri 把 tauri.conf.json 的 csp 注入成 meta tag）
   useEffect(() => {
@@ -480,11 +468,12 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
             <input
               type="text"
               value={feedbackText}
-              onChange={(e) => setFeedbackText(e.target.value)}
+              onChange={(e) => setFeedbackText(tabId, e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                // 229：WebKit 在回车选词时 isComposing 已经是 false。
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();
-                  void handleSubmitFeedback();
+                  void submitFeedback(tabId);
                 }
               }}
               placeholder={t.livePreviewFrame.feedbackPlaceholder}
@@ -494,7 +483,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
             <Button
               size="sm"
               leftIcon={<Send className="h-full w-full" />}
-              onClick={() => void handleSubmitFeedback()}
+              onClick={() => void submitFeedback(tabId)}
               disabled={feedbackSending || !feedbackText.trim()}
               title={t.livePreviewFrame.sendFeedbackTitle}
             >
