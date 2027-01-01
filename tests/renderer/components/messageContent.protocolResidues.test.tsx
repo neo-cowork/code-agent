@@ -78,3 +78,42 @@ describe('MessageContent lone </think> (orphan closer)', () => {
     expect(html).not.toContain('think');
   });
 });
+
+describe('MessageContent first_wake_suggestions streaming hide', () => {
+  it('hides streaming unclosed and closed first_wake_suggestions fences without touching normal json blocks', () => {
+    const streamingUnclosed = [
+      '已连上你的日历，可以帮你整理今日安排。',
+      '```first_wake_suggestions',
+      '[{"title":"看今日日程","prompt":"汇总今天',
+    ].join('\n');
+
+    expect(filterSystemTags(streamingUnclosed)).toBe('已连上你的日历，可以帮你整理今日安排。');
+    const streamingHtml = renderToStaticMarkup(<MessageContent content={streamingUnclosed} isUser={false} isStreaming />);
+    expect(streamingHtml).toContain('已连上你的日历，可以帮你整理今日安排。');
+    expect(streamingHtml).not.toContain('first_wake_suggestions');
+    expect(streamingHtml).not.toContain('看今日日程');
+
+    const spacedUpperFence = [
+      '准备好了。',
+      '``` FIRST_WAKE_SUGGESTIONS',
+      '[{"title":"查待办","prompt":"列出今天待办"}]',
+      '```',
+    ].join('\n');
+    expect(filterSystemTags(spacedUpperFence)).toBe('准备好了。');
+
+    const normalJsonBlock = [
+      '以下是书目数据：',
+      '```json',
+      '[{"title":"三体","author":"刘慈欣"}]',
+      '```',
+    ].join('\n');
+    expect(filterSystemTags(normalJsonBlock)).toBe(normalJsonBlock);
+    const jsonHtml = renderToStaticMarkup(<MessageContent content={normalJsonBlock} isUser={false} isStreaming />);
+    expect(jsonHtml).toContain('三体');
+    expect(jsonHtml).toContain('刘慈欣');
+
+    const userQuoted = '```first_wake_suggestions\n[{"title":"t","prompt":"p"}]\n```';
+    const userHtml = renderToStaticMarkup(<MessageContent content={userQuoted} isUser />);
+    expect(userHtml).toContain('first_wake_suggestions');
+  });
+});

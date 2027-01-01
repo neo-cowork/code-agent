@@ -192,7 +192,13 @@ it('keeps the folded banner clickable through three parked decisions and withdra
         console.info('Native retract', JSON.stringify(retracts));
       }
     }
-    expect(posts()).toHaveLength(1);
+    // Policy A: live 4→3→2→1 same-ID banner updates, then retract on 0.
+    expect(posts().map(([, args]) => ({ id: args?.id, title: args?.title }))).toEqual([
+      { id: foldId, title: '4 approvals needed' },
+      { id: foldId, title: '3 approvals needed' },
+      { id: foldId, title: '2 approvals needed' },
+      { id: foldId, title: expect.any(String) },
+    ]);
   } finally {
     Object.defineProperty(process, 'platform', platform);
     island.drainPendingPermissions();

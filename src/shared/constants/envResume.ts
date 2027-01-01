@@ -2,7 +2,9 @@ import { MCP_TIMEOUTS } from './timeouts';
 
 /** Bounded passive environment polling (ADR-090 §8). */
 export const ENV_RESUME_POLL_INTERVAL_MS = 1_000;
-export const ENV_RESUME_TIMEOUT_MS = 120_000;
+export const ENV_RESUME_FAST_PHASE_MS = 120_000;
+export const ENV_RESUME_SLOW_INTERVAL_MS = 5_000;
+export const ENV_RESUME_TIMEOUT_MS = 600_000;
 /**
  * Bound on a single post-restart Calendar automatic recovery attempt after grant is confirmed.
  * Strictly below ENV_ASSIST_BRIDGE_TIMEOUT_MS (15s) so a stalled native calendar read transitions

@@ -20,7 +20,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { executePythonScript } from '../../utils/pythonBridge';
+import { executePythonScript, type PythonResult } from '../../utils/pythonBridge';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { xlwingsExecuteSchema as schema } from './xlwingsExecute.schema';
 
@@ -57,10 +57,7 @@ interface XlwingsParams {
   save?: boolean;
 }
 
-interface XlwingsResult {
-  success: boolean;
-  error?: string;
-  code?: string;
+interface XlwingsResult extends PythonResult {
   data?: unknown;
   message?: string;
   workbook?: string;
@@ -120,6 +117,7 @@ export async function executeXlwingsExecute(
       ctx.logger.warn('xlwings environment check failed', { error: env.error });
       return {
         ok: false,
+        userMessage: env.userMessage,
         error: env.error ? `Excel status check failed: ${env.error}` : 'Environment check failed',
       };
     }
@@ -186,7 +184,7 @@ export async function executeXlwingsExecute(
 
     if (!result.success) {
       ctx.logger.warn('xlwings operation failed', { operation, error: result.error });
-      return { ok: false, code: result.code, error: result.error || 'Excel operation failed' };
+      return { ok: false, code: result.code, userMessage: result.userMessage, error: result.error || 'Excel operation failed' };
     }
 
     let output = '';

@@ -400,9 +400,9 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
   return (
     <div
       data-schedule-confirm
-      className="mb-2 px-3 py-3 bg-indigo-500/10 border border-badge-accent/20 rounded-lg animate-fadeIn"
+      className="mb-2 flex max-h-[max(8.75rem,calc(100dvh-280px))] flex-col overflow-y-auto px-3 py-3 bg-indigo-500/10 border border-badge-accent/20 rounded-lg animate-fadeIn"
     >
-      <div className="flex items-start gap-2">
+      <div className="flex shrink-0 items-start gap-2">
         <Clock3 className="w-4 h-4 text-badge-accent shrink-0 mt-0.5" />
         <div className="flex-1 min-w-0">
           <div className="text-xs font-medium text-badge-accent">{labels.title}</div>
@@ -420,10 +420,9 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         />
       </div>
 
-      {/* 滚动区上限 40dvh：对话里建立的本地任务带「参考对话」一行时，默认内容约 314px，末尾是「在哪跑」
-          下拉框。原上限 30dvh 在 900 高的窗口里只有 270px，会把下拉框切在裁切边上。40dvh 在桌面默认窗口
-          1200×800 给 320px、900 高给 360px，默认内容不用滚动就整张露出；更矮的窗口里露出的也不比加这一行之前少。 */}
-      <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[40dvh] space-y-1.5 overflow-y-auto">
+      {/* 滚动区上限保持 40dvh（不靠放大高度糊弄）：底部开关与主操作按钮固定在滚动区外的 sticky footer，
+          内容区在 960×640 叠加日历预检横幅时独立滚动，footer 恒定可见且不被裁切。 */}
+      <div data-schedule-confirm-body className="mt-2.5 flex-1 min-h-[5.5rem] max-h-[40dvh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <div
             key={row.key}
@@ -442,16 +441,6 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
           <ScheduleConfirmConnectorPrecheck draft={draft} />
         )}
 
-        {onDraftChange && action.type === 'agent' && (
-          <CronChangeTracking
-            context={action.context}
-            disabled={confirming}
-            onChange={(context) => onDraftChange({
-              ...draft,
-              input: { ...draft.input, action: { ...action, context } },
-            })}
-          />
-        )}
         {/* 绑定了文件的任务只能在文件所在的这台电脑上跑，没有可选项，不放下拉框。 */}
         {onDraftChange && draft.input.schedule.type !== 'event' && !artifactRefresh && <label className="flex items-center gap-3 text-xs">
           <span className="shrink-0">{cc.executionLocationTitle}</span>
@@ -602,33 +591,48 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
           <CronPreapprovalReview review={preapproval} disabled={confirming} />
         </div>
       </div>
-      <div className="flex items-center justify-end gap-2 pt-2.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-schedule-confirm-cancel
-          onClick={onDismiss}
-          disabled={confirming}
-        >
-          {labels.cancel}
-        </Button>
-        <Button
-          type="button"
-          data-schedule-confirm-submit
-          size="sm"
-          onClick={() => {
-            if (preapproval.blocked) return;
-            void Promise.resolve(onConfirm(preapproval.confirmation)).then((saved) => {
-              if (saved === false) preapproval.refresh();
-            });
-          }}
-          loading={confirming}
-          disabled={Boolean(eventViolation) || groupNamedUnresolved || preapproval.blocked}
-          leftIcon={<Check className="h-3 w-3" />}
-        >
-          {labels.confirm}
-        </Button>
+      <div
+        data-schedule-confirm-footer
+        className="mt-2.5 shrink-0 space-y-2.5 border-t border-badge-accent/15 pt-2.5"
+      >
+        {onDraftChange && action.type === 'agent' && (
+          <CronChangeTracking
+            context={action.context}
+            disabled={confirming}
+            onChange={(context) => onDraftChange({
+              ...draft,
+              input: { ...draft.input, action: { ...action, context } },
+            })}
+          />
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-schedule-confirm-cancel
+            onClick={onDismiss}
+            disabled={confirming}
+          >
+            {labels.cancel}
+          </Button>
+          <Button
+            type="button"
+            data-schedule-confirm-submit
+            size="sm"
+            onClick={() => {
+              if (preapproval.blocked) return;
+              void Promise.resolve(onConfirm(preapproval.confirmation)).then((saved) => {
+                if (saved === false) preapproval.refresh();
+              });
+            }}
+            loading={confirming}
+            disabled={Boolean(eventViolation) || groupNamedUnresolved || preapproval.blocked}
+            leftIcon={<Check className="h-3 w-3" />}
+          >
+            {labels.confirm}
+          </Button>
+        </div>
       </div>
     </div>
   );

@@ -20,8 +20,8 @@ describe('resolved parked approval receipts (real SQLite)', () => {
       repo.append({ sessionId: 'run-2', toolName: 'Bash', summary: 'other', finalOutcome: 'allow', historyOutcome: 'ask-approved', reason: 'user', durationMs: 2, recordedAt: 500 });
 
       expect(projectResolvedParkedApprovals(repo.getBySession('run-1'))).toEqual([
-        { id: 1, decision: 'approved', summary: 'npm test', resolvedAt: 100 },
-        { id: 2, decision: 'rejected', summary: 'rm temp.log', resolvedAt: 200 },
+        { id: 1, decision: 'approved', toolName: 'Bash', summary: 'npm test', resolvedAt: 100 },
+        { id: 2, decision: 'rejected', toolName: 'Bash', summary: 'rm temp.log', resolvedAt: 200 },
       ]);
     } finally {
       db.close();

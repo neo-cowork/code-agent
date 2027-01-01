@@ -1,0 +1,488 @@
+3ebb299f0bf6044cf6f9550d723f0e2618df8f5e
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:14:26.078Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:14:26.079Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:14:26.080Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:14:26.081Z DEBUG [ConfigService]   - .env
+2027-01-01T04:14:26.081Z DEBUG [ConfigService]   - .env
+2027-01-01T04:14:26.081Z DEBUG [ConfigService]   - .env
+2027-01-01T04:14:26.082Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:14:26.082Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-3xVgcL/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:14:26.089Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:14:38.112Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:14:38.112Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:14:40.610Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 17ms
+   → expected { success: true, data: { brave: '<length 1>' } } to match object { success: true, …(1) }
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 3ms
+   → expected { success: true, …(1) } to match object { success: true, …(1) }
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 1ms
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+AssertionError: expected { success: true, data: { brave: '<length 1>' } } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "<length 1>",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:479:53
+    477|     const key = '<length 9>'.slice(0, length);
+    478|     env.config.getServiceApiKey.mockImplementation(service => service …
+    479|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    480|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    481|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+AssertionError: expected { success: true, …(1) } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "<length 8>",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:479:53
+    477|     const key = '<length 9>'.slice(0, length);
+    478|     env.config.getServiceApiKey.mockImplementation(service => service …
+    479|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    480|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    481|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed | 42 skipped (45)
+   Start at  04:14:19
+   Duration  21.51s (transform 84%, import 16%)
+
+exit=1
+M 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:18:10Z
+i parent service action (Vitest only)
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secrets.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts -t rejects both
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:18:20.229Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:18:20.231Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:18:20.233Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:18:20.233Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:18:20.233Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T04:18:20.233Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:18:20.234Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:18:20.234Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-mWz98k/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:18:20.243Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:18:23.456Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:18:23.456Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:18:25.272Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement
+ × tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 156ms
+   → expected false to be true // Object.is equality
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage
+ × tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 285ms
+   → expected '{"success":true,"data":"<old fixture>' not to match /neo|test|secret|7f3a91/
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/unit/ipc/settings.secretUse.ipc.test.ts:143:60
+    141|   const bodies = [await domain.text(), await legacy.text()];
+    142|   for (const fragment of [...key.split('-'), ...code.split('-')]) {
+    143|     expect(bodies.every(body => !body.includes(fragment))).toBe(true);
+       |                                                            ^
+    144|   }
+    145|   expect(JSON.parse(bodies[0])).toEqual({
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host
+AssertionError: expected '{"success":true,"data":"<old fixture>' not to match /neo|test|secret|7f3a91/
+
+- Expected:
+/neo|test|secret|7f3a91/
+
++ Received:
+"{\"success\":true,\"data\":\"<old fixture>\"}"
+
+ ❯ tests/unit/ipc/settings.secrets.ipc.test.ts:70:24
+     68|     const responses = [await domain.text(), await legacy.text()];
+     69|     for (const body of responses) {
+     70|       expect(body).not.toMatch(/neo|test|secret|7f3a91/);
+       |                        ^
+     71|     }
+     72|     expect(JSON.parse(responses[0])).toEqual({
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 3 skipped (5)
+   Start at  04:18:13
+   Duration  11.97s (import 47%, transform 43%, setup 7%, tests 2%)
+
+exit=1
+ii short key
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.domain.ipc.test.ts -t masks a
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:18:34.255Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:18:34.260Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:18:34.261Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:18:34.261Z DEBUG [ConfigService]   - .env
+2027-01-01T04:18:34.262Z DEBUG [ConfigService]   - .env
+2027-01-01T04:18:34.262Z DEBUG [ConfigService]   - .env
+2027-01-01T04:18:34.262Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:18:34.262Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-EEefQT/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:18:34.272Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:18:40.038Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:18:40.038Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:18:41.858Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 29ms
+   → expected { success: true, data: { brave: '<length 1>' } } to match object { success: true, …(1) }
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 5ms
+   → expected { success: true, …(1) } to match object { success: true, …(1) }
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 1ms
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+AssertionError: expected { success: true, data: { brave: '<length 1>' } } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "<length 1>",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:479:53
+    477|     const key = '<length 9>'.slice(0, length);
+    478|     env.config.getServiceApiKey.mockImplementation(service => service …
+    479|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    480|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    481|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+AssertionError: expected { success: true, …(1) } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "<length 8>",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:479:53
+    477|     const key = '<length 9>'.slice(0, length);
+    478|     env.config.getServiceApiKey.mockImplementation(service => service …
+    479|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    480|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    481|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed | 42 skipped (45)
+   Start at  04:18:28
+   Duration  13.97s (transform 52%, import 47%)
+
+exit=1
+iii constant token
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secretUse.ipc.test.ts -t current saved Bearer
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+[CronService] Shutdown complete
+
+ × tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 2917ms
+   → expected false to be true // Object.is equality
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/unit/ipc/settings.secretUse.ipc.test.ts:111:84
+    109|       expect(calls.filter(([url]) => url === baseUrl + '/api/cron/run'…
+    110|       for (const [, init] of calls) {
+    111|         expect(new Headers(init.headers).get('Authorization') === `Bea…
+       |                                                                                    ^
+    112|       }
+    113|     }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 skipped (4)
+   Start at  04:18:43
+   Duration  13.05s (transform 40%, import 37%, tests 23%)
+
+exit=1
+restored
++ git diff --exit-code HEAD -- src/host/ipc/settings.ipc.ts src/shared/ipc/schemas/settings.ts src/host/cron/cronService.ts
+exit=0
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secrets.ipc.test.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:19:07.378Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:19:07.383Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:19:07.389Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:19:07.392Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:19:07.393Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T04:19:07.393Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:19:07.393Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:19:07.393Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-7KcskL/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:19:07.400Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:19:11.619Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:19:11.620Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:19:13.003Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 111ms
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:19:14.769Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:19:14.770Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:19:14.771Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:19:14.771Z DEBUG [ConfigService]   - .env
+2027-01-01T04:19:14.771Z DEBUG [ConfigService]   - .env
+2027-01-01T04:19:14.771Z DEBUG [ConfigService]   - .env
+2027-01-01T04:19:14.771Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:19:14.771Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-7KcskL/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:19:14.776Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:19:16.650Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:19:16.651Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+[CronService] Shutdown complete
+
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 3569ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement 317ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 16ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage 20ms
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:19:17.638Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误 3ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER） 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message 0ms
+
+ Test Files  3 passed (3)
+      Tests  50 passed (50)
+   Start at  04:18:59
+   Duration  18.36s (transform 46%, import 41%, tests 12%, setup 1%)
+
+     Import  1401 modules were evaluated 3436 times · 14.01s total, 41% of tracked time
+             ~2.06s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0

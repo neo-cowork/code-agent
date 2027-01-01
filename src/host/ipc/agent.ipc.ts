@@ -16,7 +16,7 @@ import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { AgentSchemas, type AgentDomainRequest } from '../../shared/ipc/schemas/agent';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type { PermissionResponse } from '../../shared/contract';
-import type { PermissionDeliveryOutcome } from '../../shared/contract/permission';
+import type { PermissionHostReply } from '../../shared/contract/permission';
 import { getInboundPairingService } from '../channels/inboundPairingService';
 import type { AgentApplicationService, AppServiceRunOptions } from '../../shared/contract/appService';
 import type { ConversationEnvelope } from '../../shared/contract/conversationEnvelope';
@@ -109,7 +109,7 @@ async function handleCancel(
 async function handlePermissionResponse(
   getAppService: () => AgentApplicationService | null,
   payload: AgentPermissionResponseRequest
-): Promise<{ outcome: PermissionDeliveryOutcome | typeof CLOUD_CRON_APPROVAL_RETRY }> {
+): Promise<PermissionHostReply> {
   const cloudOutcome = await respondToCloudCronApproval(
     payload.requestId, payload.sessionId, payload.response, 'local-ui', payload.updatedArgs,
   );
@@ -120,9 +120,8 @@ async function handlePermissionResponse(
   }
   const appService = getAppService();
   if (!appService) throw new Error('Agent not initialized');
-  // outcome 回传给收件箱：'no_orchestrator'/'unknown_request' = 停车审批已失效转灰态
-  const outcome = appService.handlePermissionResponse(payload.requestId, payload.response, payload.sessionId, payload.updatedArgs);
-  return { outcome };
+  const outcome = await appService.handlePermissionResponse(payload.requestId, payload.response, payload.sessionId, payload.updatedArgs);
+  return typeof outcome === 'string' ? { outcome } : outcome;
 }
 
 interface InterruptPayload {
@@ -425,8 +424,8 @@ export function registerAgentHandlers(
   /** @deprecated Use IPC_DOMAINS.AGENT with action: 'permissionResponse' */
   ipcMain.handle(
     IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
-    async (_, requestId: string, response: PermissionResponse, sessionId?: string) => {
-      return handlePermissionResponse(getAppService, { requestId, response, sessionId });
+    async (_, requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => {
+      return handlePermissionResponse(getAppService, { requestId, response, sessionId, updatedArgs });
     }
   );
 

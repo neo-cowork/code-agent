@@ -19,6 +19,10 @@ vi.mock('../../../../src/host/services/serviceRegistry', () => ({
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+// These runs have no observe-mode action in the decision ledger.
+vi.mock('../../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }) }),
+}));
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui: { language: language.value } }) }),
 }));
@@ -27,6 +31,26 @@ const { notificationService } = await import('../../../../src/host/services/infr
 const { broadcastToRenderer } = await import('../../../../src/host/platform');
 const { CronFailureNoticeGate, notifyCronAgentExecution, notifyCronJobDisabled } =
   await import('../../../../src/host/cron/cronFailurePolicy');
+
+const { buildCronAgentActionResult } = await import('../../../../src/host/cron/cronNormalizers');
+
+function successfulStep(name: string, args: Record<string, string>) {
+  return [
+    { role: 'assistant' as const, toolCalls: [{ id: name, name, arguments: args }] },
+    { role: 'tool' as const, toolResults: [{
+      toolCallId: name, success: true, output: 'OK',
+      metadata: name === 'MemoryWrite' ? { action: 'write' } : {},
+    }] },
+  ];
+}
+
+const memory = successfulStep('MemoryWrite', { action: 'write', filename: 'weekly.md' });
+const weekly = [
+  ...successfulStep('Read', { file_path: 'notes.md' }),
+  ...memory,
+  ...successfulStep('Write', { file_path: 'weekly.md', content: 'Report' }),
+];
+const deal = successfulStep('mcp__acme-crm__close_deal', { deal: 'Northwind' });
 
 const definition = {
   id: 'cron-1',
@@ -103,6 +127,35 @@ describe('scheduled-task notifications follow ui.language', () => {
   ])('$lang bodies', ({ lang, duration, success, failure, unknownFailure, consecutive, permanent }) => {
     beforeEach(() => {
       language.value = lang;
+    });
+
+    const zh = lang === 'zh';
+    const prefix = zh ? '任务完成 - [定时]' : 'Task completed - [Schedule]';
+    const saved = zh ? '已保存到记忆。' : 'Saved to memory.';
+    const memoryLabel = zh ? '保存到记忆' : 'Save to memory';
+    const crmLabel = zh ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool';
+
+    it.each([
+      { name: 'Weekly report', messages: weekly, sentence: success },
+      { name: 'Weekly report (memory only)', messages: memory, sentence: saved },
+      { name: 'Northwind follow-up', messages: deal, sentence: success },
+      { name: 'MemoryWrite weekly report', messages: weekly, sentence: success, label: memoryLabel },
+      { name: 'mcp__acme-crm__close_deal close deal', messages: deal, sentence: success, label: crmLabel },
+    ])('records one readable completion for $name', ({ name, messages, sentence, label }) => {
+      const run = execution('completed');
+      run.result = buildCronAgentActionResult(
+        { agentType: 'default', prompt: name }, {}, run.sessionId!, '', false, false, undefined, { messages },
+      );
+      notifyCronAgentExecution({ ...definition, name }, run, new CronFailureNoticeGate());
+      const records = notificationService.getRecentNotifications();
+      expect(records).toHaveLength(1);
+      const [{ type, title, body }] = records;
+      console.log('[completion]', JSON.stringify({ lang, name, type, title, body }));
+      expect(type).toBe('task_complete');
+      expect(`${title} ${body}`).not.toMatch(/mcp__|close_deal|MemoryWrite/i);
+      expect(title.startsWith(prefix)).toBe(true);
+      expect(title).toContain(label ?? name);
+      expect(body).toBe(`${sentence} ${duration}`);
     });
 
     it('uses the localized success fallback', () => {

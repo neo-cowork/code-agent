@@ -100,7 +100,7 @@ describe('2026-12 model catalog refresh invariants', () => {
       tokens: 1_048_576,
       known: true,
     });
-    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro', 'openrouter')).toBe(393_216);
+    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro', 'openrouter')).toBe(384_000);
 
     // Direct DeepSeek models keep their direct catalog limits
     expect(resolveContextWindow('deepseek-flash', 'deepseek')).toEqual({
