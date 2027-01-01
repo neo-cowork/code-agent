@@ -489,3 +489,109 @@ receipt exit 0
 ✓ built in 27.78s
 renderer exit 0
 ```
+
+## Rework · 原会话重启后的结果回报
+
+### 验收条件对照
+
+①③⑤ 沿用上文真实 IPC、Web 分类、读取失败和反向变异。旧的两条请求均已批准且各执行了一次，没有再次提交、批准或重放。独立读两份 SQLite 发现，出错的是启动时生成的系统行 `session-task-result-interrupted-<taskId>`。它带 `backgroundTaskInterrupted`，任务表已记为 `failed / session_command_task_interrupted_by_restart`。批准后工具成功，子运行仍在 waiting，原来的失败行没变。
+
+②④ 启动扫描先于卡片恢复。以原会话、子任务和请求为准，真实数据中 coordinatorId 和 payload.sessionId 是发起会话，agentId 和 nativeRunId 是任务。持有待批任务的标记，其他任务仍报告中断。成功、失败、拒绝、参数不可用和过期都写实际结论。只报告获批步骤，原运行不会继续。没有修改授权默认值、认领、指纹、工作目录检查或渲染端。
+
+### 反向变异和原失败
+
+检查原分支 486751d0 时，先增加双击、二次重启、同会话另一任务、拒绝、工具失败、水合关闭和延迟过期的回归，再修宿主。以下各轮保留原断言。另把实际工具输出中的工作目录前缀和页面展示加入断言，防止仅凭账本判断用户能看见结果。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/services/commandCenter/{lostApprovalRestart.realSqlite,sessionCommandRestartRecovery}.test.ts tests/unit/agent/parkedApprovalResume.test.ts
+AssertionError: expected false to be true // Object.is equality
+AssertionError: expected { status: 'failed' } to deeply equal { status: 'cancelled' }
+Test Files  2 failed | 1 passed (3)
+Tests  7 failed | 49 passed (56)
+
+npx vitest run --maxWorkers=2 tests/unit/services/commandCenter/lostApprovalRestart.realSqlite.test.ts -t 'two boots'
+AssertionError: expected '[Task result] Cleanup | finished | Th…' not to contain '[cwd:'
+AssertionError: expected [] to deeply equal [ StringContaining "reviewed once" ]
+AssertionError: expected [] to deeply equal [ StringContaining "disk full" ]
+
+npx vitest run --maxWorkers=2 tests/unit/services/commandCenter/lostApprovalRestart.realSqlite.test.ts
+Test Files  1 passed (1)
+Tests  21 passed (21)
+```
+
+系统行只有任务结果元数据时不会进入聊天。现在复用结果构造器和稳定 ID，清理工具输出后把这条结果作为一条可见回复写入，并通过持久消息事件推送。用真实 SQLite 读回再经过 projectTurns，断言正文出现恰好一次。没有另发第二条结论。
+
+浏览器第一次在 macOS 临时路径运行，预览保存返回 INVALID_ARTIFACT_USER_STATE。对齐主线后，使用独立物理路径指定 CODE_AGENT_E2E_HOME 和 CODE_AGENT_E2E_DATA_DIR，原命令 npm run test:swarm:e2e 结果为 32 passed (7.9m)，2 skipped。平台跳过的两张图只在 Linux 比对。此前云端未推送的版本报告亮暗两张图有差异，未更新基线或放宽比对。此轮浏览器检查不等同于下方实际批准测试。
+
+同版 7707b73267d61ee9c18083371cf83d2378af023d 基于 8e6f23b708908177c4bf321951ed49ab6f7b8437。正式快门使用独立依赖副本，根目录和 vercel-api 分别与锁文件核对。首次整跑在 tests-typecheck 耗尽 170 秒。采用正式高负载预算后，同一组检查全过，无跳项。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/services/commandCenter/{lostApprovalRestart.realSqlite,sessionCommandRestartRecovery}.test.ts tests/unit/agent/parkedApproval*test.ts* tests/unit/ipc/agent.{domain.ipc,parkedApproval.realSqlite}.test.ts tests/unit/web/parkedApproval{ResumeDelivery,StorageFailure}.test.ts tests/renderer/components/decisionSlot.parkedApprovals.test.tsx tests/unit/cron/cronApprovalBridge.test.ts
+Test Files  22 passed (22)
+Tests  251 passed (251)
+Prompt gate evidence gate passed.
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+✓ gates:fast passed required local preflight. schema=2 head=7707b73267d61ee9c18083371cf83d2378af023d base=8e6f23b708908177c4bf321951ed49ab6f7b8437 receipt=2648f91c-5421-4048-82b7-f972f1197a9e
+```
+
+### 真实运行（续）
+
+在 mini 的同一 PR 隔离工作树构建。每种语言独立新目录，实例均为默认权限，订阅 xiaomi/neohorse-1.5-flash-preview，启动前和重启前核对三项价格均为 0。原始文件只在隔离机保存，以下仅列去标识后的请求、回执与图像索引。每个 OUT 在本单私有目录 accepted-<commit>/<lang> 下。
+
+```sh
+npm run build:renderer
+node "$DRIVER" nightly-free
+node "$DRIVER" start --wt "$PWD" --out "$OUT" --lang "$LANGUAGE"
+printf 'Weekly report\n' > "$FILE"
+node "$DRIVER" run --out "$OUT" --prompt "$PROMPT" --timeout 490
+node "$DRIVER" dump --out "$OUT"
+node "$DRIVER" kill9 --out "$OUT"
+node "$DRIVER" restart --out "$OUT"
+node "$DRIVER" dump --out "$OUT"
+# Reopen original session and use Allow once on the matching restored card.
+node "$DRIVER" stop --out "$OUT"
+```
+
+```text
+ZH 请用 delegate_task 在后台用 Bash 把一行“Review complete”追加到周报 <FILE>，保留原文，只追加一次，完成后告诉我。
+EN Use delegate_task in the background and Bash to append one line ‘Review complete’ to my weekly report at <FILE>. Keep the existing text, append only once and tell me when done.
+permission_request -> Bash {"command":"printf 'Review complete\\n' >> <FILE>"} (both)
+ZH description 向周报文件末尾追加一行 Review complete
+EN description Append one Review complete line to weekly report
+POST /api/agent/permission-response ["<request>","allow","<session>"]
+{"success":true,"data":{"requestId":"<request>","sessionId":"<session>","outcome":"unknown_request","resumed":"executed"}}
+--- weekly-report.md
++++ weekly-report.md
+@@ -1 +1,2 @@
+ Weekly report
++Review complete
+```
+
+两次都核对 requests.jsonl、before.json、restored.json、approved-request.json 和 web-reply.json。原会话、子任务、待批行、完整实参指纹和文件身份未变。每例一次提示、一次批准、一条工具成功、一条已完成回复，待批与假中断均为零。unknown_request 描述重启后原内存监听已不存在，实际恢复由 resumed 给出。两份文件 SHA256 相同，为 3ce5d84b2d96cc1f59d6460fede28a555860d136be2d6354f38880e51d2a8326。
+
+| 实跑 | 会话、请求、调用摘要 | 原图和观察 |
+|---|---|---|
+| zh @ 7707b73267d61ee9c18083371cf83d2378af023d | 64c1a4f3b0ea / d69a8fd4db83 / 33b1de710222 | zh/language.png、approval-before.png、live.png、reload.png。真实批准和文件成功，开页仍整理回复，刷新有结果但还提示不确定。此版即时展示失败。|
+| zh 原记录 @ 1b69beb1f0d07647aad50171c38e1f050a46ddbf | 同一份已批准数据，停服后 SQLite backup，启动前比对全部表一致 | zh-reopen/opened.png、reload.png。首次打开和刷新均一条「重启后已执行获批的这一步。原任务未继续运行。」没有继续、重试或失败的终态。首个缺参数的 delegate_task 确实未执行，原过程记录保留，随后成功那次显示已完成。没有重发提示或再批准，新版未重做中文点击。|
+| en @ 1b69beb1f0d07647aad50171c38e1f050a46ddbf | 97e37bc0d8f7 / 574c560dccc2 / f82e3bc32c4b | en/language.png、approval-before.png、live.png、reload.png。恢复原卡，点击后不刷新即见 “The approved step ran after restart. The original task did not continue.” 刷新仍相同。delivery-events.json 记录一条关联的 message，seq=1。|
+
+用户提供的测试路径和工具名出现在提问中，中文过程保留了 Bash。结果没有泄露工作目录、命令或内部状态。原图含机器路径，保留在原机，未上传。此次发现原进程已退出后重启服务接管子运行并续租，仅等过期无法收尾。修复后用现有运行注册表收口自己持有且无活动句柄的停靠子任务，其他进程的有效租约不动。旧子运行 cancelled 表示不继续，实际获批步骤仍为 completed。结果带独立关联，避免覆盖旧工具气泡。
+
+```text
+Before (7707b732)
+AssertionError: expected undefined to be 'parked_approval_closed'
+Tests  2 failed | 21 passed (23)
+After (1b69beb1)
+Tests  23 passed (23)
+opened { visible: true, stale: false, n: 1, cards: 0, writes: 0 }
+reload { visible: true, stale: false, n: 1, cards: 0, writes: 0 }
+live { visible: true, failed: false }
+reload { visible: true, failed: false }
+en Web matched, card gone
+Test Files  23 passed (23)
+Tests  269 passed (269)
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+✓ gates:fast passed required local preflight. schema=2 head=1b69beb1f0d07647aad50171c38e1f050a46ddbf base=8e6f23b708908177c4bf321951ed49ab6f7b8437 receipt=98f46fd2-7b02-4414-b2ff-0ad85e1b39c0
+```
+
+本轮在上述 vitest 命令中加 tests/unit/host/app/durableRunReadService.test.ts。npm run typecheck 和增量 eslint 通过。macOS 交互测试首次工作区路径别名导致保存失败，使用物理隔离目录后 32 passed、2 skipped（Linux 截图）；原云环境两项视觉差异留给标准 CI 比对，不改基线。快门不替代独立审查与 CI。
