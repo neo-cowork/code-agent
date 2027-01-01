@@ -11,6 +11,16 @@ bridge = runpy.run_path(str(Path(__file__).resolve().parents[5] / "scripts/xlwin
 
 
 class WorkbookOwnership(unittest.TestCase):
+    def test_no_open_workbook(self):
+        xw = SimpleNamespace(books=SimpleNamespace(active=None))
+        with patch.dict(sys.modules, {"xlwings": xw}):
+            for op in ("read_range", "write_range", "run_macro", "get_active_info", "list_sheets", "create_chart"):
+                with self.subTest(operation=op):
+                    self.assertEqual(bridge[op](), {
+                        "success": False, "code": "EXCEL_NO_OPEN_WORKBOOK",
+                        "error": "No workbook is open in Excel",
+                    })
+
     def exercise(self, already_open):
         target = Mock()
         target.name = "sales.xlsm"
