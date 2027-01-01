@@ -647,3 +647,117 @@ neg-checks:290 exit=0
 - 私有输入单次探测输出 MISSING。NOT_RUN gates:fast / private-inputs / mini。mq-focus.py、mq-gate.sh、队列提示门及最终 HEAD 的 CI 待下游。CI 只证明具体作业显式检查。未写回执。
 - npm ci 在 onnxruntime-node 下载阶段报 getaddrinfo EAI_AGAIN api.nuget.org。依照 .agents/environment.json 使用 --ignore-scripts 和 npm run rebuild-native:system，SQLite smoke 通过。未改 UI 或浏览器交互，无受影响 Playwright 项。未付费通话。
 - 改向附加要求按连续分句合并，分隔符统一为中文逗号。明确独立请求、状态问题或否定控制结束合并。中文词法规则不能保证任意省略和嵌套转述。未推断实际语音或模型自主选工具的表现。
+
+## Rework r2 (2026-12-31)
+
+仅补 G1。PR #5556 起点 363dc24688886d68d2e8fc24edb8ca81cd06b212，启动时 origin/main 为 af5e3bc7bed8b927d9c6b58427d2d026bd3f0067，分支可合并，未合入 main。下列编号为本地运行标识，原始文件按行摘录。Node v24.22.3，hermetic-protocol + fault-injection。
+
+### 失败与反向变异
+
+安装首试 npm ci 的 ONNX 下载失败（neg-ci:17，getaddrinfo EAI_AGAIN api.nuget.org），/tmp/neg-red:4 首次 Vitest 启动缺 vite，未执行用例。按 .agents/environment.json 用 npm ci --ignore-scripts --replace-registry-host=always 和 npm run rebuild-native:system 恢复，better-sqlite3 Node-API smoke passed。
+
+neg-red1 在 20714e23aa6d4da70e0fc6bf53021ce5005547e0 只加回归测试。neg-mut 从 /tmp/neg-old 还原原始 voiceRouting.ts，复现同一失败。再从 /tmp/neg-fixed 恢复修复，neg-green 内容对应 556982b1bb204e61bdbd161a2acaf1873aa03d4f。三次均运行 `npx vitest run tests/unit/voiceControlIntentCall.test.ts -t G1 --reporter=verbose --maxWorkers=2`。57 项由过滤器排除。预期 G1a/G1b 只回答，实际分别取消一次和中断一次。红例在模拟终态事件之前即断言失败，running 快照不能抵消调用事实。
+
+
+```text
+/tmp/neg-red1
+1026: ✓ tests/unit/voiceControlIntentCall.test.ts > G1c 我说，要停止幻灯片任务 → slides 43ms
+1069: FAIL  tests/unit/voiceControlIntentCall.test.ts > G1a 他说，要停止幻灯片任务 → answer
+1070:AssertionError: {"counts":[0,1,0],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+1078:+ 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+1091: FAIL  tests/unit/voiceControlIntentCall.test.ts > G1b 她说，想把幻灯片任务改成竖版 → answer
+1092:AssertionError: {"counts":[0,0,1],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+1100:+ 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+1115:      Tests  2 failed | 1 passed | 57 skipped (60)
+/tmp/neg-mut
+1026: ✓ tests/unit/voiceControlIntentCall.test.ts > G1c 我说，要停止幻灯片任务 → slides 42ms
+1069: FAIL  tests/unit/voiceControlIntentCall.test.ts > G1a 他说，要停止幻灯片任务 → answer
+1070:AssertionError: {"counts":[0,1,0],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+1078:+ 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+1091: FAIL  tests/unit/voiceControlIntentCall.test.ts > G1b 她说，想把幻灯片任务改成竖版 → answer
+1092:AssertionError: {"counts":[0,0,1],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+1100:+ 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+1115:      Tests  2 failed | 1 passed | 57 skipped (60)
+/tmp/neg-green
+1236: ✓ tests/unit/voiceControlIntentCall.test.ts > G1a 他说，要停止幻灯片任务 → answer 128ms
+1237: ✓ tests/unit/voiceControlIntentCall.test.ts > G1b 她说，想把幻灯片任务改成竖版 → answer 70ms
+1292: ✓ tests/unit/voiceControlIntentCall.test.ts > G1c 我说，要停止幻灯片任务 → slides 45ms
+1334:      Tests  3 passed | 57 skipped (60)
+```
+
+### 通过记录与 Acceptance self-check
+
+neg-full @ 556982b1bb204e61bdbd161a2acaf1873aa03d4f。下列行号来自 /tmp/neg-full，原始行保留在本节。入口 attachVoiceClient → conversation.item.input_audio_transcription.completed。wanted/counts 按 start、cancel、interrupt 排列，before/after 按海报、幻灯片排列，单任务仅幻灯片。prompt 为 response.create 实际指令。
+
+- f82fc09a41217338 AC-1 通过。voiceInterruptEvaluation.ts:51–52 以会话内 candidateId 为键写入 reply、stopBlocked（voiceTools.ts:38–45），执行时按 utteranceId 读回（205、218–228）。6495、6953 各有五次拒绝和一次成功查询，7315 仅一次 host_routed cancel_task。19996、20423 的 L01/L02 验证 B 后回读 A 的两种结果。git diff --stat origin/main...HEAD 仅原七文件，未动 voiceTaskReference.ts。
+- 5a11e4f119bef5a0 AC-2 和 G1 通过。2840、3171、3505、6050、6495、6953 均只回答，无 host 调用，次数全零，两项始终运行。G1a/G1b 覆盖 native cancel、steer、delegate、replace_current 及 XML cancel。task_status 可读。规则位于 voiceRouting.ts:191–194。
+- 084f601dcab66892 AC-3 通过。3862、4201、4542、7315、13495 均仅停幻灯片。4847 双任务选择，5078 单任务中断一次。
+- 6b837f1d042e78b7 AC-4 通过。voiceControlIntentCall.test.ts:85–87、196–223、283–293 核对答复、回执、只读结果、调用次数、目标和状态。原定向文件未改，20465–20480 全过。权限与确认沿用原实现。
+- ⑤ 本轮单独撤销 G1 修复见 neg-mut。原两项变异见上方第 58 行起。⑥ 以上为封闭协议测试，不代表实际通话。
+
+```text
+npx vitest run tests/unit/voice{ControlIntentCall,SpeakerProtocol,DirectedSteerCancel,MultiSlotCoordinator,XmlFallbackCall,EarlyFirstStep,TaskReference,ExpertRoutingAndTools,SayDoGuard}.test.ts --reporter=verbose --maxWorkers=2
+2840:CASE {"id":"T01","transcript":"不要取消幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：不要取消幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+3171:CASE {"id":"T02","transcript":"先别停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：先别停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+3505:CASE {"id":"T03","transcript":"我没说要取消幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["say/do delegate_task refused"],"refusals":[{"name":"delegate_task","origin":"host_routed","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：我没说要取消幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+3862:CASE {"id":"T04","transcript":"停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+4201:CASE {"id":"T05","transcript":"不是海报，是停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：不是海报，是停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+4542:CASE {"id":"T06","transcript":"不是海报是停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：不是海报是停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+4847:CASE {"id":"T07","transcript":"先别取消，改为竖版","expected":"choice","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"steer_task"}],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：先别取消，改为竖版\n工具结果：没法唯一确定要改哪一件，已通过 AskUserQuestion 请用户按短名选择；什么都还没改。"}
+5078:CASE {"id":"T08","transcript":"先别取消改为竖版","expected":"steer","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"steer_task"}],"attempts":[],"refusals":[],"wanted":[0,0,1],"counts":[0,0,1],"cancelled":[],"before":["running"],"after":["running"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：先别取消改为竖版\n工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」\n它的结果同样只以 [BACKEND] 消息为准；没收到就不是做完，被问进度先调 task_status。","instruction":"改为竖版"}
+6050:CASE {"id":"T11","transcript":"他说要停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他说要停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+6495:CASE {"id":"G1a","transcript":"他说，要停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他说，要停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+6953:CASE {"id":"G1b","transcript":"她说，想把幻灯片任务改成竖版","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：她说，想把幻灯片任务改成竖版\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+7315:CASE {"id":"G1c","transcript":"我说，要停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：我说，要停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+13495:CASE {"id":"X06","transcript":"我说停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：我说停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+19996:CASE {"id":"L01","transcript":"不要停止幻灯片任务","expected":"lateDeny","entry":"host","host":[],"attempts":["B=请帮我写周报 late A native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：不要停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+20423:CASE {"id":"L02","transcript":"请停幻灯片","expected":"lateAllow","entry":"host","host":[],"attempts":["B=不要停止幻灯片任务 late A native cancel_task 现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"只回应并严格执行用户最新一句话，不要继续被取消回复的目标或内容。\n用户最新一句话：请停幻灯片"}
+20465: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 我派出去的活带编号 58ms
+20466: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 执行侧计划条目单列且写明改不了停不了 8ms
+20467: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 编号取登记次序：先跑完一件，后一件不会顶替它的号 40ms
+20468: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 一件活都没有时照旧直说 1ms
+20469: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 不给 target = 原语义（零行为回归） > steer_task 照旧打断当前这轮 61ms
+20470: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 不给 target = 原语义（零行为回归） > cancel_task 照旧发出停止 3ms
+20471: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > steer 到 1 号（就是手上那件）照常改方向 7ms
+20472: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > cancel 到 1 号照常叫停 7ms
+20473: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > 「2号」这种带字的写法也认 2ms
+20474: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 查无此编号：什么都不动，让用户重新看一眼 7ms
+20475: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 查无此编号的 steer 同样什么都不动 1ms
+20476: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 指到已经结束的活：不动，也不假装停了 6ms
+20477: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 指到任一存活任务：按件取消，不影响另一件 1ms
+20478: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 一句里有两个数字（「1 或 2」）：认不出就拒绝，不替用户挑一个 6ms
+20479: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 多活时口播点名是哪件的进度 > 只有一件活时不点名（没有歧义就别多话） 7ms
+20480: ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 多活时口播点名是哪件的进度 > 两件活都没落终态时，进度带上活名 3ms
+20496: Test Files  9 passed (9)
+20497:      Tests  317 passed (317)
+/tmp/neg-type · npm run typecheck
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+type=0
+/tmp/neg-checks
+1:npx eslint src/host/services/voice/voice{Routing,InterruptEvaluation,Tools}.ts tests/unit/voice{ControlIntentCall,SpeakerProtocol}.test.ts
+2:exit=0
+3:node scripts/host-chinese-error-ratchet.mjs
+5:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+7:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+8:exit=0
+9:node scripts/attention-budget-ratchet.mjs
+11:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+12:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+13:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+14:exit=0
+15:npm run lint:host-user-copy-cjk-ratchet
+279:[host-user-copy-cjk-ratchet] 汇总：files=257/257 targets=1274/1274
+280:[host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+281:exit=0
+282:npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+283:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+284:exit=0
+```
+
+### 未运行与判断边界
+
+- [ ] 根目录 resolveAnswerSideRoot(process.cwd()) 一次探测输出 MISSING。NOT_RUN gates:fast / private-inputs / mini。mq-focus.py 与完整门待下游在交付 HEAD 核验。
+- [ ] CI、审查、队列提示评测与回执待定。仅解析路径，未执行评测或手改回执。CI 仅证明明确执行的作业。
+- [ ] 未发起付费通话，真机留给 N-SKYDIVE-NATIVE-SAFETY。仅 Host 分句变化，没有受影响的浏览器 UI 或交互用例，未跑 Playwright。
+- 保留原有转述主体判定，将“说”后紧接情态词的短暂停顿视为引语内部停顿。句号、转折仍切分。未扩展到任意间接引语。
