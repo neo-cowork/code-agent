@@ -73,19 +73,19 @@ static NSString *cellValue(id grid, NSString *address, BOOL selected) {
 
 typedef NS_ENUM(NSInteger, Match) { Other, Rounded, Same };
 
-// Excel may add grouping, a currency sign or zeros to what was typed, or hide
+// Excel may add grouping, a currency sign or zeros to a typed number, or hide
 // decimals. Any other difference, even a formula's own result, proves nothing.
 static Match compare(NSString *value, NSString *typed) {
-    NSCharacterSet *added = [NSCharacterSet characterSetWithCharactersInString:@", $€£¥￥"];
-    double number[2];
-    for (int i = 0; i < 2; ++i) {
-        NSScanner *scan = [NSScanner scannerWithString:[[i ? typed : value
-            componentsSeparatedByCharactersInSet:added] componentsJoinedByString:@""]];
-        if (![scan scanDouble:&number[i]] || !scan.atEnd) return [value isEqual:typed] ? Same : Other;
-    }
+    if ([value isEqual:typed]) return Same;
+    NSStringCompareOptions regex = NSRegularExpressionSearch;
+    if ([value rangeOfString:@"^ *-?[$€£¥￥]? ?([0-9]{1,3}(,[0-9]{3})+|[0-9]+)(\\.[0-9]+)? *\\z" options:regex].length)
+        value = [value stringByReplacingOccurrencesOfString:@"[, $€£¥￥]" withString:@"" options:regex range:NSMakeRange(0, value.length)];
+    for (NSString *plain in @[value, typed])
+        if (plain.length > 15 || ![plain rangeOfString:@"^-?([0-9]+\\.?[0-9]*|\\.[0-9]+)\\z" options:regex].length) return Other;
     NSRange point = [value rangeOfString:@"."];
+    double apart = fabs(value.doubleValue - typed.doubleValue);
     double hidden = pow(10, point.length ? -(double)(value.length - NSMaxRange(point)) : 0) / 2;
-    return number[0] == number[1] ? Same : fabs(number[0] - number[1]) <= hidden ? Rounded : Other;
+    return apart == 0 ? Same : apart <= hidden ? Rounded : Other;
 }
 
 typedef NS_ENUM(NSInteger, Outcome) { Unproven, Unchanged, Changed, Landed };

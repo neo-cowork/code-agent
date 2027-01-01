@@ -351,11 +351,15 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
       expect(refreshed.lines.join(' ')).not.toMatch(/E2|E3|80|81|85/);
       expect(shown('85', '80', order).reply).toMatchObject({ steps: [], gaps: [] });
       expect(shown('85', '85', order).reply).toMatchObject(clean);
+      expect(shown('8$5', '85', order).reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
     }
-    for (const [value, E2] of [['85', '85.00'], ['85', '¥ 85.00'], ['1234.5', '$1,234.50'], ['-3', '-3.0'], ['abc', 'abc']]) {
+    for (const [value, E2] of [['85', '85.00'], ['85', '¥ 85.00'], ['1234.5', '$1,234.50'], ['-3', '-3.0'],
+      ['.5', '0.50'], ['abc', 'abc'], ['8$5', '8$5'], ['$1,2', '$1,2']]) {
       expect(shown(value, E2, orders[0]).reply).toMatchObject({ steps: [{ ...cell, value }], gaps: [] });
     }
-    for (const [value, E2] of [['85', '85%'], ['85', '850'], ['85', ''], ['85', '#REF!'], ['abc', 'ABC'], ['=40+45', '85'], ['80.46', '80.5'], ['80.4', '80']]) {
+    for (const [value, E2] of [['85', '85%'], ['85', '850'], ['85', ''], ['85', '#REF!'], ['abc', 'ABC'], ['=40+45', '85'], ['80.46', '80.5'], ['80.4', '80'],
+      ['85', '8$5'], ['85', '8 5'], ['8 5', '85'], ['12', '1,2'], ['1,2', '12'], ['1234', '12,34'], ['85', '85$'], ['$85', '€85'],
+      ['85', '--85'], ['85\n', '85'], ['1234567890123456', '1234567890123457']]) {
       expect(shown(value, E2, orders[0]).reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
     }
     for (const value of ['81', '80.6', '80.0', 'abc', '=1']) {
@@ -414,6 +418,8 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     ['unproven edit', [editor, move], 'unfinished-entry'],
     ['cell without a reading', [editor, { ...grid, esc: true, cellFailure: 'AXCellForColumnAndRow' }, arrow], 'value-in-doubt'],
     ['cell refreshed after Esc', [editor, { ...grid, esc: true, cells: { E2: '81' } }, arrow], 'value-in-doubt'],
+    ['refreshed cell resembling the input', [{ ...editor, node: { ...editor.node, AXValue: '8$5' } },
+      { ...grid, esc: true, cells: { E2: '85' } }, arrow], 'value-in-doubt'],
     ['unreadable value', [{ ...editor, node: { ...editor.node, failure: 'AXValue' } }], 'value-in-doubt'],
   ] as const)('blocks trial and enabling after %s', async (_, events, reason) => {
     const { draft, input, session } = await synthesize([...events, ...save], [reason], [copy]);
