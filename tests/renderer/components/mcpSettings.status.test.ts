@@ -8,7 +8,8 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
-const { mockRunQuickAction, mockUseInChat } = vi.hoisted(() => ({
+const { mockLanguage, mockRunQuickAction, mockUseInChat } = vi.hoisted(() => ({
+  mockLanguage: { value: 'zh' as 'zh' | 'en' },
   mockRunQuickAction: vi.fn(),
   mockUseInChat: vi.fn(),
 }));
@@ -196,10 +197,11 @@ const serverStates = [
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
+  const { en } = await import('../../../src/renderer/i18n/en');
   return {
     useI18n: () => ({
-      t: zh,
-      language: 'zh',
+      t: mockLanguage.value === 'en' ? en : zh,
+      language: mockLanguage.value,
     }),
   };
 });
@@ -389,6 +391,7 @@ describe('MCPSettings status', () => {
 
   afterEach(() => {
     cleanup();
+    mockLanguage.value = 'zh';
     delete (window as unknown as { domainAPI?: unknown }).domainAPI;
     mockDomainInvoke.mockReset();
   });
@@ -400,8 +403,8 @@ describe('MCPSettings status', () => {
     expect(screen.getByRole('img', { name: 'GitHub' })).toBeTruthy();
     expect(html).toContain(mcpText.management.stats.overview.label);
     expect(html).toContain('github');
-    expect(html).toContain(`12${mcpText.management.countToolSuffix}`);
-    expect(html).toContain(`3${mcpText.management.countResourceSuffix}`);
+    expect(html).toContain(`12 ${mcpText.trustSummary.toolUnit}`);
+    expect(html).toContain(`3 ${mcpText.trustSummary.resourceUnit}`);
     expect(html).toContain(mcpText.trustSummary.approvalNotice);
     expect(html).toContain('查看 GitHub 详情');
     expect(html).not.toContain('Alma');
@@ -502,8 +505,8 @@ describe('MCPSettings status', () => {
     const githubCells = githubDot.closest('tr')!.querySelectorAll('td');
     expect(githubDot.className).toContain('bg-mark-success');
     expect(githubCells[1].querySelector('span')!.className).toContain('text-badge-success');
-    expect(githubCells[3].textContent).toContain(`12${mcpText.management.countToolSuffix}`);
-    expect(githubCells[3].textContent).toContain(`3${mcpText.management.countResourceSuffix}`);
+    expect(githubCells[3].textContent).toContain(`12 ${mcpText.trustSummary.toolUnit}`);
+    expect(githubCells[3].textContent).toContain(`3 ${mcpText.trustSummary.resourceUnit}`);
 
     // disabled + connected：同一判据下灰点、灰色徽章、计数位为破折号，与卡片徽章（已禁用）同判
     const disabledDot = screen.getByTestId('mcp-diagnostic-status-dot-memory-kv');
@@ -514,6 +517,36 @@ describe('MCPSettings status', () => {
     expect(disabledCells[3].textContent).toBe('—');
     expect(within(screen.getByTestId('mcp-connector-card-memory-kv'))
       .getByText(mcpText.grid.cardStatus.disabled, { exact: true })).toBeTruthy();
+  });
+
+  it.each([
+    ['en', 1, 1, '1 tool/1 resource'],
+    ['en', 2, 1, '2 tools/1 resource'],
+    ['en', 1, 0, '1 tool/0 resources'],
+    ['en', 26, 2, '26 tools/2 resources'],
+    ['zh', 1, 1, '1 工具/1 资源'],
+    ['zh', 26, 2, '26 工具/2 资源'],
+  ] as const)('runtime status row in %s counts %i tools and %i resources as "%s"', (language, toolCount, resourceCount, expected) => {
+    mockLanguage.value = language;
+    mcpServers = [{ ...connectedGithubServer, toolCount, resourceCount }];
+
+    render(React.createElement(MCPSettings));
+
+    expect(screen.getByTestId('mcp-diagnostic-row-github').querySelectorAll('td')[3].textContent).toBe(expected);
+  });
+
+  it.each([
+    ['en', 0, '1/1 enabled · 0 need attention'],
+    ['en', 1, '2/2 enabled · 1 needs attention'],
+    ['en', 2, '3/3 enabled · 2 need attention'],
+    ['zh', 1, '2/2 已启用 · 1 个需要处理'],
+  ] as const)('runtime status summary in %s agrees with %i servers needing attention', (language, attention, expected) => {
+    mockLanguage.value = language;
+    mcpServers = [connectedGithubServer, disconnectedSlackServer, authErrorTavilyServer].slice(0, attention + 1);
+
+    render(React.createElement(MCPSettings));
+
+    expect(screen.getByText(expected)).toBeTruthy();
   });
 
   it('a card switched to installing (connecting) is neither counted nor shown connected', async () => {
@@ -666,8 +699,8 @@ describe('MCPSettings status', () => {
     const html = document.body.innerHTML;
 
     // 未加载过就不存在计数：不显示误导性的「0 工具 / 0 资源」
-    expect(html).not.toContain(`0${mcpText.management.countToolSuffix}`);
-    expect(html).not.toContain(`0${mcpText.management.countResourceSuffix}`);
+    expect(html).not.toContain(`0 ${mcpText.trustSummary.toolUnit}`);
+    expect(html).not.toContain(`0 ${mcpText.trustSummary.resourceUnit}`);
     expect(html).not.toContain(mcpText.management.reconnect);
     expect(html).not.toContain(mcpText.management.reauthorize);
     expect(screen.queryByRole('img')).toBeNull();
