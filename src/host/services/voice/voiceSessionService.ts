@@ -533,26 +533,54 @@ async function connectAndBind(
       pendingHangupNearMiss = false;
     },
   });
+  // The utterance an unplayed early-stop line is waiting on. It outlives the line itself, so the
+  // queue reopens when the caller is done and not when the line is given up.
   let exactCandidateId: string | undefined;
-  const settleExactTurn = (candidateId: string, deadlineReached = false) => {
+  const settleExactTurn = (candidateId: string, end: 'silence' | 'final' | 'deadline') => {
     if (active?.id !== id || candidateId !== exactCandidateId || active.upstream.kind !== 'relay') return;
     const candidate = active.interruption.candidates.get(candidateId);
     if (!candidate) return;
-    // A judgeable final starts an asynchronous decision. A positive verdict
-    // interrupts immediately. Recheck non-interrupts after the judge budget.
-    if (candidate.judging && !deadlineReached) {
-      candidate.finalGraceTimer = setTimeout(() => settleExactTurn(candidateId), VOICE_INTERRUPT_JEV_TIMEOUT_MS);
-      return;
+    const interrupted = candidate.classification === 'true_interrupt' || candidate.responseRequested;
+    if (!interrupted && end !== 'deadline') {
+      // A late final can belong to the previous utterance. Never resume over an open VAD.
+      if (!candidate.speechStopped) return;
+      // Words were heard, so a pause is not noise. The final or the deadline decides.
+      if (end === 'silence' && candidate.latestTranscriptText && !candidate.finalReceived) return;
+      // A judgeable final starts an asynchronous decision. A positive verdict
+      // interrupts immediately. Recheck non-interrupts after the judge budget.
+      if (candidate.judging) {
+        candidate.finalGraceTimer = setTimeout(() => {
+          candidate.finalGraceTimer = undefined;
+          settleExactTurn(candidateId, 'final');
+        }, VOICE_INTERRUPT_JEV_TIMEOUT_MS);
+        return;
+      }
     }
+    // Resuming needs evidence that nobody is addressing Neo. Without a verdict the line is only shown.
+    const withheld = !interrupted && (end === 'deadline' || candidate.classification === 'unverified');
     const flight = active.narration.inFlight;
     if (flight?.exactPauseTimer) {
       clearTimeout(flight.exactPauseTimer);
       flight.exactPauseTimer = undefined;
+      flight.exactWithheld = withheld;
     }
-    exactCandidateId = undefined;
-    const interrupted = candidate.classification === 'true_interrupt' || candidate.responseRequested;
-    active.upstream.resolveExactSpeech?.(candidateId, interrupted);
-    if (!interrupted && active?.id === id) flushNarrationQueue(active);
+    // Nothing played, so whatever the caller is still saying is an ordinary turn.
+    if (end === 'deadline') candidate.assistantPlaying = false;
+    const callerDone = end !== 'deadline' || (candidate.speechStopped && !candidate.finalGraceTimer);
+    if (callerDone) exactCandidateId = undefined;
+    active.upstream.resolveExactSpeech?.(candidateId, interrupted || withheld);
+    if (!interrupted && callerDone && active?.id === id) flushNarrationQueue(active);
+  };
+  const holdExactLine = (candidateId: string) => {
+    if (active?.id !== id) return;
+    const flight = active.narration.inFlight;
+    const exactLine = (flight ?? active.narration.retryPending)?.narration.workItemId.endsWith(':early-stop');
+    if (exactLine || exactCandidateId) exactCandidateId = candidateId;
+    if (!flight || !exactLine) return;
+    // VAD can replace the candidate, but never extend the first edge's deadline.
+    flight.exactPauseTimer ??= setTimeout(() => {
+      if (exactCandidateId) settleExactTurn(exactCandidateId, 'deadline');
+    }, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
   };
   let upstream: VoiceTransportHandle;
   try {
@@ -591,14 +619,7 @@ async function connectAndBind(
             if (stale) clearFalseInterruptionWindow(stale);
             active.interruption.candidates.delete(oldest);
           }
-          const flight = active.narration.inFlight;
-          exactCandidateId = flight?.narration.workItemId.endsWith(':early-stop') ? candidateId : undefined;
-          if (flight && exactCandidateId) {
-            // VAD can replace the candidate, but never extend the first edge's deadline.
-            flight.exactPauseTimer ??= setTimeout(() => {
-              if (exactCandidateId) settleExactTurn(exactCandidateId, true);
-            }, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
-          }
+          holdExactLine(candidateId);
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
@@ -613,13 +634,15 @@ async function connectAndBind(
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;
-              if (active?.id !== id || candidate.decided) return;
-              candidate.emptyTextFallbackObserved = true;
-              evaluateInterrupt((session) => active?.id === session.id, active, '', 'partial', {
-                ...(candidateId ? { candidateId } : {}),
-                classificationSource: 'empty-text-fallback',
-              });
-              if (candidateId) settleExactTurn(candidateId);
+              if (active?.id !== id) return;
+              if (!candidate.decided) {
+                candidate.emptyTextFallbackObserved = true;
+                evaluateInterrupt((session) => active?.id === session.id, active, '', 'partial', {
+                  ...(candidateId ? { candidateId } : {}),
+                  classificationSource: 'empty-text-fallback',
+                });
+              }
+              if (candidateId) settleExactTurn(candidateId, 'silence');
             }, 1_200);
           }
         }
@@ -635,6 +658,11 @@ async function connectAndBind(
           : '';
         if (active?.id === id && event.type === 'response.created') {
           if (event.narrationId) recordNarrationResponse(narrationResponses, event.responseId, event.narrationId, active.narration.inFlight?.narration);
+          const talking = active.interruption.currentCandidateId;
+          if (event.narrationId?.endsWith(':early-stop') && talking && !active.interruption.candidates.get(talking)?.speechStopped) {
+            active.narration.userSpeaking = true;
+            holdExactLine(talking);
+          }
           else responseOrigins.created(event.responseId);
         }
         // R6：整条只有工具标签的助手字幕不上屏。流式期间按「累计到此刻」判，
@@ -655,7 +683,8 @@ async function connectAndBind(
             if (event.itemId && transcriptCandidate) transcriptCandidate.candidate.itemId ??= event.itemId;
             // Buffered speech is inaudible to the renderer. It still needs the
             // playback semantic gate (background vs. speech addressed to Neo).
-            if (transcriptCandidate && transcriptCandidate.candidateId === exactCandidateId) {
+            if (transcriptCandidate && transcriptCandidate.candidateId === exactCandidateId
+              && active.narration.inFlight?.exactPauseTimer) {
               transcriptCandidate.candidate.assistantPlaying = true;
             }
             if (!voiceQuestionConsumed) {
@@ -671,7 +700,7 @@ async function connectAndBind(
                 },
               });
             }
-            if (event.done && transcriptCandidate) settleExactTurn(transcriptCandidate.candidateId);
+            if (event.done && transcriptCandidate) settleExactTurn(transcriptCandidate.candidateId, 'final');
             if (event.done && event.itemId) {
               const candidate = findVoiceInterruptCandidateByItemId(active.interruption, event.itemId)?.candidate;
               const classification = candidate?.classification;

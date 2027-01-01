@@ -36,7 +36,7 @@ export class ExactSpeech {
   private deferredDone?: () => void;
 
   pause(candidateId: string, awaitingCreate: boolean) {
-    if (awaitingCreate || this.pending.size) this.pausedFor = candidateId;
+    if (awaitingCreate || this.pending.size || this.paused) this.pausedFor = candidateId;
   }
 
   get paused() { return this.pausedFor !== undefined; }

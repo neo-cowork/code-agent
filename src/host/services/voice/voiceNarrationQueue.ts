@@ -72,6 +72,8 @@ export interface NarrationState {
     rejectionCount: number;
     ackTimer: ReturnType<typeof setTimeout>;
     exactPauseTimer?: ReturnType<typeof setTimeout>;
+    /** The caller spoke over the held line and no verdict cleared it: caption only. */
+    exactWithheld?: boolean;
   } | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   retryPending: {
@@ -488,7 +490,9 @@ export function handleNarrationInjectionRejected(
     clearFlightTimers(failed);
     state.inFlight = null;
     state.spokenWorkItemIds.add(narration.workItemId);
-    return;
+    if (!failed.exactWithheld) return;
+    dropNarration(session, narration, 'exact_speech_withheld');
+    return narration.summary;
   }
   if (reason === 'exact_mismatch') {
     const count = mismatches.get(narration) ?? 0;

@@ -591,6 +591,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           const responseId = responseIdOf(event, 'legacy-response');
           const narrationId = pendingInjectionNarrationId;
           activeResponseId = responseId;
+          // The caller may have gone on talking before the line was even requested.
+          if (pendingExactLine && speechStartedAt && !speechStoppedAt) exact.pause(currentCandidateId, true);
           if (!exact.paused) armResponseProgressWatchdog(responseId);
           if (narrationId && pendingExactLine) {
             exact.bind(responseId, narrationId, pendingExactLine);
