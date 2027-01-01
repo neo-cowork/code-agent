@@ -395,7 +395,7 @@ describe('calendar perm_calendars park reuses the user approval once on continue
     expect(store.messages.some((m) => m.id.includes('|parked_reuse|'))).toBe(false);
   });
 
-  it('delayed grant after 157s (> 120s waiter window, within 600s TTL): production grant handler re-arms auto-resume ~1s later with 1 total approval', async () => {
+  it('delayed grant after 157s (past fast polling, within 600s TTL): production grant handler re-arms auto-resume ~1s later with 1 total approval', async () => {
     vi.useFakeTimers();
     const f = await setupCalendarAsk({ mode: 'real' });
     const parkedAt = Date.now();
@@ -404,7 +404,7 @@ describe('calendar perm_calendars park reuses the user approval once on continue
     expect(f.permissionRequests).toHaveLength(1);
     expect(f.connectorCalls()).toBe(1);
 
-    // Hold the probe red for 157 seconds (past the 120s ENV_RESUME_TIMEOUT_MS window, inside the 600s credential TTL).
+    // Hold the probe red for 157 seconds (inside both the 600s waiter window and the 600s credential TTL).
     await vi.advanceTimersByTimeAsync(157_000);
     expect(f.resumes()).toBe(0);
     expect(f.connectorCalls()).toBe(1);
