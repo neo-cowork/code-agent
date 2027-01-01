@@ -1,0 +1,163 @@
+# N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+基线 `origin/main` 为 `3ebb299f0bf6044cf6f9550d723f0e2618df8f5e`。本次 fetch 后新建分支。被测代码为 `022d008faa70ccc9d9e86a55a8518741f7f0af94`，Node v24.22.3，Linux x64。下表所有运行绑定此提交，只有修复前 P 使用基线加边界测试。运行 ID 为各文件首部的字母加 UTC 时间，P 用 mutation.txt:1 和 125。原件目录为 `docs/evidence/N-VERIFY-SECURITY-SECRETS-AND-DEPS/`。构建 B 的指纹见 settings-live.txt:17–18。
+
+## 验收条件对照
+
+### 通过
+
+|条款及档位|输入、预期和实测|运行及原件行号|
+|---|---|---|
+|① 0d4fbcc52431bda0 visual,flow,test · ①a hermetic-protocol|第二页面同令牌、模拟管理员，两旧读口只得 INVALID_ACTION 和 404。非管理员敏感操作拒绝，允许的个人设置仍能保存。secrets 1、dispatch 5、domain 45、settingsAccess 22、searchSettings 9 全过|S settings-tests.txt:1–2, 91–96, 175–196, 206–214, 251–259, 267|
+|①b hermetic-protocol|真实 HTTP、adminGuard、ConfigService、加密文件与 SQLite。cli 在导入前开启。模拟登录身份与外部 fetch/listInbox。每次替换后请求只带当次 Bearer，收件箱只收到当次 authCode。两拒绝体逐字匹配且无片段，三项非管理员请求均 FORBIDDEN，密文逐字不变。4/4，合计 86/86，退出 0|S settings-tests.txt:197–205, 258–267。断言 tests/unit/ipc/settings.secretUse.ipc.test.ts:70–168|
+|①c real-runtime|另一个 User-Agent 使用同一测试令牌。两次写入 200，Brave 状态有掩码。旧读分别 HTTP 200 INVALID_ACTION、404 Unknown channel。两个完整值各命中 0 次。退出 0|L settings-live.txt:82–92。邮件保存返回 null，实际取用由 ①b 证明|
+|①d real-runtime|Brave 第 7 张卡。中英文均从未配置到保存、替换，两次保存均 200，重载后状态分别 seed-one...、seed-two...。每张截图前验证卡片状态、掩码和正文不含两个完整值|L settings-live.txt:32–56, 57–81，截图索引见下|
+|② c056bce17aab31bf visual,test · ②a static-contract|安装前提先查三份 package.json，再于被测提交复核。manifest 与 lock 匹配，npm ls 退出 0，sharp 0.35.6、onnxruntime-node 1.31.1 → adm-zip 0.6.1。SDK 在指定范围无匹配，grep 退出 1。生产审计退出 0，全部级别 0|G deps-graph.txt:1–46|
+|②b hermetic-protocol + real-runtime|与 S 同时启动，12 文件 87/87，退出 0。图像 64 项，sharpRuntime 和 imageProcess 共 22 项替身，其余 42 项真实 sharp。语音 23 项替身，含缺失与抛错分支|D deps-tests.txt:1–146，逐例见 verbose 输出|
+|②c real-runtime|全零输入及状态、16 kHz，Silero V5 真实会话要求有限数。解析 1.31.1，输出 0.044262707233428955，退出 0。按两次下载失败后的验收分支采用此结果|R deps-runtime.txt:1–29|
+|③ 01361a2bc5856c00 visual,test · fault-injection|FB-5854 短值分支直接返回原值。现在 1、8 位仅返回三个点，9 位保留原前缀行为，三项全过。宿主 970 行，无新增导出。证据目录含六张原图和 sha256.txt|P mutation.txt:55–59,74–128 → S settings-tests.txt:91–93。src/host/ipc/settings.ipc.ts:420–424|
+|④ fault-injection|三个变异都触发预期失败，从备份恢复后差异为零，50/50 通过|M mutation.txt:129–488|
+|⑤ hermetic-protocol + real-runtime|已测页面不能从两个旧读口取回合成值，用户仍可替换，宿主按新值调用边界，图像处理及 VAD 推理通过。长密钥状态仍按约定公开前八位。结论限于被测接口和场景|S:200–205，L:32–92，D:138–146，R:26–29|
+
+### 失败与预期阴性
+
+- P 修复前 2 失败、1 通过，42 项被过滤。M 三轮分别 2、2、1 项预期失败，均退出 1。正式 S、D 和恢复运行无失败或跳过。
+- G deps-graph.txt:47–49 含开发依赖审计退出 1，低 9、中 29、高 43、严重 6，共 87。包名见原件。本单不升级开发依赖。
+- R deps-runtime.txt:30–38，按 WHISPER_DEFAULT_MODEL 的 URL 执行两次 curl，HTTP 403，均退出 22。FIFO 脚本执行一次，退出 2，缺 whisper-cli 和模型，未执行转录。
+
+### 未运行及待验
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini。C settings-tests.txt:268–269 单次探针 MISSING。下游须在交付 HEAD 上完成。
+- [ ] mini 专用 mq-focus.py、neo-realrun.mjs 及两份本机配方未运行。未在云端查找私有挂载。CI typecheck、全量 CI、独立评审和队列 prompt gate 待验，未假定其覆盖本机步骤。
+- [ ] Whisper FIFO、实体麦克风、打包与启动未验证。无 renderer 或交互代码改动，未跑 swarm 全套。实际页面验证见 L。
+
+## 真实运行
+
+B settings-live.txt:1–31 记录 npm run build:renderer 一次、npm run build:web、构建哈希及隔离启动命令。L:32–101 为同批动作和原始响应，L:102 起为 Playwright 与 HTTP 脚本。两个 Linux 实例分别通过 config.json 的 ui.language 初始化，均未注入服务密钥。跳过首次引导，Ctrl+, 对应 Linux 的设置快捷键。宿主使用本地 Web 测试管理员模式，未登录管理员账号。模型、供应商及路由均无，未发模型轮次，无重试提示。未启用自动批准，no cards were approved。
+
+UI naming defects: 中文 OpenAI 描述和英文说明出现内部工具名 `web_search`，首次引导显示 `codex-cli 0.172.0-alpha.2`。未见原始路径或其他内部状态。L:93–101 记录两个 PID 停止、两端口不再接受连接、活动 Chromium 为 0。
+
+|目标|初始|保存并重载|更换并重载|
+|---|---|---|---|
+|zh Brave|[需配密钥](zh-1-needed.png) L:37–38|[已配密钥](zh-2-saved.png) L:39–46|[更换后](zh-3-replaced.png) L:47–55|
+|en Brave|[Needs key](en-1-needed.png) L:62–63|[Key configured](en-2-saved.png) L:64–71|[Changed](en-3-replaced.png) L:72–80|
+
+SearchSettings.tsx:158,168,319 对应保存、写请求和掩码。enSettingsModels.ts:338–339 对应状态。页面正文检查在每次截图之前完成。
+
+## 反向变异
+
+P 在基线加边界测试后运行 `npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.domain.ipc.test.ts -t 'masks a'`。M 对三个文件先 cp 备份，逐轮从备份覆盖恢复。第一轮仅在 Vitest 环境恢复 f7bf78115a 父版本的服务读 handler、门、路由和 schema。第二轮还原短值回传，第三轮令 CronCloudRuntime 接收固定测试值。所有命令见 mutation.txt:131,210,339,381–383。首两行为修复前，其后为三轮负对照及恢复。
+
+```text
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments
+ FAIL  tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+AssertionError: expected false to be true // Object.is equality
+restored
++ git diff --exit-code HEAD -- src/host/ipc/settings.ipc.ts src/shared/ipc/schemas/settings.ts src/host/cron/cronService.ts
+exit=0
+ ✓ tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 111ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 3569ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 16ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 0ms
+ Test Files  3 passed (3)
+      Tests  50 passed (50)
+exit=0
+```
+
+## Acceptance self-check
+
+- [x] ① visual,flow,test，S 与 L 包含原始逐例结果、两页面请求、双语操作与终态。外部调度和 IMAP 均为测试替身。
+- [x] ② visual,test，G、D、R 为可查文本，图像断言在 D，真实 VAD 已运行。Whisper 例外见上。
+- [x] ③ visual,test，修复前后、六张未改动 PNG、备份还原结果及原始输出均入库。
+- [x] ④ 五项预期红，恢复 50 项绿。⑤ 结论仅限列出的证据。
+- [x] S 和 D 各用两个 worker 并行，完整命令均在第 2 行。C 的 typecheck、ESLint、两项棘轮和 tests/security 均退出 0。以下摘录 settings-tests.txt:268–307。
+
+```text
+C 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:54Z
+MISSING
++ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit=0
++ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit=0
++ npm run typecheck
+exit=0
++ npx eslint src/host/ipc/settings.ipc.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts
+exit=0
++ npx vitest run --maxWorkers=2 tests/security
+ Test Files  20 passed (20)
+      Tests  636 passed (636)
+exit=0
+```
+
+探针命令为 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`。未运行 `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/ipc tests/unit/ipc/settings.secretUse.ipc.test.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/ipc/settings.secrets.ipc.test.ts`。
+
+## 任务书缺什么、我假设了什么
+
+- 云端起点没有 node_modules 或共享链接。npm ci 首次安装在 onnxruntime-node 脚本报 `getaddrinfo EAI_AGAIN api.nuget.org` 后清除目录。用 `npm install --no-save --ignore-scripts --replace-registry-host=always --prefer-offline --no-audit` 恢复，随后 `npm run rebuild-native:system`。Web 初次缺 pty.node，Node 安装目录无 common.gypi，改用本机缓存的同版本头文件重建 node-pty。依赖声明、锁和工作流未改。
+- 调试时发现调度客户端构造时捕获 fetch，测试在构造前安装替身。Web 预跑遇到引导遮挡、服务尚未监听及重载监听过晚，最终等端口就绪并在导航前监听，全新隔离实例从空卡开始。两次 HTTP 保存后均实测重载。未触发任何模型对话。
+- 原始测试输出仅脱敏家目录、令牌与完整合成值，保留要求核对的掩码和断言。PATH 用 $PATH 表示，审计摘要去掉行末空格。构建只摘录命令及摘要。无环境转储、真实凭证、模型或 state.json。
+- `git diff --stat 022d008faa70ccc9d9e86a55a8518741f7f0af94 HEAD` 仅含此证据目录和云端要求的两个同名 Markdown 文件（docs/evidence 及 docs/prompt-changes），无代码变更。子目录运行 `sha256sum -c sha256.txt`，清单不含自身。
+- 提示无变化，解析路径见 settings-tests.txt:270–272。未运行 prompt gate，未写回执。
+
+## 逐套件定位
+
+以下按 verbose 输出列出通过数与首末通过行。各行含用例名和独立结果，断言见被测提交的同名路径。
+
+|运行|断言源文件|通过|原件行号|
+|---|---|---:|---|
+|S|tests/unit/ipc/settings.domain.ipc.test.ts|45|settings-tests.txt:60–104|
+|S|tests/unit/ipc/settingsAccess.ipc.test.ts|22|settings-tests.txt:175–196|
+|S|tests/unit/ipc/settings.secretUse.ipc.test.ts|4|settings-tests.txt:200–205|
+|S|tests/renderer/components/searchSettings.test.tsx|9|settings-tests.txt:201–212|
+|S|tests/unit/ipc/settings.secrets.ipc.test.ts|1|settings-tests.txt:251–251|
+|S|tests/unit/ipc/settings.dispatch.ipc.test.ts|5|settings-tests.txt:252–256|
+|D|tests/unit/tools/modules/network/imageProcess.test.ts|20|deps-tests.txt:6–31|
+|D|tests/unit/main/services/media/imageConsistency.test.ts|18|deps-tests.txt:22–43|
+|D|tests/unit/voiceSpeakerEmbedding.test.ts|12|deps-tests.txt:44–55|
+|D|tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts|6|deps-tests.txt:56–61|
+|D|tests/unit/ipc/desktop.audioVadThrow.chain.test.ts|1|deps-tests.txt:62–62|
+|D|tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts|5|deps-tests.txt:75–79|
+|D|tests/unit/agent/subagentResultImages.test.ts|6|deps-tests.txt:80–85|
+|D|tests/unit/services/screenshotPrivacyRedactor.test.ts|5|deps-tests.txt:118–122|
+|D|tests/unit/audioVadRuntimeShape.test.ts|2|deps-tests.txt:123–124|
+|D|tests/unit/services/desktop/desktopAudioCapture.x64.test.ts|2|deps-tests.txt:125–126|
+|D|tests/unit/runtime/sharpRuntime.test.ts|2|deps-tests.txt:127–128|
+|D|tests/unit/services/desktop/visionAnalysisService.prepare.test.ts|8|deps-tests.txt:129–136|
+
+## Original clauses
+
+- 0d4fbcc52431bda0 [①] visual,flow,test | "① 覆盖 N-FIX-SETTINGS-SERVICE-SECRETS-EXPOSED（PR#5136）：在最新 origin/main 跑 getServiceApiKey 与 SETTINGS_GET_INTEGRATION 管理员/页面令牌不返回明文秘密及非管理员权限回归测试，并做设置页状态展示/保存/替换的无头交互截图，归档可核对原始输出与截图"
+- c056bce17aab31bf [②] visual,test | "② 覆盖 N-DEPS-SECURITY-AUDIT-1129：在最新 origin/main 复核 sharp（^0.35.6）、onnxruntime-node（^1.31.1 / adm-zip 0.6.1）、@ui-tars/sdk 移除及 npm audit 0 高危漏洞，跑通 sharp 图片处理与 onnxruntime-node 语音/本地模型单测并归档原始输出"
+- 01361a2bc5856c00 [③] visual,test | "③ 若复验暴露任何真实回归缺陷则直接修复并补测；所有原始日志与截图归档到仓库可核对位置（不再放会被清的临时目录）"
+
+```text
+① Covers N-FIX-SETTINGS-SERVICE-SECRETS-EXPOSED (PR#5136): on the newest origin/main, run the regression tests showing that getServiceApiKey and SETTINGS_GET_INTEGRATION return no plaintext secret to an admin / page-token client, plus the non-admin permission tests; take headless interaction screenshots of the settings page showing status, saving and replacing; archive raw output and screenshots that can be checked.
+   ①a Existing tests, verbose reporter, full output in `settings-tests.txt`: `settings.secrets`, `settings.dispatch`, `settings.domain`, `settingsAccess` (all `tests/unit/ipc/*.ipc.test.ts`) and `tests/renderer/components/searchSettings.test.tsx`.
+   ①b New test, production entry `registerSettingsHandlers` behind `authMiddleware` and `createDomainRouter` (same harness as `settings.secrets.ipc.test.ts`), with the real `ConfigService` and real encrypted storage in a temporary `CODE_AGENT_DATA_DIR`. Set `CODE_AGENT_CLI_MODE=true` before importing so the system keychain is never used. Stub only the signed-in user, `fetch` and `listInbox`. Cases: (1) save a `neo-cron-cloud` key over HTTP, trigger a cloud job through `CronService.triggerJob`, and the request carries `Bearer <that key>`; replace it, and only the new one is sent; (2) save a mailbox integration over HTTP, run `list_messages` through `createMailboxConnector`, and `listInbox` receives that `authCode`; replace likewise; (3) with both stored, a second client gets neither value nor any fragment from the two removed reads; (4) a non-admin, through the real `adminGuard`, is refused on `setServiceApiKey`, `getAllServiceKeys` and `settings/set-integration`, and storage is unchanged.
+   ①c Live, raw responses in `settings-live.txt`: on the isolated instance save a Brave key and a mailbox integration holding only `authCode` (POST `/api/domain/settings/setServiceApiKey` with `{"payload":{"service":"brave","apiKey":"…"}}`; POST `/api/settings/set-integration` with `[{"integration":"mailbox","config":{"authCode":"…"}}]`). Show that both are stored before probing: the save responses, and the Brave status from `getAllServiceKeys`. Then, as a second client with the same token and another User-Agent, POST `/api/domain/settings/getServiceApiKey` with `{"payload":{"service":"brave"}}` and `/api/settings/get-integration` with `["mailbox"]`. Paste status and body of each and a search count of 0 for both values.
+   ①d Live, settings page, one zh and one en instance, clicks only: open Settings (Cmd+,) → 「模型与能力」 / "Models & capabilities" → 「搜索源」 / "Search sources" → the Brave card. Screenshot 1: 「需配密钥」 / "Needs key". Type a value starting `seed-one`, press 「保存密钥」 / "Save key", reload. Screenshot 2: 「已配密钥」 / "Key configured" and `seed-one...`. Press 「更换」 / "Change", type a value starting `seed-two`, save, reload. Screenshot 3: `seed-two...`. Path proof: `handleSaveKey` in `SearchSettings.tsx` — two `setServiceApiKey` responses, and a `getAllServiceKeys` response after each reload that matches the screen. Print the visibility assertion before each screenshot and check that neither full value is in the page text.
+   Anchors: `grep -rF -e 'const handleSaveKey = async' -- 'src/renderer/components/features/settings/tabs/SearchSettings.tsx'`, `grep -rF -e 'search-key-masked-' -- 'src/renderer/components/features/settings/tabs/SearchSettings.tsx'`, `grep -rF -e "required: 'Needs key'" -- 'src/renderer/i18n/enSettingsModels.ts'`.
+② Covers N-DEPS-SECURITY-AUDIT-1129: on the newest origin/main, re-check sharp (^0.35.6), onnxruntime-node (^1.31.1 / adm-zip 0.6.1), the removal of @ui-tars/sdk and npm audit with 0 high-severity findings; run the sharp image-processing and onnxruntime-node voice / local-model unit tests to green and archive the raw output.
+   ②a `deps-graph.txt`: the three installed versions read from `node_modules/<name>/package.json`; `npm ls sharp onnxruntime-node adm-zip --all`; the `@ui-tars/sdk` search over `package.json package-lock.json src scripts tests` (no match, exit 1); `npm audit --omit=dev --json --registry=https://registry.npmjs.org` with its exit code and severity counts, which must show 0 high and 0 critical; the same without `--omit=dev`, counts and package names only. A failed request or missing counts is not zero. A new production advisory outside these three packages is recorded with its name and link and reported as the gap.
+   ②b `deps-tests.txt`, verbose. Image: `tests/unit/runtime/sharpRuntime.test.ts`, `tests/unit/tools/modules/network/imageProcess.test.ts`, `tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts`, `tests/unit/services/desktop/visionAnalysisService.prepare.test.ts`, `tests/unit/services/screenshotPrivacyRedactor.test.ts`, `tests/unit/main/services/media/imageConsistency.test.ts`, `tests/unit/agent/subagentResultImages.test.ts` (the first two use a stand-in sharp, the rest the real one). Voice: `tests/unit/audioVadRuntimeShape.test.ts`, `tests/unit/voiceSpeakerEmbedding.test.ts`, `tests/unit/services/desktop/desktopAudioCapture.x64.test.ts`, `tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts`, `tests/unit/ipc/desktop.audioVadThrow.chain.test.ts`.
+   ②c `deps-runtime.txt`, real runtime: from a temporary script, load `loadVadRuntime` as the acceptance script does, print the resolved onnxruntime-node version, create a session from the returned model and run one inference (`input` float32 [1,512], `state` float32 [2,1,128], `sr` int64 16000); print the numeric result. Then run `PATH=/opt/homebrew/bin:$PATH CODE_AGENT_HOME=<assets> npx tsx scripts/acceptance/voice-fifo-vad-whisper-real.ts` once. It needs `<assets>/.cache/whisper/ggml-small-q5_1.bin` (190 MB; `url` and `sha256` are in `WHISPER_DEFAULT_MODEL`, `src/shared/constants/voice.ts`; keep it under `~/work/out`, never commit it). If the download fails twice, record that and rely on the inference result.
+③ If the recheck exposes any real regression, fix it directly and add a test; all raw logs and screenshots are archived where they can be checked in the repository (no longer in a temporary folder that gets cleaned).
+   Includes the short-key fix from To do 1: paste the failing case before the fix and the passing one after. For anything else, show the failure and its cause first, then make the smallest fix. Network, registry and download failures are not regressions.
+④ Reverse mutation, from backup copies, raw red lines in `mutation.txt` and under `## 反向变异`: (i) put the removed `getServiceApiKey` action back (handler, route and schema entry, as in the parent of f7bf78115a) → `settings.secrets.ipc.test.ts` and case (3) go red; (ii) undo the short-key fix → its new case goes red; (iii) make `CronCloudRuntime` receive a fixed token instead of the saved one → case (1) goes red. Restore from the backup (not `git checkout -- <file>`) and paste green.
+⑤ Expected gain: another page holding the token cannot read any saved key or integration secret, while the user can still see, save and replace keys that Neo then really uses, and image and voice features run on the patched libraries — proven by ①b–①d and ②c, with originals committed to the repository.
+```
