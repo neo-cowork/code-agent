@@ -1,3 +1,4 @@
+import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen } from './voiceWebDestination';
@@ -136,6 +137,36 @@ export interface VoiceControl {
   steerInstruction?: string;
   status: boolean;
   hasControl: boolean;
+}
+
+// Only one call can be active. Relay turn IDs restart at zero on reconnect.
+// Keep no transcript or strong reference to an ended session.
+type ControlPolicy = Pick<VoiceControl, 'reply' | 'stopBlocked'>;
+const policies = new Map<string | undefined, ControlPolicy>();
+let owner: WeakRef<ActiveSession> | undefined;
+let live: ((session: ActiveSession) => boolean) | undefined;
+
+export function rememberVoiceControl(
+  session: ActiveSession,
+  isSessionLive: (session: ActiveSession) => boolean,
+  id: string | undefined,
+  { reply, stopBlocked }: ControlPolicy,
+): void {
+  if (!isSessionLive(session)) return;
+  if (owner?.deref() !== session) {
+    policies.clear();
+    owner = new WeakRef(session);
+    live = isSessionLive;
+  }
+  policies.delete(undefined);
+  policies.delete(id);
+  policies.set(id, { reply, stopBlocked });
+  if (policies.size > 32) policies.delete(policies.keys().next().value);
+}
+
+export function voiceControlForTurn(utteranceId?: string): ControlPolicy | undefined {
+  const session = owner?.deref();
+  return session && live?.(session) ? policies.get(utteranceId) : undefined;
 }
 
 const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;

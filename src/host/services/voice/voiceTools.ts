@@ -15,35 +15,9 @@
 import type { VoiceToolCallOrigin, VoiceToolDefinition } from '../../../shared/contract/voice';
 import { normalizeSpokenFileName } from '../../../shared/utils/normalizeSpokenFileName';
 import { createLogger } from '../infra/logger';
-import type { ActiveSession } from './voiceSessionTypes';
-import { voiceControlReply, type VoiceControl } from './voiceRouting';
+import { voiceControlReply, voiceControlForTurn } from './voiceRouting';
 import { dispatchVoiceIntent } from './voiceAgentCoordinator';
 import type { VoiceIntent } from './voiceDispatchTypes';
-
-// Only one call can be active. Relay turn IDs restart at zero on reconnect.
-// Keep no transcript or strong reference to an ended session.
-type ControlPolicy = Pick<VoiceControl, 'reply' | 'stopBlocked'>;
-const policies = new Map<string | undefined, ControlPolicy>();
-let owner: WeakRef<ActiveSession> | undefined;
-let live: ((session: ActiveSession) => boolean) | undefined;
-
-export function rememberVoiceControl(
-  session: ActiveSession,
-  isSessionLive: (session: ActiveSession) => boolean,
-  id: string | undefined,
-  { reply, stopBlocked }: ControlPolicy,
-): void {
-  if (!isSessionLive(session)) return;
-  if (owner?.deref() !== session) {
-    policies.clear();
-    owner = new WeakRef(session);
-    live = isSessionLive;
-  }
-  policies.delete(undefined);
-  policies.delete(id);
-  policies.set(id, { reply, stopBlocked });
-  if (policies.size > 32) policies.delete(policies.keys().next().value);
-}
 
 const logger = createLogger('VoiceTools');
 
@@ -218,8 +192,7 @@ export async function executeVoiceTool(
 function controlRefusal(
   name: string, rawArguments: string, origin: VoiceToolCallOrigin, utteranceId?: string,
 ): string | undefined {
-  const session = owner?.deref();
-  const policy = session && live?.(session) ? policies.get(utteranceId) : undefined;
+  const policy = voiceControlForTurn(utteranceId);
   if (policy && (name === 'cancel_task' || name === 'steer_task' || name === 'delegate_task')) {
     const stops = name === 'cancel_task' || (name === 'delegate_task' && parseArgs(rawArguments)?.replace_current === true);
     if (policy.reply || (policy.stopBlocked && stops)) {
