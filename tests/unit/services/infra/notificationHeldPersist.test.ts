@@ -84,9 +84,9 @@ describe('预算暂存队列落盘与重启补发', () => {
     const [digest] = restarted.getRecentNotifications();
     expect(digest).toMatchObject({ type: 'digest', title: '4 more notifications', sessionIds });
     expect(digest.body.length).toBeLessThanOrEqual(320);
-    const [header, ...rows] = digest.body.split('\n');
-    expect(digest.body.split('\n')).toHaveLength(4);
-    expect([header, ...rows].map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
+    const rows = digest.body.split('\n');
+    expect(rows).toHaveLength(4);
+    expect(rows.map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
   });
 
   it('replays repeated helper names with their multiplicity and all destinations', async () => {

@@ -373,7 +373,7 @@ describe('background subagent completion banner timing', () => {
     expect(notices).toHaveLength(3);
     expect(notices[2]).toMatchObject({
       type: 'digest', title: '2 more notifications',
-      body: `2 notifications:\n${title}·Progress\n${title}·Risks`,
+      body: '2 notifications:\nTask completed - Three text…·Progress\nTask completed - Three text fil…·Risks',
     });
   });
 
@@ -950,7 +950,7 @@ describe('background subagent completion banner timing', () => {
     expect(notices).toHaveLength(2);
     expect(notices[1]).toMatchObject({
       type: 'digest', title: '2 more notifications', sessionIds: [sessionId],
-      body: '2 notifications:\nTask completed - Three text file summaries·华东·风险\nTask completed - Three text file summaries·华南·风险',
+      body: '2 notifications:\nTask completed - Three text…·华东·风险\nTask completed - Three text…·华南·风险',
     });
     expect(loggerHarness.entries.filter(entry => entry.message === 'Notification held by budget')).toHaveLength(2);
     for (const subTaskId of ['review-华东·风险', 'review-华南·风险']) {

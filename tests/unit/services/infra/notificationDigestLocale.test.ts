@@ -1,5 +1,6 @@
 // 预算窗口暂存队列落盘：退出（dispose）/ 崩溃（无 dispose）后，下次启动补发一条汇总。
 // 全部走生产入口 notificationService；「重启」= resetModules 后在同一数据目录上重新 import。
+import type { CronJobDefinition, CronJobExecution } from '../../../../src/shared/contract/cron';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -30,8 +31,6 @@ async function boot(): Promise<Svc> {
   vi.resetModules();
   return (await import('../../../../src/host/services/infra/notificationService')).notificationService;
 }
-
-import type { CronJobDefinition, CronJobExecution } from '../../../../src/shared/contract/cron';
 
 vi.mock('../../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }) }),
@@ -101,6 +100,38 @@ describe.each(['en', 'zh'])('switch to %s', target => {
       ? '2 notifications:\nTask completed - [Schedule] 周报\nTask resuming - Plan'
       : '共 2 条通知：\n任务完成 - [定时] 周报\n任务正在继续 - Plan');
     else check(title, summary);
+  });
+
+  it('renders unfinished host copy', () => {
+    job('周报', true);
+    flush();
+    check(en ? 'Task incomplete - [Schedule] 周报' : '任务未完成 - [定时] 周报',
+      en ? 'Scheduled task did not finish.' : '定时任务未完成。');
+  });
+
+  it('preserves a model summary and localizes duration', () => {
+    service.notifyTaskComplete({ sessionId: 'notes', sessionTitle: 'Notes', summary: '已写好', duration: 2000, toolsUsed: [] });
+    flush();
+    check(en ? 'Task completed - Notes' : '任务完成 - Notes', en ? '已写好 Duration: 2 sec' : '已写好 耗时: 2 秒');
+  });
+
+  it('keeps plugin text unchanged', () => {
+    service.notifyPlugin({ title: '更新', body: 'New report' });
+    flush();
+    check('更新', 'New report');
+  });
+
+  it('localizes role wake fallback copy', () => {
+    service.notifyRoleWakeOutput({ sessionId: 'role', title: 'Notes', body: '[goal:met]', roleId: 'writer' });
+    flush();
+    check('Notes', en ? 'The check is complete. Open the conversation to see the results.' : '巡检已完成，打开会话查看结果。');
+  });
+
+  it('localizes a held voice result', () => {
+    service.notifyVoiceWorkSettled({ sessionId: 'voice', taskTitle: '会议', status: 'done' });
+    flush();
+    check(en ? 'Voice task completed - 会议' : '语音任务完成 - 会议',
+      en ? 'This voice task finished after the call ended.' : '这件语音派出的任务在通话结束后完成了。');
   });
 
   it('deduplicates across a switch', () => {

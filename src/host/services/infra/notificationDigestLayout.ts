@@ -85,6 +85,7 @@ export function layoutNotificationDigest(items: DigestItem[], locale: Notificati
     }
   }
   if (!unique.size) return;
+  // Four rows at 38 columns (even as surrogate pairs) stay within 320 UTF-16 units.
   const groups = [...unique.values()];
   const row = (group: Group, compact: boolean) => fit(group,
     group.helperSuffix && group.count > 1 ? text.multiplicity(group.count) : '', compact);
@@ -93,7 +94,8 @@ export function layoutNotificationDigest(items: DigestItem[], locale: Notificati
     const rows = groups.map(group => row(group, false));
     if (new Set(rows).size === rows.length) {
       let body = text.body(rows, items.length);
-      if (groups.length === 1 && !groups[0].helperSuffix && width(body) <= COLUMNS) body = body.replace('\n', ' ');
+      // Repeated titles share the header line. Even with wrapping this uses at most two lines.
+      if (groups.length === 1 && !groups[0].helperSuffix) body = body.replace('\n', ' ');
       return { body, omitted: 0 };
     }
   }
