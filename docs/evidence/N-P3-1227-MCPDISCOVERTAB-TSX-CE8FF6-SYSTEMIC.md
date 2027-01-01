@@ -578,3 +578,78 @@ npx vitest run --maxWorkers=2 tests/renderer/components/mcpDiscoverTab.shelf.tes
 - [x] Four built-web runs, 20 captures, 49 tests passed, zero failed or skipped. Evidence-only r2 retains previous static checks, full Playwright and mutation results. No renderer, test, model or prompt changes this round.
 - [ ] Repository-root resolveAnswerSideRoot(process.cwd()) probe returned MISSING. NOT_RUN gates:fast / private-inputs / mini
 - [ ] Downstream full gate, mini-only wrappers and final HEAD CI pending. Only explicit CI job requirements count. Collector-side acknowledgement remains external.
+
+## Public CI repair (2027-01-01)
+
+Run P31227-CI5527. Verified open PR #5527, author baochipham942-eng, head neo-cowork/code-agent on mq/p3-1227-mcpdiscovertab-tsx-ce8ff6-systemic at `dd4730df357df107d64428fbd746ba23bb6a04c2` (A). Fast-forwarded the clean local branch to A. `git merge --no-edit origin/main` merged `6d19ca59f979f861b88d92a28ddfb72e19a1aa06` without conflicts. Tested merge B = `cfd2fdebe31f74f9682d92b1171c1da642ee24f7`. Only this evidence append follows B.
+
+### Failed on A
+
+[Actions 53058720873, job 164310345739, step 12](https://github.com/neo-cowork/code-agent/actions/runs/53058720873/job/164310345739#step:12:1) was the only failed check listed by `gh pr checks 5527`, Unit + renderer vitest (shard 2/6). Log download returned Forbidden. The following is the local reproduction, not a transcription of CI.
+
+`npx vitest run tests/unit/services/capabilities/capabilityCenterService.test.ts` on A. The shipped registry expired 2026-12-31T23:59:59.000Z (docs/capabilities/local-curated-registry.json:7). On Jan 1 the local inventory and non-toggleable action tests used the shipped read-only filesystem MCP template past expiry. Expected a draftable template and a disabled MCP refusal. Local /tmp/5527-before:11,23–24,36–37,41,51,54–55,57,69 at 17:07:30 UTC
+
+~~~text
+ FAIL  tests/unit/services/capabilities/capabilityCenterService.test.ts > CapabilityCenterService > builds a local inventory without leaking secrets
+-     "canInstallDraft": true,
++     "canInstallDraft": false,
+-     "runtime": "not_configured",
++     "runtime": "blocked",
+ ❯ tests/unit/services/capabilities/capabilityCenterService.test.ts:480:106
+ FAIL  tests/unit/services/capabilities/capabilityCenterService.test.ts > CapabilityCenterService > rejects non-toggleable capability actions before they reach runtime services
+Expected: "disabled MCP"
+Received: "Registry trust metadata blocked draft generation: expired_registry"
+ ❯ tests/unit/services/capabilities/capabilityCenterService.test.ts:1247:6
+      Tests  2 failed | 11 passed (13)
+~~~
+
+### Passed on B
+
+Upstream #5525 and #5558 are included. The shared test is identical to main (blob 1361e2b76f2e1b18ea704bee6a6ccac2f17562ee). Registry blob a56ce16332c8ff856897c5aefdaab75d768e8269 is identical on A, B and main. No clock adjustment, registry edit, shared test edit or duplicate fix by this branch. Upstream tests exercise the valid period before expiry and require refusal at and after expiry (capabilityCenterService.test.ts:421–423,493,1235–1264,1272–1291). The denominator increased by three boundary cases.
+
+~~~sh
+npm run typecheck
+npx vitest run tests/unit/services/capabilities/capabilityCenterService.test.ts
+npx vitest run --maxWorkers=2 tests/renderer/components/mcpDiscoverTab.shelf.test.tsx tests/renderer/utils/catalogText.test.ts tests/unit/security/rendererTokenBoundary.test.ts
+npx eslint src/renderer/components/features/settings/tabs/McpDiscoverTab.tsx src/renderer/i18n/mcpDiscoverCatalog.ts src/renderer/i18n/enSettingsModels.ts src/renderer/i18n/zhSettingsModels.ts tests/renderer/components/mcpDiscoverTab.shelf.test.tsx
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+node scripts/check-copy.mjs
+node scripts/check-design-system.mjs
+export PLAYWRIGHT_BROWSERS_PATH=/tmp/pw5527 FONTCONFIG_FILE=/tmp/pw5527/fonts.conf E2E_DISABLE_VIDEO=1
+npm run verify:browser-runtime && npm run test:swarm:e2e -- --trace on-first-retry
+~~~
+
+All exited 0. Local totals 74/74 unit and renderer tests, 34/34 Playwright tests, no failures or skips. Raw summaries from /tmp/5527-types:2–3, /tmp/5527-after:5–7, /tmp/5527-focused:5–7, /tmp/5527-static:1,5–6,10–11,18–19,84–85 and /tmp/5527-browser:609,2719,2723
+
+~~~text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+ Test Files  1 passed (1)
+      Tests  16 passed (16)
+   Start at  17:07:42
+ Test Files  3 passed (3)
+      Tests  58 passed (58)
+   Start at  17:07:45
+eslint exit 0
+[host-chinese-error-ratchet] ✓ 低于基线 16 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+host-chinese-error-ratchet exit 0
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+attention-budget-ratchet exit 0
+[check-copy] ✓ 文案门通过
+check-copy exit 0
+✓ 设计系统门通过
+check-design-system exit 0
+Running 34 tests using 1 worker
+  34 passed (8.4m)
+Scans: 39; rules with violations: 5; violating nodes: 497.
+~~~
+
+Browser run used the prior temporary Linux Chromium 148.0.7778.0 setup with system ffmpeg and isolated fonts for the visual baselines. Preflight reported missing full Chromium and partial shell/ffmpeg caches (/tmp/5527-browser:24–26). No assertion or snapshot changes. Restored the two generated workbench captures. Renderer index SHA256 `e6521047a4b0aa20abf76dafc8b26c1e318a1903d648652745994f320ff62072`, web server SHA256 `87b7f6193f0631ff3be855cd600f0b5a282917e805faf83ac579e981196e2a27`. Accessibility findings remain open (/tmp/5527-browser:2723–2733). File lengths in ESLint argument order are 264, 63, 978, 980 and 404 lines.
+
+### Acceptance self-check and unrun work
+
+- [x] Public CI reproduction and targeted repair verification only. The original test failures were absent after the upstream merge. No other failing PR checks were listed. The full CI shard was not run locally.
+- [ ] ① be21b1149e777514 and ② 786b753373d5eb48, including ③–⑦, retain their original criteria, build IDs, windows and results above. The focused suite includes ⑥. This CI run adds no new paired walkthrough or reverse mutation. Business acceptance remains pending independent evidence review.
+- [ ] Required repository-root availability probe returned MISSING once. NOT_RUN gates:fast / private-inputs / mini
+- [ ] Downstream full gate, mini-only checks including mq-focus, collector acceptance and final HEAD CI pending. No private inputs requested. No model-visible repair or manual receipt edits. CI proves only the jobs it runs.
