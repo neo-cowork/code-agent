@@ -65,7 +65,8 @@ describe('environment parks through production engine, finalizer, registry and c
     granted = true;
     f.green();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(f.counts().resumes).toBe(1);
+    await vi.waitFor(() => expect(f.counts().resumes).toBe(1));
+    await f.resumeIdle();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(f.counts().resumes).toBe(1);
     expect(probes).toBe(157);
