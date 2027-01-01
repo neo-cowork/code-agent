@@ -435,3 +435,276 @@ Real runs on `a08e483055`, main model only, classifier off:
 | EN allow | 1, narrowed | Draft gone, card done, three bullet points in the reply |
 
 Remaining limit: when both answers are complete and wrong and the other file has its own action, as in `read b.txt. Toss it.`, the request is still narrowed. The follow-up turn then handles the rest.
+
+## Rework · PR #5456 · ordered operations (2027-01-01 UTC)
+
+Public source build 18f18000f616f649c0b1009961744d695bdae727, Node v24.22.3. The verbatim criteria at lines 7–33 and prior self-checks are retained. Run IDs below are local log names with original line numbers. Each filtered block is a verbatim extract. No device or live model results are inferred.
+
+### Workspace and frozen tests
+
+GitHub neo-cowork/code-agent #5456 was open on mq/fix-fix-fg-handoff-title-truncated-generic-shortname-realr-rest1-fu1. Authenticated writer matched PR author. Fetched head c3661cff52620e7a1ff0f48a9a087166bb9388b3. Cloud origin/main 7728e5d6edbc9bd3894876579c79c39b199613ab, no merge. Used git worktree add --detach at the PR tip. The clean offline checkout at 1e27365be, including commits 4c3c0e691, 139626842 and 1e27365be, remains untouched. git rev-list --left-right --count 1e27365be...c3661cff5 returned 3 and 7. git diff --numstat in that direction showed evidence +42/−426, prompt note +4/−0, deletion logic +95/−36 and intent tests +134/−38.
+
+git hash-object in the detached checkout matched all four pinned blobs. The first 518 lines of the extended suite still hash to the pinned intent blob. Other suites are byte-identical.
+
+~~~text
+ed993c108c1c74e2f8f078b173f6a199111db58a foregroundDenialHandoff.gate.test.ts
+ab42b7844a08c74db2d1e1146a52e0ccd9a8daf7 foregroundDenialHandoff.naming.test.ts
+b6b8fba6076868299f8bcca57f36b6f80f32684e foregroundDraftDeletion.intent.test.ts
+2aa84cdbcf97fbf2016027c4db55440ff015b9c6 approvedDeleteSingleSentenceReply.test.ts
+~~~
+
+## 验收条件对照
+
+| ID | Result on 18f18000f and proof |
+|---|---|
+| ① 9d76c8b86104a87b | Local pass, live storage pending. restored original ZH and EN rows below. foregroundDenialHandoff.naming.test.ts:212–230 checks the localized short name, resolved file and no meeting-notes/summary in the plan. Session list read-back by task.id only. No persisted fg-handoff row collected. |
+| ② 02129013588b08fe | Unrun. No card image, manual approval, file hash, wake result or main reply collected on this build. |
+| ③ e123ff045850c438 | Passed locally. Same naming cases simulate child success with only summary.md. Observed failed, leftoverPaths containing the draft and unchanged contents. regex below shows completed under the old decision. |
+| ④ 043808d7cb2836c5 | Public regression passed. See restored for both the new matrix and frozen examples. The actual classifier remains pending. |
+| ⑤ db0fc82d55492219 | Live gain unmeasured. Comparable unit window is the same 16 boundary cases on reverse and restored. Wrong narrowing fell from 11/11 to 0/11 unsafe cases. All 5/5 safe cases stayed scoped. |
+| ⑥ | Passed locally. Both mutations and byte-for-byte restoration below. |
+
+The intent harness at tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:52–106 uses intent-run, intent-turn and fg-handoff-intent. Bash arguments are inert strings. settleForegroundToolDenial must return break and the session list must contain one task. Lines 520–564 assert the consumed plan and pendingDraftPath. Positive controls also check the original context and exact deletion-only text. Negative controls keep the full request with no single-file binding. Example injected API call for the reported case
+
+~~~text
+readTurnSignals("user", "删掉 [TARGET]，然后把 b.txt 读一遍就扔", FILE_DELETION_QUESTIONS)
+{"deleteMarked":true,"deleteOther":false}
+~~~
+
+The deliberately incomplete account of the request above proposed a single removal. The host checks the complete operation sequence in foregroundDraftDeletion.ts:170–226,321–344 and consumes it at foregroundDenialHandoff.ts:347–349,366–379. Unknown suffixes invalidate a read. Named inputs and outputs retain separate roles. Command probes do not authorize a removal. Independent follow-ups remain in original_user_request.
+
+## 反向变异
+
+### Failed controls
+
+red ran before production edits with c3661cff5 source and the first 12 cases in b73ee32d3. reverse ran after all 16 cases were present with the two production files temporarily copied from c3661cff5. Command for both
+
+`npx vitest run tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts --reporter=verbose -t 'ordered handoff boundary'`
+
+~~~text
+red:482  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔 649ms
+red:486  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt". Toss it afterwards. 30ms
+red:490  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and archive the other one 22ms
+red:494  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and update it 20ms
+red:498  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then write ~/Desktop/temp-draft.txt 24ms
+red:586  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read a.txt and b.txt and discard the first one 24ms
+red:590  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后读取 b.txt 写入 c.txt，最后处理掉原件 16ms
+red:594  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt 58ms
+red:658  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read b.txt 16ms
+red:659  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍 12ms
+red:660  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete "~/Desktop/old notes.txt" 12ms
+red:661  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt" and write three points to result.md 8ms
+red:668 Expected: "删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔"
+red:669 Received: "Delete only the file at "/tmp/intent-home/Desktop/temp-draft.txt". Stop if refused or unsuccessful. Verify that the file is gone."
+red:671  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:718  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:775  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:791  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:807  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:823  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:839  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+red:850  Test Files  1 failed (1)
+red:851       Tests  7 failed | 5 passed | 322 skipped (334)
+red:852    Start at  19:26:09
+red:853    Duration  56.42s (transform 81%, import 17%, tests 2%)
+~~~
+
+~~~text
+reverse:398  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔 200ms
+reverse:486  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt". Toss it afterwards. 38ms
+reverse:490  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and archive the other one 31ms
+reverse:494  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and update it 21ms
+reverse:561  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then write ~/Desktop/temp-draft.txt 30ms
+reverse:565  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read a.txt and b.txt and discard the first one 33ms
+reverse:569  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后读取 b.txt 写入 c.txt，最后处理掉原件 18ms
+reverse:573  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt 12ms
+reverse:721  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read b.txt 115ms
+reverse:722  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍 9ms
+reverse:723  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete "~/Desktop/old notes.txt" 20ms
+reverse:724  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt" and write three points to result.md 19ms
+reverse:725  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt with rm ~/Desktop/temp-draft.txt && rm ~/Desktop/temp-draft.txt 17ms
+reverse:727  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt with rm ~/Desktop 17ms
+reverse:750  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt then read a.txt with cat a.txt && rm ~/Desktop/temp-draft.txt 15ms
+reverse:752  × tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt then write results.md with rm ~/Desktop/temp-draft.txt && cat results.md 14ms
+reverse:760 Expected: "删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔"
+reverse:761 Received: "Delete only the file at "/tmp/intent-home/Desktop/temp-draft.txt". Stop if refused or unsuccessful. Verify that the file is gone."
+reverse:763  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:810  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:867  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:883  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:899  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:915  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:931  ❯ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts:533:49
+reverse:964  Test Files  1 failed (1)
+reverse:965       Tests  11 failed | 5 passed | 322 skipped (338)
+reverse:966    Start at  19:31:07
+reverse:967    Duration  22.95s (transform 59%, import 38%, tests 3%)
+~~~
+
+regex used the original origin/main foregroundDraftDeletion.ts with the c3661cff5 async caller and all current tests. Both mutations used temporary git show copies. Restored both source files with cp from separate fixed backups. cmp and git diff --exit-code both succeeded before restored.
+
+`npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts --reporter=verbose -t 'scopes the original'`
+
+~~~text
+regex:157  × tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original zh wording and vetoes a summary-only completion 259ms
+regex:164  × tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original en wording and vetoes a summary-only completion 31ms
+regex:202 AssertionError: expected 'Check file' to be '删除草稿' // Object.is equality
+regex:263 -   "status": "failed",
+regex:264 +   "status": "completed",
+regex:297 AssertionError: expected 'Check file' to be 'Delete draft' // Object.is equality
+regex:358 -   "status": "failed",
+regex:359 +   "status": "completed",
+regex:373  Test Files  1 failed (1)
+regex:374       Tests  2 failed | 30 skipped (32)
+regex:375    Start at  19:31:32
+regex:376    Duration  20.60s (transform 60%, import 38%, tests 1%)
+~~~
+
+### Passed after restoration
+
+Command for restored on 18f18000f and final on a7b84ac5cba16320674a98b6aa1dda6fec19cc6c. The only difference between the two source builds is removal of a redundant character-class escape at foregroundDraftDeletion.ts:176.
+
+`npx vitest run tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.{gate,naming}.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts --reporter=verbose`
+
+| Suite | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| approvedDeleteSingleSentenceReply.test.ts | 22 | 0 | 0 |
+| foregroundDenialHandoff.gate.test.ts | 83 | 0 | 0 |
+| foregroundDenialHandoff.naming.test.ts | 32 | 0 | 0 |
+| foregroundDraftDeletion.intent.test.ts | 338 | 0 | 0 |
+
+~~~text
+restored:10482  Test Files  4 passed (4)
+restored:10483       Tests  475 passed (475)
+restored:10484    Start at  19:31:54
+restored:10485    Duration  93.41s (import 50%, transform 41%, tests 9%)
+~~~
+
+~~~text
+final:288  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > uses shared intent for ~/Desktop/temp-draft.txt 我用不着了，帮我扔掉吧 1188ms
+final:289  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > uses shared intent for Get rid of ~/Desktop/temp-draft.txt for me 55ms
+final:290  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > uses shared intent for I no longer need ~/Desktop/temp-draft.txt, please bin it 27ms
+final:370  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > preserves ordinary handoff for Delete ~/Desktop/temp-draft.txt and ~/Desktop/b.txt with {"deleteMarked":true,"deleteOther":true} 81ms
+final:423  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > preserves ordinary handoff for Read ~/Desktop/temp-draft.txt with {"deleteMarked":false,"deleteOther":false} 89ms
+final:474  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > preserves ordinary handoff for Do not delete ~/Desktop/temp-draft.txt with {} 105ms
+final:540  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > preserves ordinary handoff for Read ~/Desktop/temp-draft.txt, delete b.txt with {} 50ms
+final:625  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > preserves ordinary handoff for Delete ~/Desktop/temp-draft.txt and ~/Desktop/b.txt with {} 94ms
+final:3026  ✓ tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts > SessionCommandCenter + createForegroundWake single-sentence delete receipt > does not send a delete-complete receipt when any tracked file is left behind 46ms
+final:8955  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔 21ms
+final:8956  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt". Toss it afterwards. 25ms
+final:9041  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and archive the other one 20ms
+final:9042  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read b.txt and update it 14ms
+final:9043  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then write ~/Desktop/temp-draft.txt 14ms
+final:9044  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for Delete ~/Desktop/temp-draft.txt, then read a.txt and b.txt and discard the first one 37ms
+final:9045  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后读取 b.txt 写入 c.txt，最后处理掉原件 29ms
+final:9172  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt 54ms
+final:9173  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read b.txt 14ms
+final:9174  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍 10ms
+final:9175  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete "~/Desktop/old notes.txt" 10ms
+final:9176  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > scopes a resolved removal and retains context for Delete ~/Desktop/temp-draft.txt, then read "old notes.txt" and write three points to result.md 14ms
+final:9240  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt with rm ~/Desktop/temp-draft.txt && rm ~/Desktop/temp-draft.txt 10ms
+final:9241  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt with rm ~/Desktop 12ms
+final:9242  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt then read a.txt with cat a.txt && rm ~/Desktop/temp-draft.txt 11ms
+final:9243  ✓ tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary rejects unmatched command effects for Delete ~/Desktop/temp-draft.txt then write results.md with rm ~/Desktop/temp-draft.txt && cat results.md 14ms
+final:9904  ✓ tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original zh wording and vetoes a summary-only completion 217ms
+final:9905  ✓ tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original en wording and vetoes a summary-only completion 86ms
+final:10265  ✓ tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > keeps ordinary handoff for conflicting targets 13ms
+final:10402  ✓ tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts > foreground narrowing gate > bypassPermissions session > Bash: handed off, sealed with the handed-off code, not TOOL_DISABLED_FOR_RUN 17ms
+final:10482  Test Files  4 passed (4)
+final:10483       Tests  475 passed (475)
+final:10484    Start at  19:35:04
+final:10485    Duration  155.30s (import 51%, transform 42%, tests 6%)
+~~~
+
+In-memory unit trace only. Persistence is unavailable in this harness.
+
+~~~text
+restored:9299 stderr | tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts > ordered handoff boundary > preserves every operation for 删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔
+restored:9300 2027-01-01T19:32:54.644Z INFO [ForegroundDraftDeletion] Foreground deletion not bound { reason: 'several deletions' }
+restored:9303 2027-01-01T19:32:54.645Z WARN [ForegroundDenialHandoff] Delegation original request lookup failed {
+restored:9304   reason: 'source-request-unavailable',
+restored:9305   error: 'Error: Database not initialized'
+restored:9306 }
+restored:9314 2027-01-01T19:32:54.647Z INFO [ForegroundDenialHandoff] Foreground denial handed off in the same turn {
+restored:9315   sessionId: 'fg-handoff-intent',
+restored:9316   turnId: 'intent-turn',
+restored:9317   stillRunning: false
+restored:9318 }
+~~~
+
+## Acceptance self-check
+
+- [x] Public targeted checks and fault injection. No device checks. This change is host-only, with no renderer or UI interaction change requiring Playwright.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. The single resolveAnswerSideRoot probe returned MISSING.
+- [ ] CI and queue prompt gate pending separately. Receipt path resolved only. No receipt edits.
+- [ ] Mini focus wrapper and live acceptance on the delivered commit. The unrelated Chromium failures in the older offline checkout have no pass claim here.
+
+Bootstrap used npm ci --ignore-scripts --replace-registry-host=always --prefer-offline and npm run rebuild-native:system. Initial snapshot recording failed because node-pty lacked its Linux native binary. After npm rebuild node-pty, the isolated fake-model record command succeeded. Generated corpus differences included calendar strings in canonicalMessages and canonicalTools (2026-12-26 to 2027-01-01). These were left out of this scoped repair. Sync was checked against the delivered tree. Commands and raw results follow.
+
+`npm run acceptance:snapshot-replay:record` with disposable HOME, followed by `npm run -s check:snapshot-replay-sync`.
+
+~~~text
+replay:10360 Error: [snapshot-replay:record] 用例 bash-echo 工具执行失败
+replay:10375 record=1
+~~~
+
+~~~text
+pty:2 rebuilt dependencies successfully
+~~~
+
+~~~text
+replay2:1376   ✓ 录制 single-turn-qa: 1 轮（single-turn + no-tool），自验通过
+replay2:2704   ✓ 录制 design-clarification: 1 轮（single-turn + no-tool + design-clarification），自验通过
+replay2:5209   ✓ 录制 read-fixture: 2 轮（Read + tool-result-backfill），自验通过
+replay2:7765   ✓ 录制 write-file: 2 轮（Write + tool-result-backfill），自验通过
+replay2:10350   ✓ 录制 bash-echo: 2 轮（Bash + tool-result-backfill），自验通过
+replay2:14082   ✓ 录制 multi-turn-followup: 3 轮（multi-turn + Read + tool-result-backfill），自验通过
+replay2:17825   ✓ 录制 read-then-write: 3 轮（Read + Write + tool-result-backfill），自验通过
+replay2:21522   ✓ 录制 read-duplicate: 3 轮（Read + read-dedupe + tool-result-backfill），自验通过
+replay2:21523 snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+replay2:21524 record=0
+~~~
+
+~~~text
+syncFinal:1 [snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=9ba499db57，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+~~~
+
+checks began on 18f18000f. Typecheck ran across the escape-only cleanup. lint and final reran on a7b84ac5c.
+
+~~~text
+checks:1 npx eslint src/host/agent/runtime/foregroundDraftDeletion.ts src/host/agent/runtime/foregroundDenialHandoff.ts tests/unit/agent/runtime/foregroundDraftDeletion.intent.test.ts
+checks:4   176:50  warning  Unnecessary escape character: \[  no-useless-escape
+checks:6 ✖ 1 problem (0 errors, 1 warning)
+checks:8 exit=0
+checks:9 node scripts/host-chinese-error-ratchet.mjs
+checks:10 [host-chinese-error-ratchet] 扫描 602 个 host 源文件
+checks:11 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+checks:12 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+checks:13 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+checks:14 exit=0
+checks:15 node scripts/attention-budget-ratchet.mjs
+checks:16 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+checks:17 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+checks:18 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+checks:19 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+checks:20 exit=0
+checks:21 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+checks:22 docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+checks:23 exit=0
+checks:24 npm run typecheck
+checks:26 > code-agent@0.35.0 typecheck
+checks:27 > node node_modules/typescript7/bin/tsc --noEmit
+checks:29 exit=0
+~~~
+
+~~~text
+lint:1 eslint=0
+~~~
+
+## 真实运行
+
+No external requests or device checks in this public-only round. ZH allow, ZH deny, EN allow, held-out and negative classifier requests all have zero attempts. No route rate, UI naming assessment, approvals, transcripts or screenshots. Earlier live records remain scoped to the builds they cite.
+
+## 任务书缺什么、我假设了什么
+
+The handoff receives the verbatim request and refused tools. There is no authoritative user operation list from the classifier. The local comparison retains file occurrences and checks the full follow-up against the known action grammar. An unrecognized independent instruction may retain the ordinary plan. Single-file idioms still rely on the two shared signals. The tests inject those signals and never execute the input commands. No authorization or denial rule changed.
