@@ -4,7 +4,6 @@ import {
   CUA_HANDBACK_SUBMISSION_COPY,
 } from '../../shared/constants/cuaSensitiveStep';
 import type { SessionTaskResultStatusWordLocale } from '../../shared/constants/sessionCommandCenter';
-import { desktopVerification } from '../../shared/i18n/desktopVerification';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import {
@@ -22,7 +21,7 @@ const PRIVATE_FIELD_LABEL = /密码|口令|验证码|动态码|\b(?:password|pas
 const INPUT_FIELD_ROLE = /^ax(?:text(?:field|area)|securetextfield|combobox|searchfield)$/i;
 const STATIC_TEXT_ROLE = /^axstatictext$/i;
 const WINDOW_ROLE = /^axwindow$/i;
-const TREE_ROW = /^\s*-\s+(?:\[\d+\]\s+)?(AX[A-Za-z0-9_]+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^\n]*)\))?(?:\s+\[.*\])?\s*$/;
+const TREE_ROW = /^\s*-\s+(?:\[(\d+)\]\s+)?(AX[A-Za-z0-9_]+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^\n]*)\))?(?:\s+\[.*\])?\s*$/;
 
 interface ParsedWindowRead {
   usable: boolean;
@@ -42,11 +41,16 @@ interface HandbackAttempt {
 
 interface PrivacyCorpus {
   fieldValues: string[];
-  helperFields: Map<string, Set<string>>;
+  /** Every label under which a field value was seen. An empty label marks a secure or unnamed field. */
+  labelsByFieldValue: Map<string, Set<string>>;
   fieldLabelsLower: Set<string>;
-  filledLabelsLower: Set<string>;
+  /** Labelled ordinary fields that a window read shows holding what Neo typed there, in the order proven. */
+  enteredFields: string[];
   windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }>;
 }
+
+/** The element a hand-back was raised for. No generated line may describe it. */
+interface HandedBackElement { window: DesktopWindowTarget | undefined; index: number }
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -145,16 +149,21 @@ function isExecutedToolResult(result: ToolResult): boolean {
     && !result.metadata?.denialSource;
 }
 
-function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<string, ToolCall>): PrivacyCorpus {
+function collectPrivacyCorpus(
+  messages: readonly Message[],
+  callsById: Map<string, ToolCall>,
+  handedBack: readonly HandedBackElement[],
+): PrivacyCorpus {
   const rawValues = new Set<string>();
-  const helperFields = new Map<string, Set<string>>();
+  const labelsByFieldValue = new Map<string, Set<string>>();
   const executedInputs = new Set<string>();
   const inputTargets = new Map<string, DesktopWindowTarget>();
   const typed = new Map<string, DesktopWindowTarget[]>();
   const wasTypedHere = (value: unknown, target: DesktopWindowTarget | undefined) =>
     typeof value === 'string' && typed.get(value)?.some(window => sameDesktopWindow(window, target));
   const fieldLabelsLower = new Set<string>();
-  const filledLabelsLower = new Set<string>();
+  const enteredFields: string[] = [];
+  const enteredSeen = new Set<string>();
   const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
 
   const addValue = (raw: unknown, label?: string) => {
@@ -165,9 +174,9 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
     const collapsed = collapseWhitespace(trimmed);
     if (collapsed) rawValues.add(collapsed);
     if (label !== undefined) {
-      const labels = helperFields.get(collapsed) ?? new Set<string>();
+      const labels = labelsByFieldValue.get(collapsed) ?? new Set<string>();
       labels.add(collapseWhitespace(label));
-      helperFields.set(collapsed, labels);
+      labelsByFieldValue.set(collapsed, labels);
     }
   };
   const addLabel = (raw: unknown) => {
@@ -214,30 +223,32 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
       }
       if (!call || !bareTool || !CUA_READONLY_TOOLS.has(bareTool)) continue;
       const target = desktopWindowTarget(call, result);
-      const addField = (value: unknown, role: string, label: string, names: unknown[]) => {
-        // A labelled ordinary field that shows what Neo typed into this window
-        // is the only thing the receipts prove Neo filled.
-        if (typeof value === 'string' && value.trim() && wasTypedHere(value, target) && !/^AXSecureTextField$/i.test(role)) {
-          for (const name of names) {
-            const collapsed = typeof name === 'string' ? collapseWhitespace(name).toLowerCase() : '';
-            if (collapsed.length > 1 && !PRIVATE_FIELD_LABEL.test(collapsed)) filledLabelsLower.add(collapsed);
-          }
+      const addField = (value: unknown, role: string, index: unknown, rawNames: unknown[]) => {
+        const names = rawNames.flatMap(name => (typeof name === 'string' && collapseWhitespace(name) ? [collapseWhitespace(name)] : []));
+        const secure = /^AXSecureTextField$/i.test(role);
+        const typedHere = typeof value === 'string' && value.trim() !== '' && wasTypedHere(value, target) === true;
+        // The only text entry the receipts prove: Neo's own successful input in this
+        // window, read back in a named ordinary field that was never handed back.
+        if (typedHere && !secure && names.length > 0 && names[0].length > 1
+          && !names.some(name => PRIVATE_FIELD_LABEL.test(name))
+          && !handedBack.some(step => step.index === index && sameDesktopWindow(step.window, target))
+          && !enteredSeen.has(names[0].toLowerCase())) {
+          enteredSeen.add(names[0].toLowerCase());
+          enteredFields.push(names[0]);
         }
         // An unlabeled ordinary control can echo Neo's own successful edit.
         // Secure controls and sensitive labels always take precedence.
-        const ordinaryEcho = !label.trim() && wasTypedHere(value, target);
-        addValue(value, /^AXSecureTextField$/i.test(role) ? '' : ordinaryEcho ? undefined : label);
+        addValue(value, secure ? '' : names.length === 0 && typedHere ? undefined : names.join(' '));
       };
       const { treeMarkdown, elements } = extractTreeAndElements(result);
       if (treeMarkdown) {
         for (const row of treeMarkdown.split('\n')) {
           const match = TREE_ROW.exec(row);
           if (!match) continue;
-          const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
+          const [, indexRaw, role, titleRaw, valueRaw, parenLabelRaw] = match;
           if (!INPUT_FIELD_ROLE.test(role)) continue;
           addLabel(unescapeQuoted(titleRaw));
-          const label = [unescapeQuoted(titleRaw), parenLabelRaw].filter(Boolean).join(' ');
-          addField(unescapeQuoted(valueRaw), role, label, [unescapeQuoted(titleRaw), parenLabelRaw]);
+          addField(unescapeQuoted(valueRaw), role, indexRaw === undefined ? undefined : Number(indexRaw), [unescapeQuoted(titleRaw), parenLabelRaw]);
           addLabel(parenLabelRaw);
         }
       }
@@ -245,8 +256,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
         for (const item of elements) {
           const element = record(item);
           if (typeof element.role !== 'string' || !INPUT_FIELD_ROLE.test(element.role)) continue;
-          const label = [element.label, element.title].filter(value => typeof value === 'string').join(' ');
-          addField(element.value, element.role, label, [element.label, element.title]);
+          addField(element.value, element.role, element.element_index, [element.label, element.title]);
           addLabel(element.label);
           addLabel(element.title);
         }
@@ -266,9 +276,9 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
 
   return {
     fieldValues: [...rawValues],
-    helperFields,
+    labelsByFieldValue,
     fieldLabelsLower,
-    filledLabelsLower,
+    enteredFields,
     windowTitlesByTarget,
   };
 }
@@ -315,7 +325,7 @@ function parseWindowRead(call: ToolCall, result: ToolResult): ParsedWindowRead {
     for (const row of treeMarkdown.split('\n')) {
       const match = TREE_ROW.exec(row);
       if (!match) continue;
-      const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
+      const [, , role, titleRaw, valueRaw, parenLabelRaw] = match;
       if (WINDOW_ROLE.test(role)) {
         addWindowTitle(unescapeQuoted(titleRaw));
         addWindowTitle(unescapeQuoted(valueRaw));
@@ -412,32 +422,16 @@ function cleanStaticLines(
 function resolveAttemptOutcome(
   attempt: HandbackAttempt,
   privacy: PrivacyCorpus,
-): { outcome: CuaHandbackSubmissionOutcome; rawQuotes: string[]; formattedQuotes: string[] } | undefined {
+): CuaHandbackSubmissionOutcome | undefined {
   if (attempt.sameWindowSubmissions === 0) {
-    if (attempt.otherWindowReturns > 0) {
-      return { outcome: { kind: 'wrongWindow' }, rawQuotes: [], formattedQuotes: [] };
-    }
-    return undefined;
+    return attempt.otherWindowReturns > 0 ? { kind: 'wrongWindow' } : undefined;
   }
   const afterRead = attempt.afterRead;
-  if (!afterRead?.usable) {
-    return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
-  }
+  if (!afterRead?.usable) return { kind: 'unverified' };
   const beforeLines = new Set(cleanStaticLines(attempt.beforeRead, attempt.window, privacy));
   const afterLines = cleanStaticLines(afterRead, attempt.window, privacy);
-  const newLines = afterLines.filter((line) => !beforeLines.has(line));
-
-  if (newLines.length > 0) {
-    const selected = newLines.slice(0, MAX_QUOTES);
-    const formattedQuotes = selected.map(sanitizeQuote).filter(Boolean);
-    if (formattedQuotes.length > 0) {
-      return {
-        outcome: { kind: 'newText', quotes: formattedQuotes },
-        rawQuotes: selected,
-        formattedQuotes,
-      };
-    }
-  }
+  const newQuotes = afterLines.filter((line) => !beforeLines.has(line)).slice(0, MAX_QUOTES).map(sanitizeQuote).filter(Boolean);
+  if (newQuotes.length > 0) return { kind: 'newText', quotes: newQuotes };
 
   // Filtering is for display only. A hidden addition, deletion or reorder
   // invalidates the assertion that the window text did not change.
@@ -446,83 +440,36 @@ function resolveAttemptOutcome(
     && afterLines.length > 0 && afterLines.length <= MAX_QUOTES
     && before.staticTexts.length === afterRead.staticTexts.length
     && before.staticTexts.every((line, i) => collapseWhitespace(line) === collapseWhitespace(afterRead.staticTexts[i]))) {
-    const formattedQuotes = afterLines.map(sanitizeQuote).filter(Boolean);
-    if (formattedQuotes.length > 0) {
-      return {
-        outcome: { kind: 'unchanged', quotes: formattedQuotes },
-        rawQuotes: afterLines,
-        formattedQuotes,
-      };
-    }
+    const quotes = afterLines.map(sanitizeQuote).filter(Boolean);
+    if (quotes.length > 0) return { kind: 'unchanged', quotes };
   }
 
-  return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
-}
-
-// Entry sentences in the helper's own words are held to the tool receipts. A
-// clause that says something was typed, filled in or entered stays only when it
-// names a field the receipts show Neo filled: a successful text entry in that
-// window and a later read showing the value in that labelled field. Tense,
-// prefix, complement, count and other modifiers make no difference, so
-// "autofilled it twice" goes while "entered the invoice number" stays next to
-// its receipt. This only shapes the receipt text, never the task status.
-const ENTRY_VERB_EN = String.raw`(?:(?:auto|pre|re)[-\s]?)?(?:fill(?:ed|ing|s)?|typ(?:e|es|ed|ing)|enter(?:ed|ing|s)?|input(?:s|ted|ting)?|key(?:ed|ing|s)?|punch(?:ed|ing|es)?|populat(?:e|es|ed|ing)|past(?:e|es|ed|ing)|insert(?:ed|ing|s)?|suppl(?:y|ies|ied|ying)|put(?:s|ting)?(?=(?:\s+\w+){0,2}\s+in\b)|wr(?:ite|ites|ote|itten|iting)(?=(?:\s+\w+){0,2}\s+in\b))`;
-const ENTRY_VERB_ZH = '代填|代输|代录|填充|填写|填入|填|输入|输进|键入|录入|打字|打入|打进|敲入|敲进|敲好|敲完|粘贴|贴入|贴进|写入|写进';
-const ENTRY_VERB = new RegExp(String.raw`\b${ENTRY_VERB_EN}\b|${ENTRY_VERB_ZH}`, 'iu');
-const HELPER_ACTOR = /\b(?:neo|i|we|assistant|agent|helper)\b|我们|我|助手/giu;
-const CLAUSE_BREAK = /(\s*[,，;；]\s*|\s+(?:and|but|then|so|while)\s+|并且|然后|而且|同时|接着|但是|不过|并)/iu;
-
-function namesFilledField(clause: string, filledLabelsLower: ReadonlySet<string>): boolean {
-  const lower = clause.toLowerCase();
-  for (const label of filledLabelsLower) {
-    for (let at = lower.indexOf(label); at >= 0; at = lower.indexOf(label, at + 1)) {
-      // A Latin label must stand as its own word: "name" is not in "username".
-      const edges = lower.charAt(at - 1) + lower.charAt(at + label.length);
-      if (!/^[\x20-\x7e]+$/u.test(label) || !/[a-z0-9]/u.test(edges)) return true;
-    }
-  }
-  return false;
-}
-
-// A control label such as "Enter code" or 「粘贴」 names a button. It carries no
-// subject, tense or completion mark, so it is not a report of finished entry.
-function isControlLabel(line: string): boolean {
-  if (/[。！？.!?]$/u.test(line) || CLAUSE_BREAK.test(line) || line.search(HELPER_ACTOR) >= 0) return false;
-  return /^(?:(?:auto|pre|re)-?)?(?:fill|type|enter|input|key|punch|populate|paste|insert|supply|put|write)\b(?!.*\b(?:done|complete[d]?|finished|succe\w+|ok(?:ay)?)\b)/iu.test(line)
-    || new RegExp(`^(?:自动|重新)?(?:${ENTRY_VERB_ZH})(?!.*(?:[了过好完毕妥已]|成功))`, 'u').test(line);
-}
-
-function withoutEntryClaims(line: string, filledLabelsLower: ReadonlySet<string>): string {
-  // Match the visible words even when the helper emphasized them in Markdown.
-  const plain = line.replace(/[*_`~]/gu, '');
-  if (!ENTRY_VERB.test(plain) || isControlLabel(plain)) return line;
-  const parts = plain.split(CLAUSE_BREAK);
-  const kept: number[] = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    if (!ENTRY_VERB.test(parts[i]) || namesFilledField(parts[i], filledLabelsLower)) kept.push(i);
-  }
-  if (kept.length * 2 > parts.length) return line;
-  // A leftover such as a bare "Neo" says nothing on its own.
-  if (!kept.some(i => /\p{L}/u.test(parts[i].replace(HELPER_ACTOR, '')))) return '';
-  const rebuilt = kept.map((i, n) => (n > 0 ? parts[i - 1] : '') + parts[i]).join('').trim()
-    .replace(/^(?:(?:and|but|then|so|while)\s+|并且|然后|而且|同时|接着)/iu, '');
-  const end = /[。！？.!?]$/u.exec(plain)?.[0] ?? '';
-  return /[。！？.!?]$/u.test(rebuilt) ? rebuilt : rebuilt + end;
+  return { kind: 'unverified' };
 }
 
 interface HandbackSubmissionAnalysis {
   hasSubmission: boolean;
   formatLine: (handbackId: string, baseReceipt: string) => string;
-  withoutFieldEchoes: (text: string | undefined, isSensitive: (label: string) => boolean) => string | undefined;
-  cleanDetail: (detail: string) => string;
+  /** Whether a name the host is about to show repeats the value of a secure, unnamed or sensitive field. */
+  repeatsPrivateField: (name: string, isSensitive: (label: string) => boolean) => boolean;
+  /** Labels of the ordinary fields the receipts show Neo typed into, never the handed-back one. */
+  enteredFields: readonly string[];
+  /** The host's own line for one of those fields. It never carries the value. */
+  formatEntryLine: (label: string) => string;
 }
 
+// A hand-back receipt is written from tool receipts only. Nothing the helper
+// says in its own words is copied, so no wording can attribute the user's
+// entry to Neo. Each line here comes from a call, its result and a window read.
 export function resolveHandbackSubmissions(
   messages: readonly Message[],
   locale: SessionTaskResultStatusWordLocale,
 ): HandbackSubmissionAnalysis {
+  const formatEntryLine = (label: string) => CUA_HANDBACK_SUBMISSION_COPY[locale].entered(
+    locale === 'zh' ? `「${sanitizeQuote(label)}」` : `“${sanitizeQuote(label)}”`,
+  );
   if (!messages.some(message => message.toolResults?.some(result => result.metadata?.code === 'SENSITIVE_STEP_HANDBACK'))) {
-    return { hasSubmission: false, formatLine: (_, base) => base, withoutFieldEchoes: text => text, cleanDetail: detail => detail };
+    return { hasSubmission: false, formatLine: (_, base) => base, repeatsPrivateField: () => false, enteredFields: [], formatEntryLine };
   }
   const callsById = new Map<string, ToolCall>();
   for (const message of messages) {
@@ -534,6 +481,7 @@ export function resolveHandbackSubmissions(
 
   const processed = new Set<string>();
   const attempts: HandbackAttempt[] = [];
+  const handedBack: HandedBackElement[] = [];
   const reads: Array<{ window: DesktopWindowTarget; read: ParsedWindowRead }> = [];
   let current: HandbackAttempt | undefined;
 
@@ -572,6 +520,8 @@ export function resolveHandbackSubmissions(
           afterRead: undefined,
         };
         attempts.push(current);
+        const index = call?.arguments?.element_index;
+        if (typeof index === 'number') handedBack.push({ window: targetWindow, index });
         continue;
       }
 
@@ -627,29 +577,20 @@ export function resolveHandbackSubmissions(
 
   // Collect across the entire run before selecting any quotes. A later field
   // observation can rule out text that an earlier attempt appeared to show.
-  const privacy = collectPrivacyCorpus(messages, callsById);
+  const privacy = collectPrivacyCorpus(messages, callsById, handedBack);
   const suffixByHandbackId = new Map<string, string>();
-  const quoteLines = new Set<string>();
   let hasSubmission = false;
 
   for (const attempt of attempts) {
-    const resolved = resolveAttemptOutcome(attempt, privacy);
-    if (!resolved) continue;
+    const outcome = resolveAttemptOutcome(attempt, privacy);
+    if (!outcome) continue;
     hasSubmission = true;
     suffixByHandbackId.set(
       attempt.handbackId,
-      formatCuaHandbackSubmissionSuffix(locale, attempt.sameWindowSubmissions, resolved.outcome),
+      formatCuaHandbackSubmissionSuffix(locale, attempt.sameWindowSubmissions, outcome),
     );
-    for (const quote of resolved.rawQuotes) quoteLines.add(quote);
-    for (const quote of resolved.formattedQuotes) quoteLines.add(quote);
   }
 
-  const explanationSentences = new Set(
-    desktopVerification[locale].explanation
-      .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
-      .map((sentence) => sentence.trim())
-      .filter(Boolean),
-  );
   const gap = locale === 'zh' ? '' : ' ';
 
   return {
@@ -658,35 +599,16 @@ export function resolveHandbackSubmissions(
       const suffix = suffixByHandbackId.get(handbackId);
       return suffix ? `${baseReceipt}${gap}${suffix}` : baseReceipt;
     },
-    // Remove echoes before the sentence splitter can separate parts of a
-    // secret. Never use this display filter to infer task completion.
-    withoutFieldEchoes: (text, isSensitive) => text?.split('\n').filter(raw => {
-      const line = collapseWhitespace(raw);
-      for (const [value, labels] of privacy.helperFields) {
+    repeatsPrivateField: (name, isSensitive) => {
+      const line = collapseWhitespace(name);
+      for (const [value, labels] of privacy.labelsByFieldValue) {
         if (!line.includes(value)) continue;
-        // Static window quotes exclude every field. Independent work can name
-        // ordinary labeled values, unless another field marks that value private.
-        const privateField = [...labels].some(label => !label || isSensitive(label)
-          || PRIVATE_FIELD_LABEL.test(label));
-        if (privateField && (line === value || value.length > 1)) return false;
+        const privateField = [...labels].some(label => !label || isSensitive(label) || PRIVATE_FIELD_LABEL.test(label));
+        if (privateField && (line === value || value.length > 1)) return true;
       }
-      return true;
-    }).join('\n'),
-    cleanDetail: (detail) => {
-      if (!detail) return detail;
-      return detail
-        .split('\n')
-        .map((line) => withoutEntryClaims(line.trim(), privacy.filledLabelsLower))
-        .filter((line) => {
-          if (!line) return false;
-          if (!hasSubmission) return true;
-          // A bare completion claim contradicts an unverified submission and adds no independent detail.
-          if (/^done[.!]?$/iu.test(line) || explanationSentences.has(line)) return false;
-          const collapsed = collapseWhitespace(line);
-          if (quoteLines.has(line) || quoteLines.has(collapsed)) return false;
-          return true;
-        })
-        .join('\n');
+      return false;
     },
+    enteredFields: privacy.enteredFields,
+    formatEntryLine,
   };
 }

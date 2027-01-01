@@ -61,8 +61,12 @@ import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 import { claimsDoneWithoutAction } from './noActionClaim';
 import { resolveHandbackSubmissions } from './handbackSubmission';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
+import { createLogger } from '../services/infra/logger';
+import { desktopVerification } from '../../shared/i18n/desktopVerification';
 
 export { stripTaskOutcomeMarker };
+
+const logger = createLogger('BackgroundRunOutcome');
 
 const SENSITIVE_REPORT_TOPICS = {
   payment: /付款|支付|扣款|付了|下单|订单已提交|\b(?:pay(?:ment|ing)?|paid|charged|(?:place[ds]?|submit(?:ted)?|confirm(?:ed)?)\s+(?:the\s+|your\s+|\d+\s+)?(?:test\s+)?orders?)\b/iu,
@@ -83,7 +87,42 @@ function cleanIndependentReport(text: string | undefined, isSensitive: (text: st
     .join('\n');
 }
 
-function resolveSensitiveStepReport(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale) {
+/** Files saved and other actions finished outside the desktop, named from their own receipts. */
+function finishedWorkReceipt(
+  messages: readonly Message[],
+  workingDirectory: string | undefined,
+  locale: SessionTaskResultStatusWordLocale,
+  showable: (name: string) => boolean,
+): string {
+  const calls = new Map<string, ToolCall>();
+  const saved = new Set<string>();
+  const actions = new Set<string>();
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) calls.set(call.id, call);
+    for (const result of message.toolResults ?? []) {
+      const call = calls.get(result.toolCallId);
+      if (!call || !result.success || neverRan(result) || parseCuaToolName(call.name) || isPlanningBookkeepingToolName(call.name)) continue;
+      const file = changedFile(call);
+      if (file) saved.add(resolve(workingDirectory ?? '', file.path.replace(/^~(?=\/|$)/, homedir())));
+      // Folder access delivers nothing by itself.
+      else if (getToolResolver().getDefinition(call.name)?.permissionLevel === 'write' && call.name !== 'request_directory') {
+        actions.add(toolUserLabel(call.name, locale));
+      }
+    }
+  }
+  const files = [...saved].map(fileNames([...saved])).filter(showable);
+  const others = [...actions].filter(showable);
+  return [files.length ? SAVED_FILE_RECEIPT[locale](files) : '', others.length ? OTHER_ACTION_RECEIPT[locale](others) : '']
+    .filter(Boolean).join(locale === 'zh' ? '' : ' ');
+}
+
+// Once a step was handed back, the receipt is written from tool receipts alone. Nothing the helper says in its own words
+// is copied, whatever its wording, so no sentence can attribute the user's step to Neo.
+function resolveSensitiveStepReport(
+  messages: readonly Message[],
+  locale: SessionTaskResultStatusWordLocale,
+  workingDirectory?: string,
+) {
   const submissions = resolveHandbackSubmissions(messages, locale);
   const seen = new Set<string>();
   const lines: string[] = [];
@@ -122,14 +161,18 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   if (!lines.length) return undefined;
   const isSensitive = (text: string) => [...sensitiveTopics].some((topic) => topic.test(text))
     || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label));
-  const cleanDetail = (text: string | undefined) => submissions.cleanDetail(
-    cleanIndependentReport(submissions.withoutFieldEchoes(text, isSensitive), isSensitive),
-  );
+  // A name the host shows must not point at the handed-back step or repeat a private field.
+  const showable = (name: string) => cleanIndependentReport(name, isSensitive) === name && !submissions.repeatsPrivateField(name, isSensitive);
   return {
     receipt: lines.join('\n\n'),
-    clickedLabels: [...clickedLabels].filter((label) => cleanDetail(label) === label),
+    // What the receipts prove Neo did besides the handed-back step: a host line per named button, field and finished action.
+    details: [
+      ...[...clickedLabels].filter(showable).map((label) => locale === 'zh' ? `Neo 已点选「${label}」。` : `Neo selected “${label}”.`),
+      ...submissions.enteredFields.filter(showable).map(submissions.formatEntryLine),
+    ],
+    finishedWork: finishedWorkReceipt(messages, workingDirectory, locale, showable),
+    submitted: submissions.hasSubmission,
     isSensitive,
-    cleanDetail,
     onlyCompletedHandbacks,
     canSettleAsCompleted: onlyCompletedHandbacks && !hasIndependentWork,
   };
@@ -444,7 +487,7 @@ export function resolveBackgroundRunTerminal(input: {
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   const serviceKey = resolveBrowserTakeoverTaskHandoff(input.sessionId, messages, deliveryFailure);
   if (serviceKey) return { type: 'task_waiting_for_user', data: { serviceKey, detail: BROWSER_TAKEOVER_TASK_COPY[locale].reason } };
-  const handback = resolveSensitiveStepReport(messages, locale);
+  const handback = resolveSensitiveStepReport(messages, locale, input.workingDirectory);
   // Once the user declined a file step, every use of the helper's account below holds only what its receipts prove.
   const fileFacts = declinedFileFacts(messages, input.workingDirectory, locale);
   const receiptGap = locale === 'zh' ? '' : ' ';
@@ -454,13 +497,20 @@ export function resolveBackgroundRunTerminal(input: {
     ...reported, text: fileFacts.proven(reported.text), otherWork: fileFacts.proven(reported.otherWork) || undefined,
     outcome: reported.outcome && { ...reported.outcome, reason: fileFacts.proven(reported.outcome.reason) || undefined },
   } : reported;
-  const independentDetail = handback?.cleanDetail(parsed.otherWork ?? parsed.text);
-  const unfinishedDetail = handback && parsed.remainingWork && handback.cleanDetail(parsed.outcome?.reason);
-  const clickDetails = handback?.clickedLabels
-    .filter((label) => !independentDetail?.toLowerCase().includes(label.toLowerCase()))
-    .map((label) => locale === 'zh' ? `Neo 已点选「${label}」。` : `Neo selected “${label}”.`);
-  const sensitiveStepReport = handback && [handback.receipt, ...(clickDetails ?? []), independentDetail, unfinishedDetail]
+  // The host's own notice stands in for the reply that carried it. A submission line already states what the window showed.
+  const unverifiedNotice = handback && desktopField.desktopVerification && !handback.submitted ? desktopVerification[locale].explanation : '';
+  // A declined file step already names the finished files next to the receipt.
+  const sensitiveStepReport = handback && [handback.receipt, ...handback.details, unverifiedNotice, fileFacts ? '' : handback.finishedWork]
     .filter(Boolean).join('\n\n');
+  const omitted = handback ? ([['body', reported.text], ['otherWork', reported.otherWork], ['reason', reported.outcome?.reason]] as const)
+    .flatMap(([source, said]) => (said?.trim() ? [source] : [])) : [];
+  if (omitted.length) {
+    // The words themselves stay out of the log as well.
+    logger.info('sensitive_step_report_assistant_text_omitted', {
+      reason: 'receipts_only_after_hand_back', sessionId: input.sessionId, sources: omitted,
+      receiptLines: (handback?.details.length ?? 0) + (handback?.finishedWork && !fileFacts ? 1 : 0),
+    });
+  }
   const reportField = sensitiveStepReport ? { sensitiveStepReport } : {};
   // A hand-back receipt proves the user's part only. Keep host failures and
   // independently unfinished work ahead of any correction to the child verdict.
