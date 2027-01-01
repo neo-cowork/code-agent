@@ -71,6 +71,7 @@ export interface NarrationState {
     narration: VoiceWorkNarration;
     rejectionCount: number;
     ackTimer: ReturnType<typeof setTimeout>;
+    exactPauseTimer?: ReturnType<typeof setTimeout>;
   } | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   retryPending: {
@@ -228,6 +229,11 @@ function injectNarration(session: NarrationSession, narration: VoiceWorkNarratio
   session.narration.inFlight = { narration, rejectionCount, ackTimer };
 }
 
+function clearFlightTimers(flight: NonNullable<NarrationState['inFlight']>): void {
+  clearTimeout(flight.ackTimer);
+  clearTimeout(flight.exactPauseTimer);
+}
+
 function markNarrationDelivered(session: NarrationSession, narrationId: string, reason: 'playback' | 'interrupt'): void {
   const state = session.narration;
   const current = state.inFlight;
@@ -239,7 +245,7 @@ function markNarrationDelivered(session: NarrationSession, narrationId: string, 
     });
     return;
   }
-  clearTimeout(current.ackTimer);
+  clearFlightTimers(current);
   state.inFlight = null;
   state.spokenWorkItemIds.add(narrationId);
   recordVoiceWorkEvent({
@@ -270,7 +276,7 @@ function scheduleNarrationRetry(
 ): void {
   const state = session.narration;
   if (state.inFlight?.narration.workItemId === narration.workItemId) {
-    clearTimeout(state.inFlight.ackTimer);
+    clearFlightTimers(state.inFlight);
     state.inFlight = null;
   }
   if (narration.status === 'milestone') {
@@ -479,7 +485,7 @@ export function handleNarrationInjectionRejected(
   }
   const { narration, rejectionCount } = failed;
   if (reason === 'exact_interrupted') {
-    clearTimeout(failed.ackTimer);
+    clearFlightTimers(failed);
     state.inFlight = null;
     state.spokenWorkItemIds.add(narration.workItemId);
     return;
@@ -487,7 +493,7 @@ export function handleNarrationInjectionRejected(
   if (reason === 'exact_mismatch') {
     const count = mismatches.get(narration) ?? 0;
     if (count >= VOICE_EXACT_SPEECH_MAX_RETRIES) {
-      clearTimeout(failed.ackTimer);
+      clearFlightTimers(failed);
       state.inFlight = null;
       dropNarration(session, narration, 'exact_speech_exhausted');
       return narration.summary;
@@ -515,7 +521,7 @@ export function settleNarrationsForTeardown(session: NarrationSession): void {
     ...(state.retryPending ? [state.retryPending.narration] : []),
     ...[...state.queue.values()].map((entry) => entry.narration),
   ];
-  if (state.inFlight) clearTimeout(state.inFlight.ackTimer);
+  if (state.inFlight) clearFlightTimers(state.inFlight);
   if (state.retryTimer) clearTimeout(state.retryTimer);
   state.inFlight = null;
   state.retryTimer = null;
@@ -533,7 +539,7 @@ export function settleNarrationsForTeardown(session: NarrationSession): void {
 export function dismissNarrationsByPrefix(session: NarrationSession, prefix: string): void {
   const state = session.narration;
   if (state.inFlight?.narration.workItemId.startsWith(prefix)) {
-    clearTimeout(state.inFlight.ackTimer);
+    clearFlightTimers(state.inFlight);
     state.inFlight = null;
   }
   if (state.retryTimer && state.retryPending?.narration.workItemId.startsWith(prefix)) {

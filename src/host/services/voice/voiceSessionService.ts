@@ -10,7 +10,7 @@ import { CLOSING_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 
 import { scheduleVoiceDriverPreparation } from './voiceDriverPreparation';
 import type { WebSocket as WsSocket } from 'ws';
-import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_INTERRUPT_JEV_TIMEOUT_MS, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
+import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS, VOICE_INTERRUPT_JEV_TIMEOUT_MS, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
 import {
   REALTIME_VOICE_PROVIDER_PROFILES,
   resolveRealtimeVoiceSelection,
@@ -534,15 +534,20 @@ async function connectAndBind(
     },
   });
   let exactCandidateId: string | undefined;
-  const settleExactTurn = (candidateId: string) => {
+  const settleExactTurn = (candidateId: string, deadlineReached = false) => {
     if (active?.id !== id || candidateId !== exactCandidateId || active.upstream.kind !== 'relay') return;
     const candidate = active.interruption.candidates.get(candidateId);
     if (!candidate) return;
     // A judgeable final starts an asynchronous decision. A positive verdict
     // interrupts immediately. Recheck non-interrupts after the judge budget.
-    if (candidate.judging) {
+    if (candidate.judging && !deadlineReached) {
       candidate.finalGraceTimer = setTimeout(() => settleExactTurn(candidateId), VOICE_INTERRUPT_JEV_TIMEOUT_MS);
       return;
+    }
+    const flight = active.narration.inFlight;
+    if (flight?.exactPauseTimer) {
+      clearTimeout(flight.exactPauseTimer);
+      flight.exactPauseTimer = undefined;
     }
     exactCandidateId = undefined;
     const interrupted = candidate.classification === 'true_interrupt' || candidate.responseRequested;
@@ -586,7 +591,14 @@ async function connectAndBind(
             if (stale) clearFalseInterruptionWindow(stale);
             active.interruption.candidates.delete(oldest);
           }
-          exactCandidateId = active.narration.inFlight?.narration.workItemId.endsWith(':early-stop') ? candidateId : undefined;
+          const flight = active.narration.inFlight;
+          exactCandidateId = flight?.narration.workItemId.endsWith(':early-stop') ? candidateId : undefined;
+          if (flight && exactCandidateId) {
+            // VAD can replace the candidate, but never extend the first edge's deadline.
+            flight.exactPauseTimer ??= setTimeout(() => {
+              if (exactCandidateId) settleExactTurn(exactCandidateId, true);
+            }, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
+          }
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
