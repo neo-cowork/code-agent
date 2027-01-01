@@ -376,3 +376,82 @@ Cloud 交付规则优先，使用一份跟踪证据。测试用合成临时目�
 ## Siblings
 
 src/host/agent/deliveryCritic.ts、src/host/agent/runtime/maxMode.ts、src/host/agent/scriptRuntime/agentBridge.ts 的提示仍在 prompts 目录外，本单未动。
+
+
+## 返修 59ed9395-278b-4dcb-aa5f-5ac8580abb88
+
+沿用上文七条验收与自检。PR #5552 起点 a1f88c283bd411d863619bc9f72f3ac6c4ac3c7b，origin/main 仍为 B。以下为 Linux Node v24.22.3 上 acd0cf4c7ea35ca3d3ef70f848396ed608c75e6c 的测试树，后续只追加本证据。运行 ID 对应 /tmp/rw-*，摘录带原始行号。
+
+### 通过
+
+- bf2181492cea231c [①] / FB-4405，补验 3、4、7。tests/unit/agent/goalReviewGate.test.ts:118–133 调 runReviewGate('check', 'goal', deps)，先抛 401 Invalid API Key，父模型再返回 insufficient balance。预期与实测均调用两次，pass=false、parsed=false、unverifiable=true。reason 等于共享额度原句，两次错误仅见于 warn，见 rw-OK:15。覆盖 src/host/agent/goalReviewGate.ts:174–175,303–325 和 src/shared/i18n/goalReviewGate.ts:4。
+- FB-6236 配套基线，补验 1、6。测试 :143–146 从 scripts/knip-production-export-ratchet-baseline.json 读取该 gate 的导出豁免，期望且实际不含 REVIEW_SYSTEM_PROMPT，见 rw-OK:17。说明门本身的证据仍为 N0–N2。
+- 6671d61356606009 [②] 同一轮两个新增用例，每次只改一个文件。三个独立变异各通过 1/2，恢复后 2/2。仅衡量回归检测，原产品指标和真实样本数不变。
+
+### 反向变异（接上文）
+
+从同一测试树逐次变异。G 把额度映射换成账号验证，I 把额度不足改成余额为零，K 用 B 的 JSON 恢复唯一已删豁免。每次均从 cp 备份还原，git status 确认生产文件无差异。下列命令每次相同，G、I、K 如期 exit 1，OK 还原后 exit 0。过滤器只选两项。
+
+```sh
+npx vitest run tests/unit/agent/goalReviewGate.test.ts -t 'final balance error|gate export baseline' --reporter=verbose
+```
+
+```text
+rw-G:122  FAIL  tests/unit/agent/goalReviewGate.test.ts > review failure copy > uses the final balance error for shared quota copy after an auth retry
+rw-G:123 AssertionError: expected { pass: false, parsed: false, …(2) } to match object { pass: false, parsed: false, …(2) }
+rw-G:131 -   "reason": "评审没能运行：评审用的模型额度不足，请检查模型设置或稍后再试。",
+rw-G:132 +   "reason": "评审没能运行：评审用的模型没有通过账号验证，请检查模型设置里的密钥。",
+rw-G:148       Tests  1 failed | 1 passed | 112 skipped (114)
+rw-I:122  FAIL  tests/unit/agent/goalReviewGate.test.ts > review failure copy > uses the final balance error for shared quota copy after an auth retry
+rw-I:123 AssertionError: expected '评审没能运行：评审用的模型余额为零，请检查模型设置或稍后再试。' to be '评审没能运行：评审用的模型额度不足，请检查模型设置或稍后再试。' // Object.is equality
+rw-I:140       Tests  1 failed | 1 passed | 112 skipped (114)
+rw-K:122  FAIL  tests/unit/agent/goalReviewGate.test.ts > keeps the moved reviewer prompt out of the gate export baseline
+rw-K:123 AssertionError: expected [ 'REVIEW_SYSTEM_PROMPT' ] to not include 'REVIEW_SYSTEM_PROMPT'
+rw-K:136       Tests  1 failed | 1 passed | 112 skipped (114)
+rw-OK:15  ✓ tests/unit/agent/goalReviewGate.test.ts > review failure copy > uses the final balance error for shared quota copy after an auth retry 9ms
+rw-OK:17  ✓ tests/unit/agent/goalReviewGate.test.ts > keeps the moved reviewer prompt out of the gate export baseline 1ms
+rw-OK:120       Tests  2 passed | 112 skipped (114)
+```
+
+### 公开检查
+
+```text
+rw-U:1 npx vitest run tests/unit/agent/goalReviewGate.test.ts tests/unit/agent/goalCompletionGate.test.ts tests/unit/agent/runtime/goalCompletionGate.test.ts tests/unit/agent/deliveryCritic.test.ts tests/unit/prompts/promptRegression.test.ts tests/unit/prompts/replyLanguageGate.test.ts tests/scripts/promptVersionGate.test.ts
+rw-U:149  Test Files  7 passed (7)
+rw-U:150       Tests  189 passed (189)
+rw-U:158 exit=0
+rw-T:1 npm run typecheck
+rw-T:4 > node node_modules/typescript7/bin/tsc --noEmit
+rw-T:6 exit=0
+rw-E:1 npx eslint tests/unit/agent/goalReviewGate.test.ts src/host/agent/goalReviewGate.ts src/host/prompts/goalReview.ts src/shared/i18n/goalReviewGate.ts
+rw-E:2 exit=0
+rw-H:1 node scripts/host-chinese-error-ratchet.mjs
+rw-H:4 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+rw-H:5 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+rw-H:6 exit=0
+rw-A:1 node scripts/attention-budget-ratchet.mjs
+rw-A:4 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+rw-A:5 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+rw-A:6 exit=0
+rw-C:1 node scripts/ci/host-user-copy-cjk-ratchet.mjs
+rw-C:260 [host-user-copy-cjk-ratchet] 汇总：files=256/256 targets=1271/1271
+rw-C:261 [host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+rw-C:262 exit=0
+rw-S:1 npx tsx scripts/prompt-stale-scan.ts
+rw-S:2 Prompt stale token scan passed (5 target groups).
+rw-S:3 exit=0
+rw-P:1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+rw-P:2 docs/eval/prompt-receipts/f1cd5e78fff03e841cb77e5b0464e797a301a1f118a1f62530c579f080f6ef42.json
+rw-P:3 exit=0
+rw-R:1 npm run -s check:snapshot-replay-sync
+rw-R:2 [snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=8e6f23b708，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+rw-R:3 exit=0
+```
+
+### 失败记录与未运行项
+
+安装时镜像返回 403，切换 registry 后 ONNX 安装报 getaddrinfo EAI_AGAIN api.nuget.org，依赖未齐的 Vitest 启动报缺 picomatch 或 vite，未计入变异。按 .agents/environment.json 用 npm ci --ignore-scripts --replace-registry-host=always --prefer-offline 及 npm run rebuild-native:system 恢复，之后才采集上述结果。公开检查无遗留失败。
+
+- [x] 新增两项断言，三个路径分别红，恢复后完整目标集 189 通过，0 失败，0 跳过。未改生产逻辑、提示或录制输入，重录比较沿用原记录。
+- [ ] 与上文相同的单次私有输入探测 rw-probe:1 输出 MISSING。NOT_RUN gates:fast / private-inputs / mini。下游需在交付 HEAD 补验快门与 mq-focus。
+- [ ] R1–R3 zh/en 仍为 0/6，未取模型、回复或截图。无 UI 变更，Playwright 不适用。队列回执和最终 HEAD CI 待验，CI 只证明明确运行的 job。
