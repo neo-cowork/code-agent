@@ -541,3 +541,200 @@ Playwright 运行 ID browser，端口 22188。沿用本文件 163 行环境，�
 ## 任务书缺什么、我假设了什么
 
 本席缺 mini 依赖，按 Cloud 施工环境保留 G2 修复并标记 G1 受阻。跨稳定性目录的原因是成员详情在 renderer 渲染并共用 shared 提取器。仅过滤整行匹配的中英文通用引导语，保留含实际作业的冒号句。其他措辞仍可能漏判。没有修改模型输入、存储、提示、版本或回执，队列负责提示门和最终绑定。
+
+## Rework r3 · step 1 (2027-01-01)
+
+2fed1706b7335591 [①] measure · PR #5544。原条款及自检保留在上文。启动时 fetch 的远端分支与本地 HEAD 同为 041f8b41d9b61a9c24ef8a71355772f2d401de72（B）。main 为 84badde2663d7ee3c99552dff93ed02d1f251833，未合并。36bfe617492a4965e8e53b40ae3ca33d8ce8a6c4 收窄夹具类型。63a8863e427e733bb5e7c6256e2767723cf9409a（R）加入测试。8e63fc7d4d41997da9d65ca22239818d5d98fc08（F）修复提取器。日志 ID 为 /tmp/member-r3 中的文件名，后跟原始行号。时间均为 UTC。
+
+## 验收条件对照
+
+### 失败 · 修复前
+
+CI run [53039448953 attempt 1](https://github.com/neo-cowork/code-agent/actions/runs/53039448953/job/164235128537) 的 Swarm smoke 在测试类型检查超出零基线。对照 [main 同一 job](https://github.com/neo-cowork/code-agent/actions/runs/53203590004/job/164756156037) 未出现相同错误。仅对照该步骤。
+
+```text
+164235128537:1159 [tsc-tests-ratchet] tests+scripts TypeScript errors current=1 baseline=0 delta=+1
+164235128537:1161   1	tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+164756156037:1144 [tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+```
+
+B 本机 TypeScript 7.0.2，预期零错，实际 TS2322。F 使用相同命令比对，输出见自检。夹具始终有 session-1，改用 satisfies Task 保留具体类型，未改断言、运行值或基线。
+
+```text
+node scripts/tsc-tests-ratchet.mjs
+rat-before:1 [tsc-tests-ratchet] tests+scripts TypeScript errors current=1 baseline=0 delta=+1
+rat-before:2 [tsc-tests-ratchet] ✗ 超基线 1 处——修掉新增的类型错（禁止用 as any / 删断言抹平语义，见工单围栏）
+rat-before:3   1	tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+rat-before:4 exit=1
+node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit --pretty false
+ts-before:1 tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx(143,38): error TS2322: Type 'string | undefined' is not assignable to type 'string | null'.
+ts-before:2   Type 'undefined' is not assignable to type 'string | null'.
+ts-before:3 exit=1
+```
+
+### 通过 · G2
+
+- [x] ④ F，tests/unit/shared/plainTaskGoal.test.ts:67–107。七个中文、五个英文开头分别接原三步。实测与期望逐字相同，分别为「按区域汇总销售额并指出最高的区域」和「Total sales by region and name the highest region.」。具体工作「对两份供应商报价做价格对比」和「Compare the following supplier quotes in order」均仅去冒号。保留原表。
+- [x] ⑤ F，tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx:83–96、115–151。两种语言 × 三来源 × 有目标或仅工具。实测与期望一致，有目标显示标题与销售目标，仅工具时助手和成员显示本地化标签，委派仅标题。原四种状态及六个回归文件均保留。
+- [x] ⑥ 旧渲染两路及提取器原始负控见 66–108 行。r3 未改渲染，新增 G2 提取器负控如下。
+
+同一组固定输入从 22:56:33 至 22:57:46，R → F 的空泛目标从 12/12 降至 0/12（新增单测引导句），组件从 12/12 降至 0/12。具体工作英文对照两次均通过。这些读数仅描述固定输入。完整单测 42 → 55，组件 38 → 50，共 80 → 105，新增 25 项。文件行数依次为 112 → 133、150 → 154，提取器 112 → 121，未改的 MemberConversationView.tsx 为 784 行。
+
+## 反向变异
+
+`npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx`，red 用 R，green 用 F 对应源码。将修复版复制为 fixed，再以 cp 写回 old 备份产生 reverse，退出时以 cp 恢复 fixed 并用 cmp 比对。restored 同命令加 `--reporter=default --reporter=json --outputFile.json=/tmp/member-r3/summary.json`。以下为预期红、绿、反向红、恢复绿。
+
+```text
+red:43 AssertionError: expected '收到的任务调研员请按以下步骤完成任务' to be '收到的任务调研员按区域汇总销售额并指出最高的区域' // Object.is equality
+red:59 AssertionError: expected '收到的任务调研员请按以下步骤完成任务' to be '收到的任务调研员用 读取文件 找出风险。' // Object.is equality
+red:75 AssertionError: expected '收到的任务Analyst请按以下步骤完成任务' to be '收到的任务Analyst按区域汇总销售额并指出最高的区域' // Object.is equality
+red:91 AssertionError: expected '收到的任务Analyst请按以下步骤完成任务' to be '收到的任务Analyst用 读取文件 找出风险。' // Object.is equality
+red:107 AssertionError: expected '收到的任务Sales请按以下步骤完成任务' to be '收到的任务Sales按区域汇总销售额并指出最高的区域' // Object.is equality
+red:123 AssertionError: expected '收到的任务Sales请按以下步骤完成任务' to be '收到的任务Sales' // Object.is equality
+red:139 AssertionError: expected 'Received taskResearcherPerform the fo…' to be 'Received taskResearcherTotal sales by…' // Object.is equality
+red:155 AssertionError: expected 'Received taskResearcherPerform the fo…' to be 'Received taskResearcherUse Work on a …' // Object.is equality
+red:171 AssertionError: expected 'Received taskAnalystPerform the follo…' to be 'Received taskAnalystTotal sales by re…' // Object.is equality
+red:187 AssertionError: expected 'Received taskAnalystPerform the follo…' to be 'Received taskAnalystUse Work on a spr…' // Object.is equality
+red:203 AssertionError: expected 'Received taskSalesPerform the followi…' to be 'Received taskSalesTotal sales by regi…' // Object.is equality
+red:219 AssertionError: expected 'Received taskSalesPerform the followi…' to be 'Received taskSales' // Object.is equality
+red:235 AssertionError: expected '请依次执行以下步骤' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:251 AssertionError: expected '请按顺序完成以下步骤' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:267 AssertionError: expected '请按以下步骤完成任务' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:283 AssertionError: expected '你的任务是' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:299 AssertionError: expected '任务说明' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:315 AssertionError: expected '请在后台完成以下任务' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:331 AssertionError: expected '按以下步骤原样执行' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:347 AssertionError: expected 'Follow these steps in order' to be 'Total sales by region and name the hi…' // Object.is equality
+red:363 AssertionError: expected 'Please complete the following steps i…' to be 'Total sales by region and name the hi…' // Object.is equality
+red:379 AssertionError: expected 'Do the following' to be 'Total sales by region and name the hi…' // Object.is equality
+red:395 AssertionError: expected 'Your task' to be 'Total sales by region and name the hi…' // Object.is equality
+red:411 AssertionError: expected 'Perform the following steps word for …' to be 'Total sales by region and name the hi…' // Object.is equality
+red:427  Test Files  2 failed (2)
+red:428       Tests  24 failed | 81 passed (105)
+red:429    Start at  22:56:33
+red:432 exit=1
+green:5  Test Files  2 passed (2)
+green:6       Tests  105 passed (105)
+green:7    Start at  22:57:04
+green:10 exit=0
+reverse:43 AssertionError: expected '收到的任务调研员请按以下步骤完成任务' to be '收到的任务调研员按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:59 AssertionError: expected '收到的任务调研员请按以下步骤完成任务' to be '收到的任务调研员用 读取文件 找出风险。' // Object.is equality
+reverse:75 AssertionError: expected '收到的任务Analyst请按以下步骤完成任务' to be '收到的任务Analyst按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:91 AssertionError: expected '收到的任务Analyst请按以下步骤完成任务' to be '收到的任务Analyst用 读取文件 找出风险。' // Object.is equality
+reverse:107 AssertionError: expected '收到的任务Sales请按以下步骤完成任务' to be '收到的任务Sales按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:123 AssertionError: expected '收到的任务Sales请按以下步骤完成任务' to be '收到的任务Sales' // Object.is equality
+reverse:139 AssertionError: expected 'Received taskResearcherPerform the fo…' to be 'Received taskResearcherTotal sales by…' // Object.is equality
+reverse:155 AssertionError: expected 'Received taskResearcherPerform the fo…' to be 'Received taskResearcherUse Work on a …' // Object.is equality
+reverse:171 AssertionError: expected 'Received taskAnalystPerform the follo…' to be 'Received taskAnalystTotal sales by re…' // Object.is equality
+reverse:187 AssertionError: expected 'Received taskAnalystPerform the follo…' to be 'Received taskAnalystUse Work on a spr…' // Object.is equality
+reverse:203 AssertionError: expected 'Received taskSalesPerform the followi…' to be 'Received taskSalesTotal sales by regi…' // Object.is equality
+reverse:219 AssertionError: expected 'Received taskSalesPerform the followi…' to be 'Received taskSales' // Object.is equality
+reverse:235 AssertionError: expected '请依次执行以下步骤' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:251 AssertionError: expected '请按顺序完成以下步骤' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:267 AssertionError: expected '请按以下步骤完成任务' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:283 AssertionError: expected '你的任务是' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:299 AssertionError: expected '任务说明' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:315 AssertionError: expected '请在后台完成以下任务' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:331 AssertionError: expected '按以下步骤原样执行' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:347 AssertionError: expected 'Follow these steps in order' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:363 AssertionError: expected 'Please complete the following steps i…' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:379 AssertionError: expected 'Do the following' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:395 AssertionError: expected 'Your task' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:411 AssertionError: expected 'Perform the following steps word for …' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:427  Test Files  2 failed (2)
+reverse:428       Tests  24 failed | 81 passed (105)
+reverse:429    Start at  22:57:21
+reverse:432 exit=1
+restored:4  ✓ tests/unit/shared/plainTaskGoal.test.ts (55 tests) 122ms
+restored:5  ✓ tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx (50 tests) 1657ms
+restored:7  Test Files  2 passed (2)
+restored:8       Tests  105 passed (105)
+restored:9    Start at  22:57:35
+restored:13 exit=0
+```
+
+## 真实运行
+
+### 未运行 · 2fed1706b7335591 [①] G1
+
+按 r3 分工保留 step 2，未启动真实模型会话。三项都没有实机运行 ID、原始行号、审批记录或截图。无可比实机样本，无法估计收益。probe:1 输出 MISSING，仓库根目录仅执行一次规定探针。
+
+- [ ] NOT_RUN ① G1 (0/2). Build unmodified main 84badde2663d7ee3c99552dff93ed02d1f251833 after the original fix. Use the mini runner, recipes, configured dogfood model and both fixtures (季度销售.xlsx, 项目周报.md) with the original ② zh/en prompts. Compare raw tool-bearing spawn_agent.task with Received task in View details to establish reproduction.
+- [ ] NOT_RUN ② G1 (0/2). Repeat with the same inputs on delivered HEAD. Expect the helper name and one regional sales goal without tool names, absolute paths or requirement lists. Pair each SSE task with the visible section and screenshot.
+- [ ] NOT_RUN ③ G1 (0/2). Use both files and ③ zh/en on delivered HEAD. Match two dispatched_task rows per session to both detail pages (risk and sales goals, 0/4 inspected). Restart on the same data and compare one reopened section per language for equality (0/2).
+- [ ] NOT_RUN ①–③ screenshot self-check and UI naming review. Verify locale, names, approvals, wording and workbench card, retain raw run IDs, retry traces and screenshots per brief. Mini focus on tests/unit/shared and tests/renderer/sessionTask with both affected files must pass on delivered HEAD.
+- [ ] NOT_RUN gates:fast / private-inputs / mini (probe MISSING). Run the full gate with the downstream inputs on delivered HEAD. Queue prompt gate and receipt pending.
+
+## Screenshot self-check
+
+- [ ] NOT_RUN ①–③。待 mini 逐页核对语言、标题、目标与重启前后文本。UI naming defects: 无真实会话可供判断。
+
+## Siblings
+
+MemberConversationView.tsx:569–570、698 的节点、委派与存档三路由组件测试覆盖。useRunWorkbenchModel.ts:499 仍读原文，仅待观察。
+
+## Acceptance self-check
+
+F 本地测试，全部命令预期退出 0。原六文件回归 195/195。目录命令覆盖 78 个完整文件，1052/1052（包含上述 105 项，未重复累计）。未使用筛选器。下列检查不代替 CI 或 mini。
+
+```text
+node scripts/tsc-tests-ratchet.mjs
+ratchet:1 [tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+ratchet:2 [tsc-tests-ratchet] ✓ 等于基线，通过（未新增）
+ratchet:3 exit=0
+node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit --pretty false
+diagnostic:1 exit=0
+npm run typecheck
+type:3 > node node_modules/typescript7/bin/tsc --noEmit
+type:5 exit=0
+npx vitest run --maxWorkers=2 tests/renderer/components/memberConversationView.test.tsx tests/renderer/components/memberConversationView.duration.test.tsx tests/renderer/components/memberConversationView.standby.test.tsx tests/renderer/components/internalTextExitMatrix.test.tsx tests/renderer/components/teamRecordPanel.test.tsx tests/unit/services/commandCenter/relayedInputArchive.test.ts
+regression:5  Test Files  6 passed (6)
+regression:6       Tests  195 passed (195)
+regression:14 exit=0
+npx vitest run --maxWorkers=2 tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+focus:5  Test Files  78 passed (78)
+focus:6       Tests  1052 passed (1052)
+focus:14 exit=0
+npx eslint src/shared/utils/plainTaskGoal.ts tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+lint:1 exit=0
+node scripts/check-design-system.mjs
+design:65 ✓ 设计系统门通过
+design:66 exit=0
+node scripts/check-copy.mjs
+copy:7 [check-copy] ✓ 文案门通过
+copy:8 exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt:2 exit=0
+npm run build:web && npm run build:renderer
+build:9   ✓ Web Server → dist/web/webServer.bundle.cjs (37058ms)
+build:376 ✓ built in 1m 10s
+build:377 exit=0
+export E2E_SKIP_BUILD=1; export PLAYWRIGHT_BROWSERS_PATH=/tmp/member-r2/pw FONTCONFIG_FILE=/tmp/member-r2/fonts.conf E2E_DISABLE_VIDEO=1; npm run verify:browser-runtime && npm run test:swarm:e2e
+browser:588 Running 34 tests using 1 worker
+browser:1721   ✘   4 [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示） (54.4s)
+browser:2020   ✓   5 [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示） (retry #1) (58.6s)
+browser:3156     Expected: false
+browser:3157     Received: true
+browser:3161     > 275 |     expect(dispatch.skeletonVisible).toBe(skeletonVisible);
+browser:3182   1 flaky
+browser:3184   33 passed (16.3m)
+browser:3188 Scans: 39; rules with violations: 5; violating nodes: 503.
+browser:3199 exit=0
+```
+
+### 浏览器首次失败后通过
+
+F 的 Web 与 renderer 预先构建，Playwright 复用同一构建，端口 23089。沿用 r2 临时 Chromium 148 与字体配置，诊断仍提示部分缓存及 ffmpeg 缺失。34 项中 33 项首轮通过，1 项不稳定，0 最终失败，0 跳过。chat-long-session-entry-wheel.spec.ts:275 首次分发滚轮时骨架屏仍可见，内置重试通过。未改超时、断言或快照。axe 五类共 503 个节点，较 r2 多 8 个，含重试的扫描结果未单独归因。恢复工作台套件生成的两张图片。浏览器套件只能证明其自身断言。
+
+## 任务书缺什么、我假设了什么
+
+本轮只做公开 step 1。稳定性目录外的 shared 提取器由成员详情渲染路径共用，故同时运行组件与六文件回归。冒号标题仅在去除顺序、方式、地点和任务指令词后不剩文字或数字时判为空泛，匹配只用于判断，具体工作保留原文。未覆盖的同义词仍可能漏判。无模型可见改动，未改提示、版本或回执。由收集器绑定最终 SHA。
+
+### r3 ①② 原文（③–⑥ 见本文件 15、26–34 行）
+
+```text
+① First do one real delegated-task run on a fresh `origin/main` build and check whether "Received task" still shows tool names such as Read or ExcelAutomate. If it does, change it to plain language; if it does not reproduce, write that down and close the ticket. Expected gain: a user who clicks "View details" sees a task description they can understand — proven by the real runs below with the current [MINI PENDING] dogfood model, raw output and screenshots pasted.
+   Baseline: run the ② scenario in both languages on the unmodified build, and paste the raw brief next to the visible section text.
+② Detached helper, after the fix. Target: the helper-node source in `MemberConversationView`. Stage both files: `[MINI PENDING] fixture 季度销售.xlsx [MINI PENDING] fixture 项目周报.md`, with `workspace` set to the path printed by `[MINI PENDING] local verification start`. Send the ② prompt under Real runs. Open the detail page from the UI. The section shows the helper's name and one goal about totalling sales by region, with no tool name, absolute path or requirement list. Proof of path: the `spawn_agent` call in `run-N.sse` whose `task` contains `Read` or `ExcelAutomate`, plus the page assertion.
+```
