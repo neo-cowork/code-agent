@@ -1009,6 +1009,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             updatedAt: Date.now(),
           });
           claim.pending = undefined;
+          // 启动校验读取本轮快照；只同步跟随原规划目录的 cwd，不覆盖显式选择。
+          if (deferExternalDirectory && selectedEngine.cwd === sessionRowWorkingDirectory) {
+            selectedEngine = { ...selectedEngine, cwd: resolvedProject };
+          }
+          if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
           if (deferExternalDirectory) await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
         } catch (err) {
           logger.warn(`[AgentRouter] Failed to prepare re-planned workingDirectory for ${sessionId}:`, err);

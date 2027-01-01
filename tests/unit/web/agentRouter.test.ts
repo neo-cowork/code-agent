@@ -6221,16 +6221,10 @@ describe('createAgentRouter', () => {
         body: JSON.stringify({ prompt: '补充数据', sessionId }),
       });
       const { agentRunSseLimiter } = await import('../../../src/web/helpers/sseConnectionLimit');
-      const conflict = () => { throw new RunSessionConflictError(sessionId, 'active-run'); };
-      const start = vi.spyOn(runRegistry, 'start');
-      const durable = vi.spyOn(runRegistry, 'startDurable');
+      const active = scenario.endsWith('busy') ? runRegistry.start({ sessionId, workspace: original }) : undefined;
       const acquire = vi.spyOn(agentRunSseLimiter, 'tryAcquire');
       try {
         if (scenario === 'limited') acquire.mockReturnValueOnce(null);
-        else if (!failWrite) {
-          start.mockImplementationOnce(conflict);
-          durable.mockImplementationOnce(async () => conflict());
-        }
         const refused = await post();
         expect(refused.status).toBe(failWrite ? 500 : scenario === 'limited' ? 429 : 409);
         expect(await refused.json()).toMatchObject({
@@ -6239,20 +6233,29 @@ describe('createAgentRouter', () => {
         expect(workingDirectory).toBe(original);
         expect(registered).toEqual(failWrite ? [true] : []);
         expect(existsSync(`${tempDataDir}-work`)).toBe(false);
-        expect(runRegistry.hasSession(sessionId)).toBe(false);
+        expect(runRegistry.getBySessionId(sessionId)).toBe(active);
       } finally {
-        start.mockRestore();
-        durable.mockRestore();
+        if (active) runRegistry.unregister(active.context.runId);
         acquire.mockRestore();
       }
-      if (scenario === 'external busy') return;
       failWrite = false;
-      mockCreateAgentLoop.mockImplementationOnce(() => ({ run: vi.fn(async () => undefined), cancel: mockCancel }));
+      if (scenario === 'external busy') {
+        agentEngineMocks.codexRun.mockResolvedValueOnce({
+          runId: 'external-retry', sessionId, engine: 'codex_cli', status: 'completed', outputText: 'OK', exitCode: 0,
+        });
+      } else {
+        mockCreateAgentLoop.mockImplementationOnce(() => ({ run: vi.fn(async () => undefined), cancel: mockCancel }));
+      }
       const retry = await post();
       expect(retry.status).toBe(200);
       await retry.text();
       expect(registered.at(-1)).toBe(true);
       expect(workingDirectory).toBe(expected);
+      if (scenario === 'external busy') {
+        expect(existsSync(expected)).toBe(true);
+        expect(agentEngineMocks.codexRun).toHaveBeenCalledWith(expect.objectContaining({ cwd: expected, workspaceRoot: expected }));
+        return;
+      }
       expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: expected }));
     },
   );
