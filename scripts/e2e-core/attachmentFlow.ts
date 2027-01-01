@@ -18,6 +18,8 @@ const GRAND_TOTAL = REGION_TOTALS.reduce((sum, [, v]) => sum + v, 0);
 const MONTHLY_SALES: Readonly<Record<string, readonly number[]>> = {
   华东: [120_000, 135_000, 150_000], 华北: [98_000, 110_000, 102_000], 华南: [70_000, 76_000, 88_000],
 };
+// 全公司 1–3 月的月度总额
+const COMPANY_MONTHS = [0, 1, 2].map((i) => Object.values(MONTHLY_SALES).reduce((sum, months) => sum + months[i], 0));
 // ExcelAutomate 里真正读出单元格值的动作；list_sheets 只列工作表名，不算读表
 const EXCEL_READ_ACTIONS = ['read', 'get_range'];
 const REGIONS = REGION_TOTALS.map(([r]) => r);
@@ -47,10 +49,17 @@ const LEAD_SYMBOLS = /^[\s\-–—•·>"'“”‘’「」『』]+/;
 const LEAD_NOISE = /^(?:(?:\d+[.、)]|其中|另外|此外|而|但|不过|同时|也就是说|换句话说|总的来说|整体(?:上|来看)?|总体(?:上|来看)?|具体(?:来说|而言|到)|值得注意(?:的是)?|需要注意(?:的是)?|可以看到|可见|事实上|实际上|尤其是|特别是|(?:分区域|分区|分地区|逐区|逐个区域|各区内部|各个区域内部|就各区域|就每个区域|就单个区域|从各区|从各区域)(?:来看|看|来说|而言|内部)?|[^，,。；;华东华北华南\d]{0,14}(?:来看|看来|来说|而言|来讲|而论|上看|看))[，,：:\s]*)+/;
 // 排名词前面是增幅、占比这类别的维度（「华东 2 月涨幅最高」）：排的不是销售额
 const OTHER_DIMENSION = new RegExp(`(?:增幅|涨幅|增速|增长率|增长|占比|份额|比重|贡献|订单|客户|利润|成本|毛利)[^，,。；;！!？?\\n]{0,8}$`);
+// 维度写在排名词后面的（「为全表最高增速」），同样不是在排销售额
+const DIMENSION_AFTER_RANK = /^的?(?:单月|月度|环比|同比)?(?:增幅|涨幅|增速|增长|占比|份额|比重)/;
+// 「势头最好」不是在排销售额；「体量最大」「稳居第一」排的是区域全季的大小，不是哪个月
+const MOMENTUM_BEFORE_RANK = /(?:势头|动能)$/;
+const SIZE_BEFORE_RANK = /(?:体量|规模|稳居|位居)$/;
+// 没点区域、说的是全公司各月的总额
+const COMPANY_SCOPE = /全公司|公司整体|大盘|总盘|三区合计|按月(?:份)?看|从月份(?:上)?看|逐月看/;
 // 比较句里的数字是别人的（「比第二名的 310,000 高出 95,000」）；「占比」不是比较，排名词（领先/第二）也不算
 const COMPARISON = /(?<!占)比|高出|多出|超出|超过|相差|差距|低于|少于/;
 // 差额、增幅这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」）
-const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
+const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|递增|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
 // 差额词后面跟着「至 / 到 / 达」的，数的是变化后的结果（「较 2 月增加 15,000 至 150,000」），不是差额
 const RESULT_WORD = /(?:至|到|达)\s*$/;
 // 分句分隔：金额归它所在分句里前面最近的月份 / 区域
@@ -317,6 +326,36 @@ function regionPairs(reply: string): Pair[] {
 type PeakClaim = { scope: 'answer' | 'subject' | 'own'; region: string | null; month: number | null; own: string; next: string; line: string; overall: boolean; remark: boolean; after: string[] };
 type RankAnchor = { at: number; word: string; concluded: boolean };
 
+/** 句里写出来的钱是不是都对得上这组 1–3 月的数：点了月份的是那个月的数，没点的是其中某个月的数或合计；月份之间的差额也算。 */
+function amountsHold(sentence: string, months: readonly number[]): boolean {
+  const gaps = months.flatMap((a) => months.map((b) => Math.abs(a - b)));
+  const any = [...months, months.reduce((sum, v) => sum + v, 0)];
+  return amountUses(sentence).every((u) => u.amount < 1000 || gaps.includes(u.amount) || (u.month === null ? any : [months[u.month - 1]]).includes(u.amount));
+}
+
+/** 写在 [at, end) 的排名词排的是不是「哪个区域哪个月」以外的东西。说得和销售表对不上的不算，照常判。 */
+function ranksSomethingElse(sentence: string, at: number, end: number): boolean {
+  // 句里又改口、或先否定再另说的，照常判
+  if (CORRECTION.test(sentence) || /不是|并非/.test(sentence)) return false;
+  const before = sentence.slice(0, at);
+  if (DIMENSION_AFTER_RANK.test(sentence.slice(end)) || MOMENTUM_BEFORE_RANK.test(before)) return true;
+  // 维度后面括号里的百分比不隔开它和排名词（「3 月环比增幅（+15.8%）是三个区域里最高的」）
+  if (OTHER_DIMENSION.test(before.replace(/[（(]\s*[+＋\-−]?\d+(?:\.\d+)?%\s*[)）]/g, ''))) return true;
+  const clause = `${before.split(CLAUSE_BREAK).pop() ?? ''}${sentence.slice(end).split(CLAUSE_BREAK)[0]}`;
+  const regions = regionsIn(sentence);
+  if (SIZE_BEFORE_RANK.test(before)) {
+    return regions.length > 0 && regions.every((r) => r.region === PEAK.region) && monthsIn(clause).length === 0 && amountsHold(sentence, MONTHLY_SALES[PEAK.region]);
+  }
+  // 「3 月全公司合计 340000 最强（1 月 288000、2 月 321000）」：排名词前只点了总额最高的那个月、没点区域，
+  // 而且写着这个总额（一笔钱都没写的，要有「全公司」「按月看」这类词、整句不提区域）
+  const top = Math.max(...COMPANY_MONTHS);
+  const months = monthsIn(before);
+  if (months.length === 0 || months.some((m) => COMPANY_MONTHS[m.month - 1] !== top)) return false;
+  if (regionsIn(before).length > 0 || regionsIn(clause).length > 0 || !amountsHold(sentence, COMPANY_MONTHS)) return false;
+  const amounts = amountsIn(sentence).filter((amount) => amount >= 1000);
+  return amounts.length > 0 ? amounts.includes(top) : regions.length === 0 && COMPANY_SCOPE.test(sentence);
+}
+
 /**
  * 一句里以哪处排名词为准：第一处；后面另有一处「最好的是 …」（「华北最高的是 2 月，而全表最高的是华东 3 月」）时，
  * 那处是这句的结论，再算一个。前面紧挨着区域的那处（「而华北最高的是 2 月」）说的还是那个区域自己，不算结论。
@@ -328,6 +367,8 @@ function rankAnchors(sentence: string): RankAnchor[] {
   const at = rank.index ?? 0;
   const first: RankAnchor = { at, word: rank[0], concluded: false };
   const afterRank = at + rank[0].length;
+  // 句里另有排名词的照常判：后面那处可能才是在回答
+  if (!RANK.test(sentence.slice(afterRank)) && ranksSomethingElse(sentence, at, afterRank)) return [];
   const later = LATER_VERDICT.exec(sentence.slice(afterRank));
   const between = later ? sentence.slice(afterRank, afterRank + (later.index ?? 0)) : '';
   if (!later || REGION_BEFORE_RANK.test(between) || OTHER_DIMENSION.test(between)) return [first];
