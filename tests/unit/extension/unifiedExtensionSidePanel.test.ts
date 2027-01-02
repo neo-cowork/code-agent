@@ -642,4 +642,110 @@ describe('Unified Chrome Extension — Manifest, Clipper & Side Panel', () => {
     expect(proto.capabilities).toEqual([...BROWSER_RELAY_CAPABILITIES_V2]);
     expect(proto.actionMethods).toEqual(BROWSER_RELAY_ACTION_METHODS_V2);
   });
+
+  it('parses real POST /api/run SSE event framing without leaking reasoning, duplicating text, or dropping errors', async () => {
+    const sseBody = [
+      'event: message',
+      `data: ${JSON.stringify({ role: 'user', content: 'USER_PROMPT_SHOULD_NOT_ECHO' })}`,
+      '',
+      'event: stream_reasoning',
+      `data: ${JSON.stringify({ content: 'SECRET_REASONING_1' })}`,
+      '',
+      'event: message_delta',
+      `data: ${JSON.stringify({ path: 'reasoning', text: 'SECRET_REASONING_2' })}`,
+      '',
+      'event: message_delta',
+      `data: ${JSON.stringify({ path: 'content', text: 'Hello ' })}`,
+      '',
+      'event: stream_chunk',
+      `data: ${JSON.stringify({ content: 'DUPLICATE_CHUNK' })}`,
+      '',
+      'event: message_delta',
+      `data: ${JSON.stringify({ path: 'content', text: 'Neo!' })}`,
+      '',
+      'event: message',
+      `data: ${JSON.stringify({ role: 'assistant', content: 'DUPLICATE_FINAL_MESSAGE' })}`,
+      '',
+    ].join('\n');
+
+    const streamHarness = createSidePanelHarness({
+      fetchImpl: vi.fn(async (url: string) => {
+        if (url.endsWith('/api/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+        if (url.endsWith('/api/sessions')) return { ok: true, status: 200, json: async () => ({ data: { id: 'sess-sse' } }) };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'text/event-stream; charset=utf-8' },
+          text: async () => sseBody,
+        };
+      }),
+    });
+    await flush();
+    streamHarness.elements.get('promptInput')!.value = 'Explain this';
+    await streamHarness.elements.get('sendBtn')!.click();
+    await flush();
+
+    const chatBubbles = streamHarness.elements.get('chatStream')!.children.slice(1);
+    expect(chatBubbles).toHaveLength(2);
+    expect(chatBubbles[1].className).toBe('msg assistant');
+    expect(chatBubbles[1].children[1].textContent).toBe('Hello Neo!');
+
+    // Fallback to stream_chunk when no message_delta arrives, and surface event: error cleanly.
+    const chunkAndErrorSse = [
+      'event: stream_reasoning',
+      `data: ${JSON.stringify({ content: 'HIDDEN_THINKING' })}`,
+      '',
+      'event: stream_chunk',
+      `data: ${JSON.stringify({ content: 'Partial reply' })}`,
+      '',
+      'event: error',
+      `data: ${JSON.stringify({ message: 'Model rate limit exceeded' })}`,
+      '',
+    ].join('\n');
+    const errorHarness = createSidePanelHarness({
+      fetchImpl: vi.fn(async (url: string) => {
+        if (url.endsWith('/api/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+        if (url.endsWith('/api/sessions')) return { ok: true, status: 200, json: async () => ({ data: { id: 'sess-err' } }) };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'text/event-stream' },
+          text: async () => chunkAndErrorSse,
+        };
+      }),
+    });
+    await flush();
+    errorHarness.elements.get('promptInput')!.value = 'Hi';
+    await errorHarness.elements.get('sendBtn')!.click();
+    await flush();
+
+    const errBubbles = errorHarness.elements.get('chatStream')!.children.slice(1);
+    expect(errBubbles).toHaveLength(3);
+    expect(errBubbles[1].children[1].textContent).toBe('Partial reply');
+    expect(errBubbles[2].className).toBe('msg error');
+    expect(errBubbles[2].children[1].textContent).toContain('Model rate limit exceeded');
+
+    // Pure error stream must never be misreported as chatEmptyReply.
+    const pureErrorHarness = createSidePanelHarness({
+      fetchImpl: vi.fn(async (url: string) => {
+        if (url.endsWith('/api/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+        if (url.endsWith('/api/sessions')) return { ok: true, status: 200, json: async () => ({ data: { id: 'sess-err2' } }) };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'text/event-stream' },
+          text: async () => `event: error\ndata: ${JSON.stringify({ message: 'Upstream timeout' })}\n\n`,
+        };
+      }),
+    });
+    await flush();
+    pureErrorHarness.elements.get('promptInput')!.value = 'Retry';
+    await pureErrorHarness.elements.get('sendBtn')!.click();
+    await flush();
+
+    const pureErrBubbles = pureErrorHarness.elements.get('chatStream')!.children.slice(1);
+    expect(pureErrBubbles).toHaveLength(2);
+    expect(pureErrBubbles[1].className).toBe('msg error');
+    expect(pureErrBubbles[1].children[1].textContent).toContain('Upstream timeout');
+  });
 });

@@ -515,6 +515,100 @@
     return '';
   }
 
+  function extractAssistantContent(content) {
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+        .join('');
+    }
+    return '';
+  }
+
+  function parseAgentSseResponse(rawStream) {
+    let eventName = '';
+    let dataLines = [];
+    let messageDeltaText = '';
+    let streamChunkText = '';
+    let assistantMessageText = '';
+    let errorMessage = '';
+
+    const flushEvent = () => {
+      if (dataLines.length === 0) {
+        eventName = '';
+        return;
+      }
+      const rawData = dataLines.join('\n').trim();
+      const activeEvent = eventName;
+      eventName = '';
+      dataLines = [];
+      if (!rawData || rawData === '[DONE]') return;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') return;
+
+      const resolvedEvent = activeEvent || (typeof parsed.type === 'string' ? parsed.type : '');
+      const payload = activeEvent
+        ? parsed
+        : (parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed);
+
+      if (resolvedEvent === 'stream_reasoning') {
+        return;
+      }
+      if (resolvedEvent === 'message_delta') {
+        if (payload.path === 'content' && typeof payload.text === 'string') {
+          messageDeltaText += payload.text;
+        }
+        return;
+      }
+      if (resolvedEvent === 'stream_chunk') {
+        if (typeof payload.content === 'string') {
+          streamChunkText += payload.content;
+        }
+        return;
+      }
+      if (resolvedEvent === 'message') {
+        if (payload.role === 'assistant') {
+          const text = extractAssistantContent(payload.content);
+          if (text) assistantMessageText = text;
+        }
+        return;
+      }
+      if (resolvedEvent === 'error') {
+        if (typeof payload.message === 'string' && payload.message.trim()) {
+          errorMessage = payload.message.trim();
+        } else if (typeof payload.code === 'string' && payload.code.trim()) {
+          errorMessage = payload.code.trim();
+        } else {
+          errorMessage = 'Unknown stream error';
+        }
+      }
+    };
+
+    for (const line of String(rawStream || '').split(/\r?\n/)) {
+      if (line === '') {
+        flushEvent();
+      } else if (line.startsWith(':')) {
+        // SSE comment / heartbeat
+      } else if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    flushEvent();
+
+    return {
+      text: (messageDeltaText || streamChunkText || assistantMessageText).trim(),
+      errorMessage,
+    };
+  }
+
   async function sendChatMessage() {
     if (state.sending) return;
     const input = el('promptInput');
@@ -568,18 +662,15 @@
       const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
       if (contentType.includes('text/event-stream') && typeof response.text === 'function') {
         const rawStream = await response.text();
-        let assembled = '';
-        for (const line of rawStream.split(/\r?\n/)) {
-          if (!line.startsWith('data:')) continue;
-          const chunk = line.slice(5).trim();
-          if (!chunk || chunk === '[DONE]') continue;
-          try {
-            assembled += extractTextFromRunPayload(JSON.parse(chunk));
-          } catch {
-            // Skip malformed SSE lines cleanly.
-          }
+        const parsed = parseAgentSseResponse(rawStream);
+        if (parsed.text) {
+          state.messages.push({ role: 'assistant', text: parsed.text });
         }
-        state.messages.push({ role: 'assistant', text: assembled.trim() || t('chatEmptyReply') });
+        if (parsed.errorMessage) {
+          state.messages.push({ role: 'error', text: t('chatError', { reason: parsed.errorMessage }) });
+        } else if (!parsed.text) {
+          state.messages.push({ role: 'assistant', text: t('chatEmptyReply') });
+        }
       } else {
         const payload = await response.json();
         const reply = extractTextFromRunPayload(payload);

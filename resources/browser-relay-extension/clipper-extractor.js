@@ -241,6 +241,8 @@
     if (!html.includes(TAKEOVER_OVERLAY_ID) && !html.includes(TAKEOVER_OVERLAY_ATTR)) {
       return html;
     }
+    // Assumes the overlay host contains no nested same-tag light-DOM children
+    // (the takeover UI renders inside an isolated Shadow DOM root).
     let result = html.replace(
       new RegExp(`<([a-z0-9-]+)[^>]*\\bid=["']${TAKEOVER_OVERLAY_ID}["'][^>]*>[\\s\\S]*?</\\1>`, 'gi'),
       '',
