@@ -151,6 +151,8 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     requiresOsSandbox: input.legacyCtx.requiresOsSandbox,
     writeFenceWorkspaceRoot: input.legacyCtx.writeFenceWorkspaceRoot,
     deniedReadRoots: input.legacyCtx.deniedReadRoots,
+    // Dropping this lets a click checked on the user's tab run in another browser.
+    checkedBrowserTarget: input.legacyCtx.checkedBrowserTarget,
     // 漏搬 = bash 扩权检查拿不到绑定实例，按未核验硬拒（不弹卡）。
     policyEnforcer: input.legacyCtx.policyEnforcer,
     workingDir: input.workingDirectory,

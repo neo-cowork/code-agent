@@ -306,6 +306,22 @@ export class RelayBrowserProviderAdapter {
     return { tabRef: result.tabRef, documentRevision: revision, dataUrl: `data:image/jpeg;base64,${result.imageBase64}` };
   }
 
+  async inspectTargetForApproval(input: {
+    identity: SurfaceRuntimeIdentityV1;
+    action: 'click' | 'click_text' | 'press_key';
+    params: Record<string, unknown>;
+    deadlineMs: number;
+    abortSignal?: AbortSignal;
+  }): Promise<unknown> {
+    const binding = this.bindings.get(this.ownerKey(input.identity));
+    if (!binding || !this.hasReadyLease(input.identity)) throw new Error('RELAY_TAB_UNAVAILABLE');
+    this.runtime.browserTabLeases.authorize({
+      leaseId: binding.hostLeaseId, subject: this.leaseSubject(binding), target: binding.target, action: input.action,
+    });
+    const scope = { ...this.commandScope(binding, `inspect:${crypto.randomUUID()}`, input.action, input.abortSignal), deadlineMs: input.deadlineMs };
+    return await this.relay.executeLeasedCommand(scope, 'input.inspect_target', input.params);
+  }
+
   async requestLease(input: RelayBrowserActionInput): Promise<RelayBinding> {
     const existing = this.bindings.get(this.ownerKey(input.identity));
     if (existing) {

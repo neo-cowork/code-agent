@@ -11,6 +11,12 @@ export const browserSubmitButtonWordsZh = [
   '结账',
   '结算',
   '下单',
+  '购买',
+  '抢购',
+  '订购',
+  '确认订单',
+  '确认收货',
+  '重发',
 ] as const;
 
 export const browserSubmitFallbackExtraWordsZh = ['确认'] as const;
@@ -61,6 +67,21 @@ export const browserSubmitNounLabelsZh = [
   '报名历史',
   '下单记录',
   '下单历史',
+  '购买记录',
+  '购买历史',
+  '购买状态',
+  '购买成功',
+  '购买方式',
+  '购买须知',
+  '购买协议',
+  '购买详情',
+  '订购记录',
+  '订购历史',
+  '订购状态',
+  '订购成功',
+  '重发记录',
+  '重发状态',
+  '重发成功',
   '付款状态',
   '支付状态',
   '报名状态',
@@ -94,6 +115,9 @@ export const browserSubmitProgressLabelsZh = [
   '支付中',
   '付款中',
   '结算中',
+  '购买中',
+  '订购中',
+  '重发中',
 ] as const;
 
 /**
@@ -113,6 +137,9 @@ export const browserSubmitWholeLabelsZh = [
   '发送失败',
   '付款失败',
   '支付失败',
+  '购买失败',
+  '订购失败',
+  '重发失败',
 ] as const;
 
 export const browserSubmitWholeLabelLeadsZh = [

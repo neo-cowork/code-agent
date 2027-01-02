@@ -56,6 +56,7 @@ import { browserRelayService } from '../../../../src/host/services/infra/browser
 import { executeRelayBrowserAction } from '../../../../src/host/services/infra/browser/relayActionFacade';
 import { getRelayBrowserProviderAdapter } from '../../../../src/host/services/surfaceExecution/RelayBrowserProviderAdapter';
 import { requestBrowserUploadApproval } from '../../../../src/host/tools/vision/browserUploadApproval';
+import { modelVisibleToolOutput } from '../../../../src/host/tools/toolResultMessageContent';
 
 const hasReadyLease = vi.fn();
 const getBinding = vi.fn();
@@ -249,6 +250,45 @@ describe('owner-scoped Relay dispatch', () => {
       },
     });
     expect(executeRelayBrowserAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['list_tabs', 'get_content', 'click'])(
+    'tells the model how to ask for the user\'s tab when %s runs before any tab was lent',
+    async (action) => {
+      const result = await maybeDispatchRelayBrowserAction({
+        action,
+        params: { engine: 'relay' },
+        context: toolContext(),
+      });
+
+      expect(result).toMatchObject({
+        success: false,
+        error: 'A live owner-scoped Relay tab lease is required.',
+        metadata: { recovery: { code: 'BROWSER_TAB_BORROW_REQUIRED', recommendedAction: 'borrow_browser_tab' } },
+      });
+      const modelText = modelVisibleToolOutput(result!);
+      expect(modelText).toContain('action "launch"');
+      expect(modelText).toContain('engine "relay"');
+      expect(result?.error).not.toContain('launch');
+      expect(executeRelayBrowserAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not suggest another launch when a lent tab has expired', async () => {
+    hasReadyLease.mockReturnValue(false);
+    getBinding.mockReturnValue(readyBinding());
+
+    const result = await maybeDispatchRelayBrowserAction({
+      action: 'get_content',
+      params: { engine: 'relay' },
+      context: toolContext(),
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      metadata: { recovery: { code: 'BROWSER_TAB_BORROW_REQUIRED', recommendedAction: 'renew_or_borrow_browser_tab' } },
+    });
+    expect(result?.metadata?.modelGuidance).toBeUndefined();
   });
 
   it('never forwards a native tabId to the Relay facade', async () => {

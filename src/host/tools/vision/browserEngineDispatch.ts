@@ -2,6 +2,7 @@
  * ADR-041 — decide and optionally short-circuit browser_action to relay engine.
  * M4: finalized with proof/pointer/redaction before returning to the agent.
  */
+import type { CheckedBrowserTarget } from '../../protocol/tools';
 import type { ToolContext, ToolExecutionResult } from '../types';
 import type { BrowserActionEngine } from '../../../shared/contract/desktop';
 import type { ConversationExecutionIntent } from '../../../shared/contract/conversationEnvelope';
@@ -23,6 +24,18 @@ const MANAGED_ONLY_ACTIONS = new Set([
   'import_storage_state',
   'execute_goal',
 ]);
+
+// Model-only: the refusal alone never said which call asks the user, so real runs gave up or told the
+// user to approve a request that had not been sent (N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL r4).
+const BORROW_USER_TAB_GUIDANCE = [
+  "No tab in the user's own Chrome has been lent to this task yet, and the user has not been asked.",
+  'Call this browser tool now with action "launch" and engine "relay": it asks the user to lend the tab they are looking at and waits for their answer. Leave relayActionScopes out unless the user asked to limit what you may do.',
+  'After it succeeds, keep using engine "relay" on that tab and take a get_dom_snapshot first.',
+  'Do not use wait_for_user or a managed browser for this. If the user declines or does not answer, stop and say plainly that nothing was done on their page.',
+].join(' ');
+
+const BROWSER_CHANGED_GUIDANCE = 'Take a new get_dom_snapshot, then send the action again so it is checked on the page where it will run.';
+const LENT_TAB_CHANGED_GUIDANCE = `The tab the user lent from their own Chrome is no longer the page this would act on. If the user meant that tab, do not carry on in another browser; say that it is no longer lent. Otherwise: ${BROWSER_CHANGED_GUIDANCE}`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -88,13 +101,28 @@ function routeTargetWithDestinationFence(
   return source;
 }
 
-export async function maybeDispatchRelayBrowserAction(args: {
+export interface LiveBrowserEngineRouteContext {
+  requestedEngine: BrowserActionEngine;
+  route: ReturnType<typeof resolveBrowserActionEngine>;
+  relayIdentity: {
+    conversationId: string;
+    runId: string;
+    agentId: string;
+  } | null;
+  sourceRouteTarget: BrowserEngineRouteTarget | null;
+  destinationRouteTarget: BrowserEngineRouteTarget | null;
+  ownerBoundSourceTargetRef: unknown;
+  /** Where this action runs now; compared with where it was checked. */
+  browserTarget: CheckedBrowserTarget;
+}
+
+export function resolveLiveBrowserEngineRoute(args: {
   action: string;
   params: Record<string, unknown>;
   url?: string;
   executionIntent?: ConversationExecutionIntent | null;
-  context?: ToolContext;
-}): Promise<ToolExecutionResult | null> {
+  context?: Pick<ToolContext, 'sessionId' | 'runId' | 'agentId'>;
+}): LiveBrowserEngineRouteContext {
   const requestedEngine = (
     typeof args.params.engine === 'string' ? args.params.engine : 'auto'
   ) as BrowserActionEngine;
@@ -168,6 +196,48 @@ export async function maybeDispatchRelayBrowserAction(args: {
       : null,
   });
 
+  return {
+    requestedEngine,
+    route,
+    relayIdentity,
+    sourceRouteTarget,
+    destinationRouteTarget,
+    ownerBoundSourceTargetRef: ownerBoundTargetRef(args.params.targetRef, sourceRouteTarget),
+    browserTarget: route.selectedEngine === 'relay'
+      ? {
+          engine: 'relay',
+          relayTarget: relayBinding && leasedTarget
+            ? JSON.stringify([
+                relayBinding.hostLeaseId,
+                leasedTarget.browserInstanceId,
+                leasedTarget.windowRef,
+                leasedTarget.tabRef,
+                leasedTarget.origin,
+                leasedTarget.documentRevision,
+              ])
+            : null,
+        }
+      : { engine: 'managed', relayTarget: null },
+  };
+}
+
+export async function maybeDispatchRelayBrowserAction(args: {
+  action: string;
+  params: Record<string, unknown>;
+  url?: string;
+  executionIntent?: ConversationExecutionIntent | null;
+  context?: ToolContext;
+}): Promise<ToolExecutionResult | null> {
+  const {
+    requestedEngine,
+    route,
+    relayIdentity,
+    sourceRouteTarget,
+    destinationRouteTarget,
+    ownerBoundSourceTargetRef,
+    browserTarget,
+  } = resolveLiveBrowserEngineRoute(args);
+
   if (
     route.recovery
     && (requestedEngine === 'relay' || requestedEngine === 'managed')
@@ -198,6 +268,11 @@ export async function maybeDispatchRelayBrowserAction(args: {
         recovery: result.success ? null : route.recovery,
       });
     }
+    // An expired or orphaned tab still has a binding: launching again would be refused, so say nothing there.
+    const tabNeverLent = requestedEngine === 'relay'
+      && route.recovery.code === 'BROWSER_TAB_BORROW_REQUIRED'
+      && relayIdentity !== null
+      && sourceRouteTarget === null;
     return finalizeBrowserActionResult({
       result: {
         success: false,
@@ -206,6 +281,7 @@ export async function maybeDispatchRelayBrowserAction(args: {
           engineRoute: route,
           recovery: route.recovery,
           provider: requestedEngine === 'relay' ? 'browser-relay' : 'system-chrome-cdp',
+          ...(tabNeverLent ? { modelGuidance: BORROW_USER_TAB_GUIDANCE } : {}),
         },
       },
       action: args.action,
@@ -215,6 +291,30 @@ export async function maybeDispatchRelayBrowserAction(args: {
       engineRoute: route,
       recovery: route.recovery,
       notes: ['engine routing blocked; follow recovery.recommendedAction'],
+    });
+  }
+
+  // The approval belongs to the browser and tab it was checked on. A lease can lapse, or a tab be lent,
+  // while the card is open; stop here so the next call is checked where it will really run.
+  const checked = args.context?.checkedBrowserTarget;
+  if (checked && (checked.engine !== browserTarget.engine || checked.relayTarget !== browserTarget.relayTarget)) {
+    const provider = checked.engine === 'relay' ? 'browser-relay' : 'system-chrome-cdp';
+    return finalizeBrowserActionResult({
+      result: {
+        success: false,
+        error: 'Nothing was done: the browser this action was checked on changed before it could run.',
+        metadata: {
+          code: 'SURFACE_STATE_STALE',
+          provider,
+          engineRoute: route,
+          modelGuidance: checked.engine === 'relay' ? LENT_TAB_CHANGED_GUIDANCE : BROWSER_CHANGED_GUIDANCE,
+        },
+      },
+      action: args.action,
+      params: args.params,
+      context: args.context,
+      provider,
+      engineRoute: route,
     });
   }
 
@@ -344,7 +444,6 @@ export async function maybeDispatchRelayBrowserAction(args: {
     relayUploadApprovalToken = approval.relayToken;
   }
 
-  const ownerBoundSourceTargetRef = ownerBoundTargetRef(args.params.targetRef, sourceRouteTarget);
   const ownerBoundDestinationTargetRef = ownerBoundTargetRef(
     args.params.destinationTargetRef,
     destinationRouteTarget,

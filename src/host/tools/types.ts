@@ -56,6 +56,8 @@ export interface ToolContext {
   writeFenceWorkspaceRoot?: string;
   /** Host roots denied by the same OS sandbox profile (eval may provide one). */
   deniedReadRoots?: readonly string[];
+  /** Where ToolExecutor checked this click or key press; both context adapters must carry it. */
+  checkedBrowserTarget?: import('../protocol/tools').CheckedBrowserTarget;
   /**
    * The PolicyEnforcer bound to this run's workspace at ToolExecutor bind time
    * (null = no policy file). Deferred checks (bash sandbox escalation) must use

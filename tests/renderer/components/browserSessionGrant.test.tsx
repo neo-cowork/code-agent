@@ -227,4 +227,58 @@ describe('browser session card', () => {
     expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session|始终允许|Always allow/ })).toBeNull();
   });
 
+  it.each([
+    { language: 'zh' as const, cause: 'unreadable' as const, action: 'click' as const },
+    { language: 'en' as const, cause: 'unreadable' as const, action: 'click' as const },
+    { language: 'zh' as const, cause: 'old_extension' as const, action: 'click' as const },
+    { language: 'en' as const, cause: 'old_extension' as const, action: 'click' as const },
+    { language: 'zh' as const, cause: 'old_extension' as const, action: 'press_key' as const },
+    { language: 'en' as const, cause: 'old_extension' as const, action: 'press_key' as const },
+  ])('$language renders relay target-unknown card ($cause, $action) with reload copy when outdated and no internal leakage', ({ language, cause, action }) => {
+    storeState.language = language;
+    storeState.request = {
+      id: `relay-unknown-${language}-${cause}-${action}`,
+      tool: 'Browser',
+      type: 'command',
+      timestamp: 1,
+      details: {
+        action,
+        browserSessionGrant: { target: null, previousOrigins: [] },
+        preview: { type: 'generic', summary: 'Browser', diff: `action: ${action}` },
+      },
+      decisionTrace: {
+        toolName: 'Browser',
+        finalOutcome: 'ask',
+        totalDurationMs: 8,
+        steps: [
+          {
+            layer: 'permission_classifier',
+            rule: 'browser_computer_consequence',
+            result: 'ask',
+            reason: {
+              code: HostReasonCode.PermissionBrowserRelayTargetUnknownConfirmationRequired,
+              metadata: { toolName: 'browser_action', cause },
+              modelText: 'internal relay model text should never render',
+            },
+            durationMs: 7,
+            timestamp: 1,
+          },
+        ],
+      },
+    };
+    const { container } = render(<PermissionCard />);
+    const reason = screen.getByTestId('browser-session-reason').textContent ?? '';
+    expect(reason).toContain(language === 'en' ? 'could not confirm' : '无法确认');
+    if (cause === 'old_extension') {
+      expect(reason).toContain(language === 'en' ? 'reload the browser extension bundled with the app' : '重新加载应用自带的浏览器扩展');
+    } else {
+      expect(reason).not.toContain(language === 'en' ? 'reload' : '重新加载');
+    }
+    expect(container.textContent).not.toContain('browser_action');
+    expect(container.textContent).not.toContain('old_extension');
+    expect(container.textContent).not.toContain('unreadable');
+    expect(container.textContent).not.toContain('internal relay model text');
+    expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session|始终允许|Always allow/ })).toBeNull();
+  });
+
 });

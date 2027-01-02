@@ -54,10 +54,14 @@ export const BROWSER_RELAY_LEASE_ACTION_SCOPES_V2 = [
 
 export type BrowserRelayActionScopeV2 = keyof typeof BROWSER_RELAY_ACTION_METHODS_V2;
 export type BrowserRelayMethodV2 = typeof BROWSER_RELAY_ACTION_METHODS_V2[BrowserRelayActionScopeV2]
-  | 'lease.return';
+  | 'lease.return'
+  | 'input.inspect_target';
 
 export function browserRelayMethodAllowsActionV2(method: string, actionScope: string): boolean {
   if (method === 'lease.return') return actionScope === 'lease:return';
+  if (method === 'input.inspect_target') {
+    return actionScope === 'click' || actionScope === 'click_text' || actionScope === 'press_key';
+  }
   return BROWSER_RELAY_ACTION_METHODS_V2[actionScope as BrowserRelayActionScopeV2] === method;
 }
 
@@ -93,6 +97,7 @@ export interface BrowserRelayHelloV2 {
   extensionInstanceId: string;
   capabilities: BrowserRelayCapabilityV2[];
   supportsTabFocus?: boolean;
+  supportsTargetInspect?: boolean;
   orphanedLeaseIds: string[];
 }
 

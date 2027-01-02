@@ -110,6 +110,7 @@ export function buildLegacyCtxFromProtocol(
     resolver: ctx.resolver,
     toolScope: ctx.toolScope,
     executionIntent: ctx.executionIntent,
+    checkedBrowserTarget: ctx.checkedBrowserTarget,
     neoTag: ctx.neoTag,
   } as LegacyToolContext;
 }

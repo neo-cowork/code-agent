@@ -396,6 +396,12 @@ export interface ToolModule<Args = Record<string, unknown>, Output = unknown> {
 // Context — 注入的只读依赖（对应 CC ToolUseContext 瘦身版）
 // ----------------------------------------------------------------------------
 
+/** The browser a click or key press was checked against. `relayTarget` identifies the lent tab. */
+export interface CheckedBrowserTarget {
+  readonly engine: 'managed' | 'relay';
+  readonly relayTarget: string | null;
+}
+
 export interface ToolContext {
   /** Native Run identity only; Agent Team identity lives in swarmRunScope. */
   readonly runId?: string;
@@ -427,6 +433,8 @@ export interface ToolContext {
   readonly writeFenceWorkspaceRoot?: string;
   /** Host roots denied by the same OS sandbox profile (eval may provide one). */
   readonly deniedReadRoots?: readonly string[];
+  /** Host-issued: a browser action must stop when it would now run somewhere other than where it was checked. */
+  readonly checkedBrowserTarget?: CheckedBrowserTarget;
   /** Opaque host PolicyEnforcer bound for this call (null = no policy file); bash sandbox escalation must not read the process singleton. */
   readonly policyEnforcer?: unknown;
   /**
