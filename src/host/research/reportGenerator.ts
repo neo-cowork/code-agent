@@ -9,6 +9,7 @@ import type {
   ReportStyle,
   DeepResearchConfig,
 } from './types';
+import type { ModelProvider } from '../../shared/contract';
 import type { ModelRouter } from '../model/modelRouter';
 import { getModelMaxOutputTokens } from '../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -253,7 +254,7 @@ export class ReportGenerator {
     try {
       const sessionDefault = resolveSessionDefaultModelConfig();
       const modelId = config.model ?? sessionDefault.model;
-      const reportProvider = (config.modelProvider as 'deepseek' | 'openai' | 'claude' | 'openrouter') ?? sessionDefault.provider;
+      const reportProvider = (config.modelProvider as ModelProvider | undefined) ?? sessionDefault.provider;
       const originalMessages: Array<{ role: string; content: string }> = [
         { role: 'user', content: reportPrompt },
       ];

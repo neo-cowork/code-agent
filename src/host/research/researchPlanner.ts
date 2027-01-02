@@ -10,6 +10,7 @@ import type {
   ResearchStep,
   DeepResearchConfig,
 } from './types';
+import type { ModelProvider } from '../../shared/contract';
 import type { ModelRouter } from '../model/modelRouter';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { createLogger } from '../services/infra/logger';
@@ -127,7 +128,7 @@ export class ResearchPlanner {
     try {
       const sessionDefault = resolveSessionDefaultModelConfig();
       const response = await this.modelRouter.chat({
-        provider: (config.modelProvider as 'deepseek' | 'openai' | 'claude' | 'openrouter') ?? sessionDefault.provider,
+        provider: (config.modelProvider as ModelProvider | undefined) ?? sessionDefault.provider,
         model: config.model ?? sessionDefault.model,
         messages: [{ role: 'user', content: planPrompt }],
         maxTokens: 2000,

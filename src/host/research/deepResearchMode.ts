@@ -146,7 +146,9 @@ export class DeepResearchMode {
             status: step.status === 'completed' ? 'completed' : 'running',
           });
         },
-        {}
+        {
+          isCancelled: () => this.isCancelled,
+        }
       );
 
       const executedPlan = await executor.executeWithReflection(plan, config);
