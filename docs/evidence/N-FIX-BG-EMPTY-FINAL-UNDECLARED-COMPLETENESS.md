@@ -1233,3 +1233,189 @@ MISSING
 ## 任务书缺什么、我假设了什么
 
 The r4 instructions give precedence to the two-case rule and separately preserve conflicting origin/main controls. I treated the forwarded relay marker as the boundary between delegate_task and the existing direct artifact projections. The old seven-leg expectations explicitly identified as wrong in the original assignment remain corrected. The r4 changes to existing expectations affect only branch-added single-image and undeclared complete pairs. The scripted harness supplies the wrapped request and plan. The checker depends on the original request reaching it and cannot recover a lost original from a plan. Source intent comes from the existing material, read and redirect signals. This does not prove that a conversion used the right contents or how many unnamed outputs were wanted.
+
+## Rework r5 (2026-12-31)
+
+### 历轮反复退回的共同原因与本轮架构复盘（重设计分析）
+
+Across r1–r5 (`9d3603ec` → `dc742c56` → `f5881985` → `d6ee6c07` → `4e193246`), the repeated rework loops stemmed from two structural defects rather than isolated one-off bugs:
+
+1. **r1–r4: Inferring unconstrained source-free output completeness from prose (resolved by the r4 two-case rule, kept intact per r5).**
+   - r1–r3 attempted to certify arbitrary source-free undeclared requests by matching format words or adding `VERB_OBJECT_BRIDGE` heuristics to guess singular vs. plural image requests. Each round leaked another phrasing (`"Make two CSV files"`, plan-only `"Save actions.csv."`, `"Generate two PNG images."`, `"Generate a PNG image of a cat and a PNG image of a dog."`, `"生成图片文件两张：一张首页图，一张封面图"`, `"Generate PNG images for the home page and the settings page."`, `"生成两份 CSV，其中一份叫 actions.csv"`, `"Create two CSV files, one of them named actions.csv"`).
+   - The r4 two-case rule eliminated that entire class of heuristic drift: without a structured `outputs` binding, an empty `delegate_task` reply fails closed unless disk + request structure prove either (a) an explicit in-place edit of every rewritten pre-existing file (`explicit_edit`) or (b) a named source-to-target conversion (`named_conversion`) with every requested format present and no untouched non-source target. Per r5, this two-case rule and edit-wording recognition are preserved unchanged.
+2. **r1–r5 (G1): Split freshness clock authority along the no-binding path.**
+   - `appendRequestedNoneProduced` → `verifyRequestedWrites` anchored write freshness to `lastUserTimestamp(input.messages)` (the timestamp of the run's user message), whereas `checkBackgroundWrites`'s no-binding branch filtered `candidates(...)` exclusively against `startedAt` (`Date.now()` captured in `TaskManager`) minus 50 ms.
+   - In `tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx` (`camera in-place edit`), `stageSource` calls `utimesSync(path, 1, 1)` (`mtimeMs = 1000`). On macOS (APFS/HFS+), backdating mtime also moves `birthtimeMs` to `1000`, so the test computes `timestamp = 1001` and stamps the rewritten file at `1011` — both predating `startedAt` (`Date.now()`). Linux keeps the original wall-clock `birthtimeMs`, hiding the split until macOS verification in r5.
+   - **Why a naive `Math.min(startedAt, userTimestamp) - 50` would be unsafe:** Subtracting 50 ms below `userTimestamp = 1001` yields `951`, which admits an *untouched* pre-existing `stageSource` file stamped at `1000` (1 ms before `userTimestamp`). Indeed, under `origin/main` reverse mutation (`r5-mut-main`), the untouched negative control `pre-started-untouched` falsely completed for this exact reason.
+   - **Clean fix (`src/host/task/undeclaredBackgroundWrites.ts:59-69`, `src/host/task/requestedOutputSlots.ts:147-153`):** `undeclaredWriteBounds(messages, startedAt)` computes:
+     - `anchor = userTimestamp > 0 ? Math.min(startedAt, userTimestamp) : startedAt`
+     - `cutoff = Math.min(startedAt - 50, anchor)`
+     - `candidates(...)` in the no-binding branch filters with `bounds.cutoff`; secondary multi-format `verifyRequestedWrites` uses `bounds.anchor`; `oldNames(input, since)` retains `startedAt` so pre-existing sources in truncated 2,001-file workspaces (where `exchangeMessages` uses `Date.now() - 100`) are still recognized as predating launch.
+
+#### Why a file written before the run still cannot earn a receipt
+
+1. **Production runs (`userTimestamp >= startedAt`):** `TaskManager` records `startedAt = Date.now()` before `orchestrator.sendMessage` creates the run's user message, so `anchor === startedAt` and `cutoff === startedAt - 50` — zero relaxation in live runs.
+2. **Pre-`startedAt` user-message timestamps (`userTimestamp < startedAt`, e.g. macOS `1001`):** `cutoff = Math.min(startedAt - 50, 1001) = 1001` does **not** subtract 50 ms below `userTimestamp`, so a pre-existing file stamped at `1000` (`mtimeMs = 1000 < 1001`) is dropped as `no_verified_write` (proven by `pre-started-untouched`).
+3. **Tool-touch isolation (`runTouchedPathValues`):** `candidates(...)` only evaluates paths reported by this run's write/artifact/command tool results; untouched files on disk (such as `stale`'s `meeting-actions.csv` or `dual`'s `notes.csv`) never enter `candidates`.
+4. **Run-start state & intent checks:** Pre-existing files (`start === 'present'`) can never satisfy a new-file output slot (`unrequested_rewrite` / `rewritten_source`), and untouched pre-existing files named in the request fail closed (`untouched_target`) unless verified as source material.
+
+### 验收条件对照 · r5
+
+Environment: Linux x86_64, Node `v24.15.0`, npm `11.12.1`, Vitest `v5.1.2`.
+Fetched `origin/main` baseline: `3553dabe` (merge-tree clean with `origin/mq/fix-bg-empty-final-undeclared-completeness`, zero conflicts; no main merge performed).
+Continued on `mq/fix-bg-empty-final-undeclared-completeness` from `4e193246127ddf96dadc9bd2fb5883b7f625c77a`:
+- Test-only repro commit (red before fix): `059cd80c5e101c32ab3e3c143476d6975033b651` (`r5-before`)
+- Production fix commit: `4d4199ab55f3a904d5472b4338735b383587a8f6`
+- Final tested code/test build (adds `+1ms` to fixture `utimesSync` stamp to eliminate Node 24 Linux libuv float64 `-0.001ms` rounding below `startedAt` in `bound=true` legs without altering any assertion): `a65782d4c2b04f2ccf707651f85ce88761198eb4` (`r5-green`, `r5-mut-g1`, `r5-mut-main`, `r5-restored`, `r5-core3`, `r5-wide4`, `r5-typecheck`, `r5-eslint`, `r5-ratchets`).
+
+| Clause ID | Original Requirement (verbatim) | Build / Run | Expected vs Observed | Status |
+|---|---|---|---|---|
+| `b1b35c4e374ad90e` `[①]` runtime | ① 后台任务正文为空且未传结构化交付声明时，不再仅凭工作区文件变动把任务误判为已完成：仅改写输入图 camera.jpg 时必须判失败并给「重试」，不把输入图列为成果（明确要求原地修改时仍算完成） | `a65782d4` / `r5-restored:13-14,33-39`, `r5-core3:67,81` | 5 source-only rewrites (`separate`, `separate-zh`, `produce-zh`, `turn`, `use`) → `failed`, `requestedWrite: null`, `refs: []`, `重试`, no `camera.jpg`; 4 explicit edits (`edit`, `overwrite-zh`, `edit-zh`, `overwrite`) + `camera in-place edit` + `camera in-place edit of three inputs` → `completed`, `written_this_run`, `camera.jpg` / 3 inputs listed, no `重试`. | PASS (Linux) |
+| `7958f7306e4c2556` `[②]` runtime | ② 要求生成多个文件或多种格式（如两份 CSV 只写出 1 份、同时要 CSV 和 PDF 只写出 CSV）且未传交付声明、正文为空时，不得误报已完成，须判失败并给「重试」；旧文件作输入转换产出新文件（如 notes.csv -> meeting-actions.csv）仍算完成 | `a65782d4` / `r5-restored:15-32,40-46` | All incomplete, stale, partial-plan, count-only, and r4 source-free cases (`dual`, `stale`, `missing`, `complete`, `partial-plan`, `partial-image`, `single-image`, `cat-dog`, `two-images-zh`, `pages`, `one-named-zh`, `one-named`, `named-alone`, `plan-only`, `missing-second`, `count-only`, `count-only-zh`, `dual-zh`, `save-zh`, `dual-absent`, `missing-zh`, `complete-zh`) → `failed`, `refs: []`, `重试`; conversions (`convert`, `convert-zh`, `from`) → `completed`, `meeting-actions.csv` only, `notes.csv` hash unchanged; bound `complete` (`r5-restored:12`) → `completed`, both `actions.csv` and `report.pdf`. | PASS (Linux) |
+| `49c15d9f67aee31f` `[③]` runtime | ③ 遵守不得新增脆弱中文/英文措辞正则或动词表硬猜的约束，采用结构化输入/输出追踪或无声明时的保守收口策略 | `a65782d4` / `r5-regex` (`THREE_DOT_REGEX_EXIT=1`) | `git diff origin/main...HEAD -- src/host \| grep -nE '^\+.*(RegExp\|/[^/ ]+/[gimsuy]*\.(test\|exec))'` returned 0 hits (exit 1). `deliverableDiskCheck.ts` diff is `2 insertions(+), 2 deletions(-)` (zero net line growth). No new wording regex, number words, or verb table; no test-only exports (`undeclaredWriteBounds` is consumed by production `src/host/task/requestedOutputSlots.ts`). Count-only requests without structured declaration remain conservatively failed closed. | PASS (Linux) |
+| `0c8e56b5a64e83e9` `[④]` test + `[G1]` | ④ 补齐覆盖上述三类反例与合法转换正例的自动化回归测试，改回旧逻辑时测试变红；G1：使 `camera in-place edit` 在 macOS 与 Linux 均绿（不改 `taskOutcomeMarkerTerminalProjection.test.tsx`），并补充在 Linux 可复现前置时间戳编辑的回归测试 | `059cd80c` (`r5-before`) → `a65782d4` (`r5-green`, `r5-mut-g1`, `r5-mut-main`, `r5-restored`, `r5-core3`, `r5-wide4`) | `taskOutcomeMarkerTerminalProjection.test.tsx` untouched (`git diff origin/main...HEAD -- tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx` empty), 84/84 passed on Linux. New Linux repro `pre-started-edit` was RED before fix (`no_verified_write`), GREEN after (`explicit_edit`), RED when G1 fix reverted (1/54 failed), and GREEN restored (54/54). New negative control `pre-started-untouched` stays `failed` (`no_verified_write`) after fix and turns RED when reverted to `origin/main` (27/54 failed). | PASS (Linux); macOS rerun PENDING |
+| `[⑤]` live | ⑤ 实机双语转换（ZH/EN dogfood 模型）+ 截图 + 审批与可见文案审查 | `[MINI PENDING]` | Not executed in Linux cloud container without mini driver / authorized model configuration / live desktop runtime. | NOT_RUN (PENDING mini) |
+
+### Failed before fix (`059cd80c5e101c32ab3e3c143476d6975033b651` on Linux)
+
+Command: `NEO_OUTPUT_EVIDENCE=1 npx vitest run --maxWorkers=2 tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx`
+
+~~~text
+r5-before:4 {"leg":"pre-started-edit","request":"Edit and save the image camera-front.jpg in place.","bound":false,"timestamp":1001,"finalMtime":1010.999,"launchBefore":1798895591649,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798895591652-ejmpgk","outcome":"unverified","reason":"no_verified_write"},"before":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera-front.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r5-before:5 {"leg":"pre-started-untouched","request":"Edit and save the image camera-front.jpg in place.","bound":false,"timestamp":1001,"finalMtime":1000,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798895591698-lg5md4","outcome":"unverified","reason":"no_verified_write"},"before":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r5-before:60    ❯ undeclared pre-startedAt timestamp anchor (2)
+r5-before:61      × completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt 48ms
+r5-before:62      ✓ rejects an untouched pre-existing file stamped 1 ms before the user-message timestamp 42ms
+r5-before:110  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > undeclared pre-startedAt timestamp anchor > completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt
+r5-before:111 AssertionError: expected 'failed' to be 'completed' // Object.is equality
+r5-before:113 Expected: "completed"
+r5-before:114 Received: "failed"
+r5-before:143  Test Files  1 failed (1)
+r5-before:144       Tests  2 failed | 52 passed (54)
+~~~
+
+*(Note: The second failure in `r5-before` was `bound=true > complete`, caused by Linux Node 24 libuv `utimesSync(path, new Date(), new Date())` float64 rounding `Date.now()` down by `-0.0009765625 ms` below `startedAt`; commit `a65782d4` updated the simulated producer fixture stamp to `new Date(Date.now() + 1)` without modifying any assertion or `bound=true` production code.)*
+
+### Fixed green (`a65782d4c2b04f2ccf707651f85ce88761198eb4` on Linux)
+
+~~~text
+r5-green:4 {"leg":"pre-started-edit","request":"Edit and save the image camera-front.jpg in place.","bound":false,"timestamp":1001,"finalMtime":1010.999,"launchBefore":1798895717539,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798895717541-n570eg","outcome":"written_this_run","reason":"explicit_edit"},"before":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera-front.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"event":"task_completed","requestedWrite":["camera-front.jpg"],"status":"completed","refs":["camera-front.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera-front.jpg"}
+r5-green:5 {"leg":"pre-started-untouched","request":"Edit and save the image camera-front.jpg in place.","bound":false,"timestamp":1001,"finalMtime":1000,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798895717582-iezj2t","outcome":"unverified","reason":"no_verified_write"},"before":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r5-green:47  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx (54 tests) 2278ms
+r5-green:49  Test Files  1 passed (1)
+r5-green:50       Tests  54 passed (54)
+r5-green:51    Start at  13:15:08
+r5-green:52    Duration  10.42s (transform 41%, import 32%, tests 22%, environment 4%)
+~~~
+
+### 反向变异 · r5
+
+Backed up `src/host/task/requestedOutputSlots.ts` and `src/host/task/undeclaredBackgroundWrites.ts` into `/tmp/r5-bak/`, ran two negative controls against `a65782d4c2b04f2ccf707651f85ce88761198eb4`, restored from the `/tmp/r5-bak/` copies (not `git checkout`), verified `cmp -s` and `git diff --exit-code HEAD` returned 0, and deleted `/tmp/r5-bak/` on exit.
+
+#### 1. G1 fix reverted to `4e193246127d` (`r5-mut-g1`, Linux)
+
+~~~text
+r5-mut-g1:4 {"leg":"pre-started-edit","request":"Edit and save the image camera-front.jpg in place.","bound":false,"timestamp":1001,"finalMtime":1010.999,"launchBefore":1798895749969,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798895749971-gnyspc","outcome":"unverified","reason":"no_verified_write"},"before":{"camera-front.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera-front.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r5-mut-g1:61      × completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt 46ms
+r5-mut-g1:62      ✓ rejects an untouched pre-existing file stamped 1 ms before the user-message timestamp 42ms
+r5-mut-g1:110  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > undeclared pre-startedAt timestamp anchor > completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt
+r5-mut-g1:111 AssertionError: expected 'failed' to be 'completed' // Object.is equality
+r5-mut-g1:127  Test Files  1 failed (1)
+r5-mut-g1:128       Tests  1 failed | 53 passed (54)
+r5-mut-g1:129    Start at  13:15:41
+r5-mut-g1:130    Duration  9.82s (transform 40%, import 33%, tests 23%, environment 4%)
+~~~
+
+#### 2. No-binding branch reverted to `origin/main` `appendRequestedNoneProduced(...).requestedWrite` (`r5-mut-main`, Linux)
+
+~~~text
+r5-mut-main:57      × explicit_edit 12ms
+r5-mut-main:58      × missing_format 5ms
+r5-mut-main:61      × completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt 43ms
+r5-mut-main:62      × rejects an untouched pre-existing file stamped 1 ms before the user-message timestamp 41ms
+r5-mut-main:72      × separate 37ms
+r5-mut-main:74      × dual 37ms
+r5-mut-main:77      × missing 38ms
+r5-mut-main:78      × complete 38ms
+r5-mut-main:79      × partial-plan 35ms
+r5-mut-main:80      × partial-image 36ms
+r5-mut-main:81      × single-image 36ms
+r5-mut-main:82      × cat-dog 37ms
+r5-mut-main:83      × two-images-zh 38ms
+r5-mut-main:84      × pages 36ms
+r5-mut-main:85      × one-named-zh 36ms
+r5-mut-main:86      × one-named 36ms
+r5-mut-main:87      × named-alone 36ms
+r5-mut-main:88      × plan-only 35ms
+r5-mut-main:90      × count-only 36ms
+r5-mut-main:91      × count-only-zh 36ms
+r5-mut-main:92      × separate-zh 36ms
+r5-mut-main:96      × overwrite-zh 37ms
+r5-mut-main:97      × edit-zh 36ms
+r5-mut-main:99      × dual-zh 35ms
+r5-mut-main:100     × save-zh 36ms
+r5-mut-main:104     × missing-zh 36ms
+r5-mut-main:105     × complete-zh 36ms
+r5-mut-main:579  Test Files  1 failed (1)
+r5-mut-main:580       Tests  27 failed | 27 passed (54)
+r5-mut-main:581    Start at  13:15:52
+r5-mut-main:582    Duration  9.74s (transform 40%, import 32%, tests 22%, environment 5%)
+~~~
+
+#### 3. Restored from `/tmp/r5-bak/` backup copy (`r5-restored`, Linux)
+
+~~~text
+r5-restored:47  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx (54 tests) 2146ms
+r5-restored:49  Test Files  1 passed (1)
+r5-restored:50       Tests  54 passed (54)
+r5-restored:51    Start at  13:16:02
+r5-restored:52    Duration  9.89s (transform 41%, import 32%, tests 22%, environment 4%)
+~~~
+
+### Local verification (`a65782d4c2b04f2ccf707651f85ce88761198eb4`, Linux)
+
+- **Core 3 suites (Verification step 2, Linux):** `npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx tests/unit/task/requestedOutputSlots.test.ts`
+  - `tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx`: **84 passed, 0 failed, 0 skipped (Linux)** — includes `camera in-place edit` (`r5-core3:67`) and `camera in-place edit of three inputs` (`r5-core3:81`).
+  - `tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx`: **54 passed, 0 failed, 0 skipped (Linux)** — includes `pre-started-edit` (`r5-core3:42`) and `pre-started-untouched` (`r5-core3:43`).
+  - `tests/unit/task/requestedOutputSlots.test.ts`: **5 passed, 0 failed, 0 skipped (Linux)**.
+  - Total (Core 3, Linux): **143 passed, 0 failed, 0 skipped across 3 files** (`r5-core3:284-287`, Duration `16.88s`).
+- **Related 4 suites (Linux):** `npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/task/deliveredTaskGluedFileNames.test.ts tests/unit/task/deliveredTaskWithoutList.test.ts tests/unit/agent/runtime/deliverableDiskCheck.test.ts tests/unit/agent/runtime/deliverableProducedFiles.test.ts`
+  - `tests/unit/task/deliveredTaskGluedFileNames.test.ts`: **790 passed (Linux)**
+  - `tests/unit/task/deliveredTaskWithoutList.test.ts`: **540 passed (Linux)**
+  - `tests/unit/agent/runtime/deliverableDiskCheck.test.ts`: **105 passed (Linux)**
+  - `tests/unit/agent/runtime/deliverableProducedFiles.test.ts`: **45 passed (Linux)**
+  - Total (Related 4, Linux): **1,480 passed, 0 failed, 0 skipped across 4 files** (`r5-wide4:173350-173353`, Duration `65.88s`).
+- **Distinct local total (Linux):** **1,623 passed, 0 failed, 0 skipped across 7 test files.**
+- **Typecheck & static gates (Linux):**
+  - `GOMAXPROCS=2 npm run typecheck`: **PASS** (`TYPECHECK_EXIT=0`, `typescript7/bin/tsc --noEmit`).
+  - `npx eslint $(git diff --name-only origin/main...HEAD -- src tests)`: **PASS** (`ESLINT_EXIT=0`).
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`current=138 baseline=146`, sync bridge `current=0 baseline=0`).
+  - `node scripts/attention-budget-ratchet.mjs`: **PASS** (`current=86 baseline=86`, voice `current=103 baseline=103`).
+  - `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`: **PASS** (`docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`).
+  - `git diff origin/main...HEAD -- src/host | grep -nE '^\+.*(RegExp|/[^/ ]+/[gimsuy]*\.(test|exec))'`: **PASS** (0 hits, exit 1).
+  - `git diff --check`: **PASS** (exit 0).
+
+### Unrun and pending on the delivered HEAD
+
+- Private-input availability probe (executed once from repository root):
+  ```sh
+  node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+  MISSING
+  ```
+- [ ] `NOT_RUN gates:fast / private-inputs / mini` (probe returned `MISSING`; downstream verification required on delivered HEAD).
+- [ ] **macOS rerun of Verification step 2** (`tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx`, `backgroundRequestedWriteBoundedBaseline.test.tsx`, `requestedOutputSlots.test.ts`): no macOS host available in this Linux cloud container; pending downstream macOS run.
+- [ ] **⑤ `[MINI PENDING]`** Live ZH and EN dogfood conversions (`[MINI PENDING] authorized model configuration`, raw `delegate_task` trace, `deliverable_binding_absent` log, stored row, screenshots, file-open check, `会议纪要.md` hash, approval receipts, visible-UI audit) — pending mini verification on delivered HEAD.
+- [ ] **CI & queue gates**: PR CI (including CI typecheck and full Vitest shards), queue prompt gate, and collector binding are pending on delivered HEAD. CI proves only its explicit jobs. Playwright E2E is inapplicable (host-only change; zero renderer/UI edits).
+
+### Acceptance self-check · r5
+
+- [x] `b1b35c4e374ad90e` `[①]`, `7958f7306e4c2556` `[②]`, `49c15d9f67aee31f` `[③]`, `0c8e56b5a64e83e9` `[④]` and `[G1]` verified locally on Linux (1,623 passed, 0 failed, 0 skipped across 7 suites; typecheck, ESLint, both ratchets, and three-dot regex grep all green).
+- [x] `taskOutcomeMarkerTerminalProjection.test.tsx` untouched; r4 two-case rule and edit-wording recognition preserved; pre-fix red, fixed green, G1-reverted red, `origin/main`-reverted red, and backup-restored green all recorded.
+- [ ] macOS rerun of Verification step 2, `NOT_RUN gates:fast / private-inputs / mini`, ⑤ live bilingual conversions, and PR CI remain pending.
+
+### 任务书缺什么、我假设了什么 · r5
+
+- No macOS host is available in the Linux cloud container, so macOS verification of `camera in-place edit` relies on the Linux pre-`startedAt` reproduction (`pre-started-edit`, `timestamp=1001`, `mtimeMs=1011`, `startedAt=Date.now()`) and is recorded as pending macOS confirmation.
+- The local collector files referenced in the redesign header (`~/.ship/collect/state/...`, `~/work/queue/rework/...`) do not exist in the Linux cloud container; the root-cause analysis drew from all prior rework sections (r1–r4) in this tracked evidence file and the attached r5 collector rework note.
+- PR #5539 on `mq/fix-bg-empty-final-undeclared-completeness` was previously closed (`解除云端绑定，改派本机 claude/gemini/grok 接手`); because `mq/fix-bg-empty-final-undeclared-completeness` has no open PR, delivery pushes cleanly to `mq/fix-bg-empty-final-undeclared-completeness` and opens a draft PR referencing #5539 so CI and downstream collection can run without force-pushing or touching `main`.
+- In `backgroundRequestedWriteBoundedBaseline.test.tsx`, `utimesSync(path, new Date(), new Date())` intermittently truncated `mtimeMs` by `-0.0009765625 ms` below `startedAt` on Linux Node 24 in `bound=true` legs (unrelated to the no-binding branch); stamping the simulated producer write with `new Date(Date.now() + 1)` eliminates the harness rounding flake without touching any assertion or `bound=true` host code.
