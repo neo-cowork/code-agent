@@ -192,13 +192,12 @@ export const BrowserElementInspectorOverlay: React.FC<BrowserElementInspectorOve
           data-testid="browser-element-inspector-card"
           {...browserStageOverlayMarker}
           onMouseDown={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
           className="absolute bottom-3 left-1/2 z-30 w-[min(360px,94%)] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-900/95 p-2.5 text-[11px] text-zinc-200 shadow-2xl"
         >
           <div className="mb-2 flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="truncate font-mono text-[11px] font-semibold text-sky-300">
+                <span className="truncate font-mono text-[11px] font-semibold text-badge-info">
                   {selectedElement.selector}
                 </span>
                 <span className="shrink-0 rounded bg-white/10 px-1 py-0.2 text-[10px] text-zinc-300">
@@ -207,7 +206,7 @@ export const BrowserElementInspectorOverlay: React.FC<BrowserElementInspectorOve
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-400">
                 {selectedElement.reactComponentName && (
-                  <span data-testid="browser-element-react-name" className="text-emerald-300">
+                  <span data-testid="browser-element-react-name" className="text-badge-success">
                     {`${copy.elementPickerComponent}: <${selectedElement.reactComponentName} />`}
                   </span>
                 )}
@@ -229,11 +228,11 @@ export const BrowserElementInspectorOverlay: React.FC<BrowserElementInspectorOve
           <div className="mb-2 rounded-md border border-white/[0.08] bg-zinc-950/70 p-2">
             <div className="mb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1 text-[10px] font-medium text-zinc-300">
-                <Sparkles className="h-3 w-3 text-sky-400" />
+                <Sparkles className="h-3 w-3 text-badge-info" />
                 {copy.styleAdjusterTitle}
               </span>
               {styleDiffs.length > 0 && (
-                <span data-testid="browser-style-diff-badge" className="text-[10px] text-sky-300">
+                <span data-testid="browser-style-diff-badge" className="text-[10px] text-badge-info">
                   {formatSurfaceExecutionCopy(copy.styleAdjusterDiffCount, { count: styleDiffs.length })}
                 </span>
               )}
@@ -346,11 +345,10 @@ export const BrowserElementInspectorOverlay: React.FC<BrowserElementInspectorOve
           data-testid="browser-area-quote-card"
           {...browserStageOverlayMarker}
           onMouseDown={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
           className="absolute bottom-3 left-1/2 z-30 w-[min(340px,92%)] -translate-x-1/2 rounded-lg border border-white/15 bg-zinc-900/95 p-2.5 text-[11px] text-zinc-200 shadow-2xl"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="font-medium text-sky-300">
+            <span className="font-medium text-badge-info">
               {formatSurfaceExecutionCopy(copy.areaPickerElementsCount, {
                 count: selectedArea.elements.length,
               })}

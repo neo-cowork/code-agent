@@ -14,7 +14,7 @@ interface NativeWebViewBounds {
 interface BrowserStageSurfaceProps {
   /**
    * Active rendering backend (ADR-091):
-   * - `'screencast'`: adaptive CDP JPEG live stream (`<img>` surface)
+   * - `'screencast'`: adaptive CDP JPEG live stream (image surface)
    * - `'native-webview'`: Tauri v2 child-webview (`WebviewBuilder`) geometry anchor slot
    */
   backend: BrowserStageBackendKind;

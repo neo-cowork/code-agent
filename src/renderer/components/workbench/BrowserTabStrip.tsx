@@ -88,7 +88,7 @@ export const BrowserTabStrip: React.FC<BrowserTabStripProps> = ({
               <span
                 data-testid={`browser-tab-agent-badge-${tab.id}`}
                 title={copy.tabAgentControlled}
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/20 px-1 py-0.5 text-[9px] font-medium text-sky-300"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/20 px-1 py-0.5 text-[9px] font-medium text-badge-info"
               >
                 <MousePointer2 className="h-2.5 w-2.5" />
                 <span>Neo</span>

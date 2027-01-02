@@ -47,7 +47,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         data-testid="browser-annotate-mode-pin"
         onClick={() => onSwitchMode('pin')}
         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
-          toolMode === 'pin' ? 'bg-sky-500/25 text-sky-200' : 'text-zinc-400 hover:text-zinc-200'
+          toolMode === 'pin' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
         <MapPin className="h-3 w-3" />
@@ -59,7 +59,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         data-testid="browser-annotate-mode-element"
         onClick={() => onSwitchMode('element')}
         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
-          toolMode === 'element' ? 'bg-sky-500/25 text-sky-200' : 'text-zinc-400 hover:text-zinc-200'
+          toolMode === 'element' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
         <Crosshair className="h-3 w-3" />
@@ -71,7 +71,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         data-testid="browser-annotate-mode-area"
         onClick={() => onSwitchMode('area')}
         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
-          toolMode === 'area' ? 'bg-sky-500/25 text-sky-200' : 'text-zinc-400 hover:text-zinc-200'
+          toolMode === 'area' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
         <SquareDashedMousePointer className="h-3 w-3" />
