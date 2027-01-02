@@ -662,7 +662,11 @@ describe('automatic vision route availability', () => {
     });
     const result = resolveModelDecision(input);
     expect(result.config).toEqual(input.requestedConfig);
-    expect(result.decision).toMatchObject({ reason: 'fallback-availability', fallbackFrom: `xiaomi/${DEFAULT_MODELS.vision}` });
+    expect(result.decision).toMatchObject({
+      reason: 'fallback-availability',
+      fallbackKind: 'availability',
+      fallbackFrom: `xiaomi/${DEFAULT_MODELS.vision}`,
+    });
     expect(resolveModelDecision({ ...input, providerSettings: { xiaomi: { enabled: true, apiKeyConfigured: true } } }).config)
       .toMatchObject({ provider: 'xiaomi', model: DEFAULT_MODELS.vision });
   });

@@ -402,14 +402,16 @@ describe('custom provider labels in chat diagnostics', () => {
 
 describe('provider identity ownership in route diagnostics', () => {
   it.each([
-    ['openai', 'openai', 'openai', 'openai'],
-    ['custom-beta', 'openai', 'Beta Relay', 'openai'],
-    ['openai', 'custom-beta', 'openai', 'Beta Relay'],
+    ['openai', 'openai', 'openai', 'openai', 'OpenAI', 'OpenAI'],
+    ['custom-beta', 'openai', 'Beta Relay', 'openai', 'Beta Relay', 'OpenAI'],
+    ['openai', 'custom-beta', 'openai', 'Beta Relay', 'OpenAI', 'Beta Relay'],
   ] as const)('labels the route from %s to %s with the matching provider identity', (
     requestedProvider,
     resolvedProvider,
     requestedLabel,
     resolvedLabel,
+    summaryRequestedLabel,
+    summaryResolvedLabel,
   ) => {
     useAppStore.setState({ language: 'en' });
     const providerIdentity = buildModelProviderIdentity('custom-beta', {
@@ -438,8 +440,8 @@ describe('provider identity ownership in route diagnostics', () => {
       `${requestedLabel}/gpt-4o`,
       `${resolvedLabel}/gpt-4o`,
     ]);
-    const requested = `${requestedLabel}/gpt-4o`;
-    const resolved = `${resolvedLabel}/gpt-4o`;
+    const requested = `${summaryRequestedLabel}/gpt-4o`;
+    const resolved = `${summaryResolvedLabel}/gpt-4o`;
     expect(getByTestId('route-trace-chip').title).toBe(
       requestedProvider === resolvedProvider ? resolved : `${requested} -> ${resolved}`,
     );
@@ -616,8 +618,8 @@ describe('custom provider names in the route chip fallback sentence', () => {
     expect(decision.strategySummary).toBe(baseDecision.strategySummary);
     const { container, titles, chip, details } = renderChip(decision);
     const expected = language === 'zh'
-      ? `原模型 ${label}/relay-model 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。`
-      : `The original model ${label}/relay-model was unavailable, so deepseek/deepseek-v4-flash took over this task.`;
+      ? `原模型 ${label}/relay-model 不可用，切到 DeepSeek/deepseek-v4-flash 完成当前任务。`
+      : `The original model ${label}/relay-model was unavailable, so DeepSeek/deepseek-v4-flash took over this task.`;
     expect(chip.title).toBe(expected);
     expect(details.textContent).toContain(expected);
     expect(chip.textContent).toContain(language === 'zh' ? '可用性降级' : 'Model unavailable');
@@ -645,8 +647,8 @@ describe('custom provider names in the route chip fallback sentence', () => {
     expect(decision.strategySummary).toBe(baseDecision.strategySummary);
     const { container, titles, chip, details } = renderChip(decision);
     const expected = language === 'zh'
-      ? `原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 ${label}/vision-model 完成当前任务。`
-      : `The original model deepseek/deepseek-v4-flash lacks image understanding, so ${label}/vision-model took over this task.`;
+      ? `原模型 DeepSeek/deepseek-v4-flash 缺少视觉能力，切到 ${label}/vision-model 完成当前任务。`
+      : `The original model DeepSeek/deepseek-v4-flash lacks image understanding, so ${label}/vision-model took over this task.`;
     expect(chip.title).toBe(expected);
     expect(details.textContent).toContain(expected);
     expect(container.textContent).not.toMatch(/custom-/i);
@@ -697,8 +699,8 @@ describe('custom provider names in the route chip fallback sentence', () => {
     });
     const { chip, details } = renderChip(decision);
     const expected = language === 'zh'
-      ? '原模型 xiaomi/neohorse-1.5-flash-preview 不可用，切到 deepseek/deepseek-v4-flash 完成当前任务。'
-      : 'The original model xiaomi/neohorse-1.5-flash-preview was unavailable, so deepseek/deepseek-v4-flash took over this task.';
+      ? '原模型 小米 MiMo/neohorse-1.5-flash-preview 不可用，切到 DeepSeek/deepseek-v4-flash 完成当前任务。'
+      : 'The original model Xiaomi MiMo/neohorse-1.5-flash-preview was unavailable, so DeepSeek/deepseek-v4-flash took over this task.';
     expect(chip.title).toBe(expected);
     expect(details.firstElementChild?.textContent).toBe(expected);
     if (language === 'en') expect(chip.title).not.toMatch(/[\u3400-\u9fff]/);
@@ -759,8 +761,8 @@ describe('custom provider names in the route chip fallback sentence', () => {
     });
     const { chip } = renderChip(legacy);
     expect(chip.title).toBe(language === 'zh'
-      ? '原模型 deepseek/deepseek-v4-flash 缺少视觉能力，切到 自定义模型服务/vision-model 完成当前任务。'
-      : 'The original model deepseek/deepseek-v4-flash lacks image understanding, so Custom provider/vision-model took over this task.');
+      ? '原模型 DeepSeek/deepseek-v4-flash 缺少视觉能力，切到 自定义模型服务/vision-model 完成当前任务。'
+      : 'The original model DeepSeek/deepseek-v4-flash lacks image understanding, so Custom provider/vision-model took over this task.');
   });
 
   it.each(['zh', 'en'] as const)('ignores Chinese host strategySummary when a %s fallback row lacks a parseable fallback source', (language) => {

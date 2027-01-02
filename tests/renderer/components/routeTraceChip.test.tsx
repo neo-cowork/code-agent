@@ -16,8 +16,8 @@ afterEach(() => {
 
 describe.each(['zh', 'en'] as const)('RouteTraceChip %s', (language) => {
   const labels = language === 'zh'
-    ? ['能力切换', '视觉能力', '可用性降级']
-    : ['Capability switch', 'Vision needed', 'Model unavailable'];
+    ? ['能力切换', '视觉能力', '可用性降级', '模型切换']
+    : ['Capability switch', 'Vision needed', 'Model unavailable', 'Model switched'];
   it.each([
     ['reasoning', 'capability-fallback', 'capability', 'reasoning', labels[0]],
     ['other', 'capability-fallback', undefined, undefined, labels[0]],
@@ -27,18 +27,20 @@ describe.each(['zh', 'en'] as const)('RouteTraceChip %s', (language) => {
     ['vision', 'capability-vision', undefined, undefined, labels[1]],
     ['legacy vision', 'fallback-availability', 'capability', 'vision', labels[1]],
     ['availability', 'fallback-availability', 'availability', undefined, labels[2]],
-    ['legacy without kind', 'fallback-availability', undefined, undefined, labels[2]],
+    ['legacy without kind', 'fallback-availability', undefined, undefined, labels[3]],
   ] as const)('%s (%s, %s, %s) → %s checks text-badge-warning and icon', (
     _name, reason, fallbackKind, fallbackCapability, label,
   ) => {
     useAppStore.setState({ language });
-    const { getByTestId } = render(<RouteTraceChip decision={{
+    const { getByTestId } = render(<RouteTraceChip defaultExpanded decision={{
       requestedProvider: 'openai', requestedModel: 'source',
       resolvedProvider: 'openai', resolvedModel: 'target',
       role: null, billingMode: 'plan', fallbackFrom: 'openai/source',
       reason, fallbackKind, fallbackCapability,
     }} />);
     const chip = getByTestId('route-trace-chip');
+    const details = getByTestId('route-trace-details');
+    const firstLine = details.firstElementChild?.textContent ?? '';
     const warning = label === labels[2];
     expect(chip.textContent).toContain(label);
     expect(chip.textContent?.includes(labels[2])).toBe(warning);
@@ -46,6 +48,89 @@ describe.each(['zh', 'en'] as const)('RouteTraceChip %s', (language) => {
     expect(chip.classList.contains('text-zinc-400')).toBe(!warning);
     expect(chip.querySelector('.lucide-git-branch') !== null).toBe(!warning);
     expect(chip.querySelector('.lucide-triangle-alert, .lucide-alert-triangle') !== null).toBe(warning);
+    if (label === labels[3]) {
+      expect(`${chip.textContent ?? ''}\n${chip.title}\n${firstLine}`).not.toMatch(/不可用|可用性降级|unavailable/i);
+    }
+  });
+
+  it('keeps a legacy fallback row with no parseable source neutral without unavailable wording', () => {
+    useAppStore.setState({ language });
+    const { getByTestId } = render(<RouteTraceChip defaultExpanded decision={{
+      requestedProvider: 'openai', requestedModel: 'gpt-4o',
+      resolvedProvider: 'deepseek', resolvedModel: 'deepseek-v4-flash',
+      role: null, billingMode: 'payg', fallbackFrom: null,
+      reason: 'fallback-availability',
+    }} />);
+    const chip = getByTestId('route-trace-chip');
+    const firstLine = getByTestId('route-trace-details').firstElementChild?.textContent ?? '';
+    expect(chip.textContent).toContain(labels[3]);
+    expect(chip.classList.contains('text-zinc-400')).toBe(true);
+    expect(chip.classList.contains('text-badge-warning')).toBe(false);
+    expect(chip.querySelector('.lucide-git-branch')).not.toBeNull();
+    expect(chip.querySelector('.lucide-triangle-alert, .lucide-alert-triangle')).toBeNull();
+    expect(chip.title).toBe('OpenAI/gpt-4o -> DeepSeek/deepseek-v4-flash');
+    expect(firstLine).toBe(chip.title);
+    expect(`${chip.textContent ?? ''}\n${chip.title}\n${firstLine}`).not.toMatch(/不可用|可用性降级|unavailable/i);
+  });
+
+  it('names built-in, user-named, custom, and unknown providers in summary while keeping raw ids in Diagnostics', () => {
+    const xiaomiName = language === 'zh' ? '小米 MiMo' : 'Xiaomi MiMo';
+    const cases = [
+      {
+        names: {},
+        from: { provider: 'openai', model: 'gpt-4o' },
+        to: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
+        expectedFrom: 'OpenAI/gpt-4o',
+        expectedTo: `${xiaomiName}/mimo-v2.5-pro`,
+      },
+      {
+        names: { openai: 'Corp OpenAI' },
+        from: { provider: 'openai', model: 'anthropic/claude-opus-4-8' },
+        to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+        expectedFrom: 'Corp OpenAI/anthropic/claude-opus-4-8',
+        expectedTo: 'DeepSeek/deepseek-v4-flash',
+      },
+      {
+        names: { 'custom-named': 'Team Relay' },
+        from: { provider: 'custom-named', model: 'relay-1' },
+        to: { provider: 'custom-provider', model: 'relay-2' },
+        expectedFrom: 'Team Relay/relay-1',
+        expectedTo: `${language === 'zh' ? '自定义模型服务' : 'Custom provider'}/relay-2`,
+      },
+      {
+        names: {},
+        from: { provider: 'mystery-vendor', model: 'vendor/model-x' },
+        to: { provider: 'openai', model: 'gpt-4o' },
+        expectedFrom: 'mystery-vendor/vendor/model-x',
+        expectedTo: 'OpenAI/gpt-4o',
+      },
+    ];
+    for (const item of cases) {
+      cleanup();
+      useAppStore.setState({ language, providerDisplayNames: item.names });
+      const { getByTestId } = render(<RouteTraceChip defaultExpanded defaultDiagnosticsExpanded decision={{
+        requestedProvider: item.from.provider,
+        requestedModel: item.from.model,
+        resolvedProvider: item.to.provider,
+        resolvedModel: item.to.model,
+        role: null,
+        billingMode: 'payg',
+        reason: 'fallback-availability',
+        fallbackKind: 'availability',
+        fallbackFrom: `${item.from.provider}/${item.from.model}`,
+      }} />);
+      const chip = getByTestId('route-trace-chip');
+      const firstLine = getByTestId('route-trace-details').firstElementChild?.textContent ?? '';
+      const expected = language === 'zh'
+        ? `原模型 ${item.expectedFrom} 不可用，切到 ${item.expectedTo} 完成当前任务。`
+        : `The original model ${item.expectedFrom} was unavailable, so ${item.expectedTo} took over this task.`;
+      expect(chip.title).toBe(expected);
+      expect(firstLine).toBe(expected);
+      if (item.from.provider === 'openai' && item.from.model === 'gpt-4o') {
+        expect(getByTestId('route-trace-diagnostics').textContent).toContain('openai/gpt-4o');
+      }
+    }
+    useAppStore.setState({ providerDisplayNames: {} });
   });
 });
 
