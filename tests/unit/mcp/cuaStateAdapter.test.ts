@@ -50,6 +50,10 @@ function element(
 class FakeDriver implements CuaDriverPort {
   generation = 'cua-driver:1';
   appName = 'Notes';
+  isOnScreen = true;
+  onCurrentSpace = true;
+  minimized?: boolean;
+  windowKind?: string;
   calls: Array<{ toolName: string; args: Record<string, unknown> }> = [];
   observations: CuaDriverCallResult[] = [];
   observationGenerations: string[] = [];
@@ -67,8 +71,10 @@ class FakeDriver implements CuaDriverPort {
             app_name: this.appName,
             title: 'Draft',
             bounds: { x: 1, y: 2, width: 300, height: 200 },
-            is_on_screen: true,
-            on_current_space: true,
+            is_on_screen: this.isOnScreen,
+            on_current_space: this.onCurrentSpace,
+            ...(this.minimized !== undefined ? { minimized: this.minimized } : {}),
+            ...(this.windowKind ? { kind: this.windowKind } : {}),
           }],
         },
       };
@@ -761,6 +767,166 @@ describe('CuaStateAdapter', () => {
       // ……所以 end 侧也不会发出一个对不上的 end_session。
       await adapter.endSurfaceSession(legacy);
       expect(lifecycleSessions(driver, 'end_session')).toEqual([]);
+    });
+  });
+
+  describe('off-Space / occluded background capability flag', () => {
+    it('keeps default strict rejection when window is off-Space or occluded', async () => {
+      const driver = new FakeDriver();
+      driver.isOnScreen = false;
+      driver.onCurrentSpace = false;
+      driver.observations.push(snapshot('offspace-default', [element(1, 'Title', 'old')]));
+      const adapter = new CuaStateAdapter(driver);
+      const state = await observe(adapter);
+
+      const res = await adapter.execute({
+        operation: 'act',
+        stateId: state.stateId,
+        mutation: { kind: 'set_value', elementRef: 'e1', value: 'new', deliveryMode: 'background' },
+      }, context);
+
+      expect(driver.calls.filter((call) => call.toolName === 'set_value')).toHaveLength(0);
+      if (res.response.operation !== 'act') throw new Error('expected act');
+      expect(res.response.result.error?.kind).toBe('state_conflict');
+    });
+
+    it('allows background AX elementRef actions on off-Space/occluded windows when allowOffSpaceBackground is enabled', async () => {
+      const driver = new FakeDriver();
+      driver.isOnScreen = false;
+      driver.onCurrentSpace = false;
+      driver.observations.push(
+        snapshot('offspace-before', [element(9, 'Title', 'old')]),
+        snapshot('offspace-after', [element(9, 'Title', 'new')]),
+      );
+      const adapter = new CuaStateAdapter(driver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const state = await observe(adapter);
+
+      const res = await adapter.execute({
+        operation: 'act',
+        stateId: state.stateId,
+        mutation: { kind: 'set_value', elementRef: 'e1', value: 'new', deliveryMode: 'background' },
+        expect: { kind: 'element_value_equals', elementRef: 'e1', value: 'new' },
+      }, context);
+
+      expect(driver.calls.filter((call) => call.toolName === 'set_value')).toHaveLength(1);
+      if (res.response.operation !== 'act') throw new Error('expected act');
+      expect(res.response.result).toMatchObject({
+        delivery: 'confirmed',
+        verification: 'satisfied',
+        overall: 'succeeded',
+        successorState: { hostRevision: 1 },
+      });
+    });
+
+    it('supports per-request allowOffSpaceBackground while still rejecting foreground, point clicks, minimized, degraded, and annotations', async () => {
+      // 1. Per-request opt-in works for occluded AX element click
+      const okDriver = new FakeDriver();
+      okDriver.isOnScreen = false;
+      okDriver.observations.push(
+        snapshot('occluded-1', [element(1, 'Save')]),
+        snapshot('occluded-2', [element(1, 'Saved')]),
+      );
+      const okAdapter = new CuaStateAdapter(okDriver);
+      const okState = await observe(okAdapter);
+      const okRes = await okAdapter.execute({
+        operation: 'act',
+        stateId: okState.stateId,
+        allowOffSpaceBackground: true,
+        mutation: { kind: 'click', elementRef: 'e1', deliveryMode: 'background' },
+      }, context);
+      expect(okDriver.calls.filter((call) => call.toolName === 'click')).toHaveLength(1);
+      if (okRes.response.operation !== 'act') throw new Error('expected act');
+      expect(okRes.response.result.delivery).toBe('confirmed');
+
+      // 2. Foreground delivery mode is ALWAYS rejected off-Space
+      const fgDriver = new FakeDriver();
+      fgDriver.onCurrentSpace = false;
+      fgDriver.observations.push(snapshot('fg-1', [element(1, 'Save')]));
+      const fgAdapter = new CuaStateAdapter(fgDriver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const fgState = await observe(fgAdapter);
+      const fgRes = await fgAdapter.execute({
+        operation: 'act',
+        stateId: fgState.stateId,
+        mutation: { kind: 'click', elementRef: 'e1', deliveryMode: 'foreground' },
+      }, context);
+      expect(fgDriver.calls.filter((call) => call.toolName === 'click')).toHaveLength(0);
+      if (fgRes.response.operation !== 'act') throw new Error('expected act');
+      expect(fgRes.response.result.error?.kind).toBe('state_conflict');
+
+      // 3. Coordinate/point clicks are ALWAYS rejected off-Space
+      const ptDriver = new FakeDriver();
+      ptDriver.onCurrentSpace = false;
+      ptDriver.observations.push(snapshot('pt-1', [element(1, 'Save')]));
+      const ptAdapter = new CuaStateAdapter(ptDriver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const ptState = await observe(ptAdapter);
+      const ptRes = await ptAdapter.execute({
+        operation: 'act',
+        stateId: ptState.stateId,
+        mutation: { kind: 'click', point: { x: 20, y: 20, screenshotId: ptState.screenshotId ?? '' } },
+      }, context);
+      expect(ptDriver.calls.filter((call) => call.toolName === 'click')).toHaveLength(0);
+      if (ptRes.response.operation !== 'act') throw new Error('expected act');
+      expect(ptRes.response.result.error?.kind).toBe('state_conflict');
+
+      // 4. Minimized windows are ALWAYS rejected off-Space
+      const minDriver = new FakeDriver();
+      minDriver.isOnScreen = false;
+      minDriver.minimized = true;
+      minDriver.observations.push(snapshot('min-1', [element(1, 'Save')]));
+      const minAdapter = new CuaStateAdapter(minDriver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const minState = await observe(minAdapter);
+      const minRes = await minAdapter.execute({
+        operation: 'act',
+        stateId: minState.stateId,
+        mutation: { kind: 'click', elementRef: 'e1', deliveryMode: 'background' },
+      }, context);
+      expect(minDriver.calls.filter((call) => call.toolName === 'click')).toHaveLength(0);
+      if (minRes.response.operation !== 'act') throw new Error('expected act');
+      expect(minRes.response.result.error?.kind).toBe('state_conflict');
+
+      // 5. Degraded snapshots without reliable AX backing are ALWAYS rejected off-Space
+      const degDriver = new FakeDriver();
+      degDriver.onCurrentSpace = false;
+      const degradedSnap = snapshot('deg-1', [element(1, 'Save')]);
+      degradedSnap.structured!.degraded = true;
+      degDriver.observations.push(degradedSnap);
+      const degAdapter = new CuaStateAdapter(degDriver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const degState = await observe(degAdapter);
+      const degRes = await degAdapter.execute({
+        operation: 'act',
+        stateId: degState.stateId,
+        mutation: { kind: 'click', elementRef: 'e1', deliveryMode: 'background' },
+      }, context);
+      expect(degDriver.calls.filter((call) => call.toolName === 'click')).toHaveLength(0);
+      if (degRes.response.operation !== 'act') throw new Error('expected act');
+      expect(degRes.response.result.error?.kind).toBe('state_conflict');
+
+      // 6. Screen annotation target ALWAYS stays rejected off-Space even when allowOffSpaceBackground is true
+      const annDriver = new FakeDriver();
+      annDriver.onCurrentSpace = false;
+      annDriver.observations.push(snapshot('ann-1', [element(1, 'Save')]));
+      const annAdapter = new CuaStateAdapter(annDriver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const annState = await observe(annAdapter);
+      const annTarget = await annAdapter.readAnnotationTarget(context, annState.stateId, 1);
+      expect(annTarget).toEqual({ ok: false, reason: 'wrong_window' });
+    });
+
+    it('keeps strict stale-ref, generation, and app-reuse fences enforced in off-Space background mode', async () => {
+      const driver = new FakeDriver();
+      driver.onCurrentSpace = false;
+      driver.observations.push(snapshot('gen-1', [element(1, 'Save')]));
+      const adapter = new CuaStateAdapter(driver, Date.now, undefined, { allowOffSpaceBackground: true });
+      const state = await observe(adapter);
+      driver.generation = 'cua-driver:restarted';
+
+      const res = await adapter.execute({
+        operation: 'act',
+        stateId: state.stateId,
+        mutation: { kind: 'click', elementRef: 'e1', deliveryMode: 'background' },
+      }, context);
+      expect(driver.calls.filter((call) => call.toolName === 'click')).toHaveLength(0);
+      if (res.response.operation !== 'act') throw new Error('expected act');
+      expect(res.response.result.error?.kind).toBe('provider_restarted');
     });
   });
 });

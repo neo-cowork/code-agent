@@ -1034,8 +1034,8 @@ describe('macOS release fail-closed gates', () => {
 
     expect(fetchCuaDriver).toContain('.tauri-resources.noindex');
     expect(fetchCuaDriver).toContain('cua-driver-rs-v${CUA_DRIVER_VERSION}');
-    expect(fetchCuaDriver).toContain('efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c');
-    // 同一 release 还有个只含裸二进制的 -binary.tar.gz（31209b5f…），拿错会静默失败。
+    expect(fetchCuaDriver).toContain('15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e');
+    // 同一 release 还有个只含裸二进制的 -binary.tar.gz，拿错会静默失败。
     expect(fetchCuaDriver).toContain('-darwin-universal.tar.gz');
     expect(fetchCuaDriver).not.toContain('-darwin-universal-binary.tar.gz');
     expect(fetchCuaDriver).toContain('codesign_with_timestamp_retry');
@@ -1064,7 +1064,7 @@ describe('macOS release fail-closed gates', () => {
 
     // 版本锁定常量同样只有一个源头：stage 侧要拿它判「手上这份 .app 版本还对不对」，
     // 否则一份签名有效的旧版本会被当成就绪直接打进包里。
-    expect(cuaChannel).toContain('CUA_DRIVER_VERSION="0.14.2"');
+    expect(cuaChannel).toContain('CUA_DRIVER_VERSION="0.92.2"');
     expect(fetchCuaDriver).not.toContain('CUA_DRIVER_VERSION="');
     expect(stageCuaDriver).toContain('CFBundleShortVersionString');
     expect(stageCuaDriver).toContain('${CUA_DRIVER_VERSION}');

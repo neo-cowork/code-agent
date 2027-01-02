@@ -45,19 +45,33 @@ DEST_BIN="$DEST_APP/Contents/MacOS/cua-driver"
 MCP_LAUNCHER_SOURCE="$SCRIPT_DIR/lib/agent-neo-computer-use-mcp.sh"
 DEST_MCP_LAUNCHER="$DEST_APP/Contents/Resources/agent-neo-computer-use-mcp.sh"
 
-if [[ "$(uname)" != "Darwin" ]]; then
-  echo "❌ fetch-cua-driver 仅支持 macOS（Windows 走 install.ps1，见提案 §2）" >&2
-  exit 1
+# 平台感知：macOS 走 universal .tar.gz + 重签 .app；Windows（Git Bash / FETCH_PLATFORM_OVERRIDE=windows）
+# 走官方 windows-<arch>.zip + SHA256 锁定校验，解出 cua-driver.exe 与 cua-driver-uia.exe。
+UNAME_S="$(uname -s)"
+PLATFORM="${FETCH_PLATFORM_OVERRIDE:-}"
+if [[ -z "$PLATFORM" ]]; then
+  case "$UNAME_S" in
+    Darwin) PLATFORM="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) PLATFORM="windows" ;;
+    *)
+      echo "❌ fetch-cua-driver 仅支持 macOS 与 Windows（Git Bash），当前=${UNAME_S}；交叉验证可设 FETCH_PLATFORM_OVERRIDE=windows" >&2
+      exit 1
+      ;;
+  esac
 fi
 
-# ── CI / 无本机源环境：拉取上游 universal release 后用 Neo 证书重签 ──
-# checksum 来自同一 GitHub release 的 checksums.txt；版本、URL、sha 三者共同锁定。
-# 同一 release 有两个 darwin-universal 归档：要带 CuaDriver.app 的这个，不是
-# `-binary.tar.gz`（只有裸二进制，重签流程会找不到 .app）。
+# ── 上游锁定产物（tag: cua-driver-rs-v0.92.2，校验自同 release 的 checksums.txt & SHA256SUMS）──
+# macOS 同一 release 有多个 darwin 归档：必须取带 CuaDriver.app 的 universal 完整包，不能取裸二进制包。
 CUA_UPSTREAM_TAG="cua-driver-rs-v${CUA_DRIVER_VERSION}"
 CUA_UPSTREAM_ARCHIVE="cua-driver-rs-${CUA_DRIVER_VERSION}-darwin-universal.tar.gz"
 CUA_UPSTREAM_URL="https://github.com/trycua/cua/releases/download/${CUA_UPSTREAM_TAG}/${CUA_UPSTREAM_ARCHIVE}"
-CUA_UPSTREAM_SHA256="efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c"
+CUA_UPSTREAM_SHA256="15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e"
+
+# Windows 锁定产物（checksums.txt & SHA256SUMS 双源核验）
+CUA_UPSTREAM_WIN_X64_ARCHIVE="cua-driver-rs-${CUA_DRIVER_VERSION}-windows-x86_64.zip"
+CUA_UPSTREAM_WIN_X64_SHA256="044801e6c066b6f5fa5b48bcb8440497633400d2c050d7799af02c326f13e0c2"
+CUA_UPSTREAM_WIN_ARM64_ARCHIVE="cua-driver-rs-${CUA_DRIVER_VERSION}-windows-arm64.zip"
+CUA_UPSTREAM_WIN_ARM64_SHA256="f35c39da49892e9142d0498367db969509fc7c328381ca0b14b2f0c45cc1337e"
 TMP_ROOT=""
 
 cleanup_tmp() {
@@ -67,10 +81,126 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
+# sha256 工具可移植化：macOS 有 shasum，GH windows runner 的 Git Bash 只有 coreutils sha256sum。
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    echo "❌ 找不到 shasum / sha256sum" >&2
+    exit 1
+  fi
+}
+
+# Git Bash 默认无 unzip 时退回系统 bsdtar（Server 2019+ 自带，避免 GNU tar 把 C: 当远程主机）。
+extract_zip() {
+  local zip_path="$1" dest_dir="$2"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -oq "$zip_path" -d "$dest_dir"
+  elif [[ -x "/c/Windows/System32/tar.exe" ]]; then
+    "/c/Windows/System32/tar.exe" -xf "$(cygpath -w "$zip_path")" -C "$(cygpath -w "$dest_dir")"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip_path" "$dest_dir"
+  else
+    echo "❌ 找不到 unzip / 系统 tar.exe / python3，无法解压 zip" >&2
+    exit 1
+  fi
+}
+
 prepare_destination_root() {
   mkdir -p "$DEST_PARENT"
   touch "$STAGING_ROOT/.metadata_never_index" 2>/dev/null || true
 }
+
+fetch_windows_cua_driver() {
+  local raw_arch="${CUA_ARCH_OVERRIDE:-$(uname -m)}"
+  local win_arch win_archive win_sha
+  case "$raw_arch" in
+    x86_64|x64|AMD64)
+      win_arch="x86_64"
+      win_archive="$CUA_UPSTREAM_WIN_X64_ARCHIVE"
+      win_sha="$CUA_UPSTREAM_WIN_X64_SHA256"
+      ;;
+    arm64|aarch64|ARM64)
+      win_arch="arm64"
+      win_archive="$CUA_UPSTREAM_WIN_ARM64_ARCHIVE"
+      win_sha="$CUA_UPSTREAM_WIN_ARM64_SHA256"
+      ;;
+    *)
+      echo "❌ 不支持的 Windows arch=${raw_arch}（仅 x86_64 / arm64）" >&2
+      exit 1
+      ;;
+  esac
+
+  local dest_win_dir="$DEST_PARENT/$CUA_WIN_STAGED_DIR_NAME"
+  local dest_win_bin="$dest_win_dir/$CUA_WIN_BIN_NAME"
+  local dest_win_uia="$dest_win_dir/$CUA_WIN_UIA_BIN_NAME"
+  local version_stamp="$dest_win_dir/.version"
+
+  if [[ "${CUA_FORCE_FETCH:-0}" != "1" && -f "$dest_win_bin" && -f "$dest_win_uia" && -f "$version_stamp" ]]; then
+    local existing_ver
+    existing_ver="$(tr -d '\r\n' < "$version_stamp" 2>/dev/null || true)"
+    if [[ "$existing_ver" == "$CUA_DRIVER_VERSION" ]]; then
+      echo "✓ Windows cua-driver ($CUA_DRIVER_VERSION, $win_arch) 已就绪（跳过下载）: $dest_win_dir"
+      exit 0
+    fi
+    echo "→ 检测到旧版本 Windows cua-driver (${existing_ver})，升级到 ${CUA_DRIVER_VERSION}"
+  fi
+
+  local win_url="https://github.com/trycua/cua/releases/download/${CUA_UPSTREAM_TAG}/${win_archive}"
+  prepare_destination_root
+  TMP_ROOT="$(mktemp -d)"
+  local tmp_zip="$TMP_ROOT/$win_archive"
+  echo "→ 下载上游锁定 Windows 产物: $win_url"
+  curl -fL --retry 3 -o "$tmp_zip" "$win_url"
+
+  local actual_sha
+  actual_sha="$(sha256_of "$tmp_zip")"
+  if [[ "$actual_sha" != "$win_sha" ]]; then
+    echo "❌ Windows zip sha256 不匹配 (arch=${win_arch}): 实际=${actual_sha} 期望=${win_sha}（供应链锁定，拒绝使用）" >&2
+    exit 1
+  fi
+  echo "✓ Windows zip sha256 验证通过 ($win_arch)"
+
+  extract_zip "$tmp_zip" "$TMP_ROOT/extracted"
+  local extracted_dir="$TMP_ROOT/extracted/cua-driver-rs-${CUA_DRIVER_VERSION}-windows-${win_arch}"
+  if [[ ! -f "$extracted_dir/$CUA_WIN_BIN_NAME" ]]; then
+    echo "❌ 上游 Windows 归档缺少预期主程序: $extracted_dir/$CUA_WIN_BIN_NAME" >&2
+    exit 1
+  fi
+  if [[ ! -f "$extracted_dir/$CUA_WIN_UIA_BIN_NAME" ]]; then
+    echo "❌ 上游 Windows 归档缺少预期 UIA helper: $extracted_dir/$CUA_WIN_UIA_BIN_NAME" >&2
+    exit 1
+  fi
+
+  # 原生 Windows 环境再校验二进制自身 --version，交叉拉取仅核对 zip SHA256 与文件齐全。
+  if [[ "$UNAME_S" == MINGW* || "$UNAME_S" == MSYS* || "$UNAME_S" == CYGWIN* ]]; then
+    local bin_ver
+    bin_ver="$("$extracted_dir/$CUA_WIN_BIN_NAME" --version 2>/dev/null | awk '{print $2}' | tr -d '\r\n')" || bin_ver=""
+    if [[ "$bin_ver" != "$CUA_DRIVER_VERSION" ]]; then
+      echo "❌ Windows cua-driver.exe 版本=${bin_ver}，期望=${CUA_DRIVER_VERSION}（供应链锁定）" >&2
+      exit 1
+    fi
+  fi
+
+  rm -rf "$dest_win_dir"
+  mkdir -p "$dest_win_dir"
+  cp "$extracted_dir/$CUA_WIN_BIN_NAME" "$dest_win_bin"
+  cp "$extracted_dir/$CUA_WIN_UIA_BIN_NAME" "$dest_win_uia"
+  for extra in cua_driver_sdk.dll LICENSE THIRD_PARTY_NOTICES.md; do
+    if [[ -f "$extracted_dir/$extra" ]]; then
+      cp "$extracted_dir/$extra" "$dest_win_dir/$extra"
+    fi
+  done
+  printf '%s\n' "$CUA_DRIVER_VERSION" > "$version_stamp"
+  echo "✓ Windows cua-driver $CUA_DRIVER_VERSION ($win_arch) 就绪 → $dest_win_dir"
+  exit 0
+}
+
+if [[ "$PLATFORM" == "windows" ]]; then
+  fetch_windows_cua_driver
+fi
 
 # 收尾步骤：主产物（重签好的 .app）此时已产出并通过校验，所以这里失败**不该致命**——
 # 但也不该无声。原写法 `>/dev/null 2>&1 || true` 两样都吞了：既看不到失败，也看不到原因，
@@ -114,7 +244,7 @@ if [[ "${CUA_FETCH_UPSTREAM:-${CUA_FETCH_PREBUILT:-}}" == "1" ]]; then
   TMP_TAR="$TMP_ROOT/$CUA_UPSTREAM_ARCHIVE"
   echo "→ 下载上游锁定产物: $CUA_UPSTREAM_URL"
   curl -fL --retry 3 -o "$TMP_TAR" "$CUA_UPSTREAM_URL"
-  ACTUAL_SHA="$(shasum -a 256 "$TMP_TAR" | awk '{print $1}')"
+  ACTUAL_SHA="$(sha256_of "$TMP_TAR")"
   if [[ "$ACTUAL_SHA" != "$CUA_UPSTREAM_SHA256" ]]; then
     echo "❌ sha256 不匹配: 实际=${ACTUAL_SHA} 期望=${CUA_UPSTREAM_SHA256}（供应链锁定，拒绝使用）" >&2
     exit 1
@@ -216,13 +346,18 @@ fi
 # 先签内部二进制，再签 .app（避免 --deep 的已知坑），统一 hardened runtime + timestamp
 #
 # 不要按名字只签 cua-driver：0.14.2 起 CuaDriver.app 的 MacOS/ 下多了 cua-cursor-theme，
-# 旧写法把它漏在上游签名（team YCK386LBJ7）里，于是 .app 内嵌了另一个 team 的可执行文件。
+# 0.92.2 起 Contents/Helpers/ 下又多了 cua-launch-helper。
+# 旧写法把嵌套可执行文件漏在上游签名（team YCK386LBJ7）里，于是 .app 内嵌了另一个 team 的二进制。
 # 本地 `codesign --verify --strict` 仍会通过（nested component 沿用自身签名是合法的），
 # 但正式发版的 Developer ID 签名 + 公证会拒——**这个坑只在发版那一刻炸，本地门抓不到**。
-# 改为枚举 MacOS/ 下全部可执行文件，上游以后再加二进制也不会再漏。
+# 改为枚举 MacOS/ 与 Helpers/ 下全部可执行文件，上游以后再加二进制也不会再漏。
+NESTED_BIN_DIRS=("$DEST_APP/Contents/MacOS")
+if [[ -d "$DEST_APP/Contents/Helpers" ]]; then
+  NESTED_BIN_DIRS+=("$DEST_APP/Contents/Helpers")
+fi
 while IFS= read -r -d '' nested_bin; do
   codesign_with_timestamp_retry "$nested_bin"
-done < <(find "$DEST_APP/Contents/MacOS" -type f -perm +111 -print0)
+done < <(find "${NESTED_BIN_DIRS[@]}" -type f -perm +111 -print0)
 codesign_with_timestamp_retry "$DEST_APP"
 
 # ── 验证 ────────────────────────────────────────────────────
@@ -253,7 +388,7 @@ while IFS= read -r -d '' nested_bin; do
     echo "   这会让正式发版公证被拒；请确认该文件已进入上面的重签循环。" >&2
     exit 1
   fi
-done < <(find "$DEST_APP/Contents/MacOS" -type f -perm +111 -print0)
+done < <(find "${NESTED_BIN_DIRS[@]}" -type f -perm +111 -print0)
 
 NEW_ID="$(codesign -dv "$DEST_APP" 2>&1 | awk -F= '/^Identifier=/{print $2}')"
 if [[ "$NEW_ID" != "$CUA_BUNDLE_ID" ]]; then

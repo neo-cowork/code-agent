@@ -15,7 +15,7 @@
 # 锁定的上游 cua-driver 版本。放这里而不是只留在 fetch 脚本里，是因为 stage 脚本要拿它
 # 判断「手上这份 .app 还算不算数」——只验 bundle id + 签名的话，一份旧版本的 .app 会被
 # 当成就绪直接用掉（跨 worktree 缓存后这条会从"理论上"变成"经常"）。
-CUA_DRIVER_VERSION="0.14.2"
+CUA_DRIVER_VERSION="0.92.2"
 
 case "${NEO_CHANNEL:-production}" in
   production)
@@ -47,3 +47,10 @@ esac
 # 这份缓存的价值 = 省掉一次上游下载 + Developer ID 重签 + Apple 时间戳往返，不是可丢数据。
 CUA_CACHE_DIR="${NEO_CUA_CACHE_DIR:-${HOME}/.cache/agent-neo/cua}"
 CUA_CACHED_APP="${CUA_CACHE_DIR}/${CUA_APP_NAME}.app"
+
+# ── Windows staged driver 布局 ───────────────────────────────────────────────
+# 上游 Windows zip 解出 cua-driver.exe 与同目录 helper cua-driver-uia.exe，
+# 统一定位到 .tauri-resources.noindex/scripts/cua-driver-win/ 下，避免与 macOS .app 混淆。
+CUA_WIN_STAGED_DIR_NAME="cua-driver-win"
+CUA_WIN_BIN_NAME="cua-driver.exe"
+CUA_WIN_UIA_BIN_NAME="cua-driver-uia.exe"
