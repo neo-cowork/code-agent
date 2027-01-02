@@ -46,7 +46,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         aria-pressed={toolMode === 'pin'}
         data-testid="browser-annotate-mode-pin"
         onClick={() => onSwitchMode('pin')}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
           toolMode === 'pin' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
@@ -58,7 +58,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         aria-pressed={toolMode === 'element'}
         data-testid="browser-annotate-mode-element"
         onClick={() => onSwitchMode('element')}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
           toolMode === 'element' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
@@ -70,7 +70,7 @@ export const BrowserAnnotateBanner: React.FC<BrowserAnnotateBannerProps> = ({
         aria-pressed={toolMode === 'area'}
         data-testid="browser-annotate-mode-area"
         onClick={() => onSwitchMode('area')}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
           toolMode === 'area' ? 'bg-sky-500/25 text-badge-info' : 'text-zinc-400 hover:text-zinc-200'
         }`}
       >
