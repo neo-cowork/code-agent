@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,8 @@ import { TaskManager } from '../../../../src/host/task/TaskManager';
 import { getDatabase } from '../../../../src/host/services/core/databaseService';
 import { getConfigService } from '../../../../src/host/services/core/configService';
 import * as loops from '../../../../src/host/agent/agentLoop';
+import * as conversationJudge from '../../../../src/host/lightMemory/conversationJudge';
+import * as recentConversations from '../../../../src/host/lightMemory/recentConversations';
 import { ModelRouter } from '../../../../src/host/model/modelRouter';
 import { QuotaWaitSuspendError } from '../../../../src/host/model/providers/quotaWaitSuspend';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../src/host/app/applicationRunRegistry';
@@ -23,6 +25,12 @@ import { TurnTraceRecorder } from '../../../../src/host/agent/runtime/turnTrace'
 import { OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 
 vi.unmock('better-sqlite3');
+// Empty temp workspaces need no language servers; prevent background LSP installs
+// and spawns from racing dataDir teardown (e.g. ENOTEMPTY under coverage).
+vi.mock(import('../../../../src/host/agent/orchestrator/workspaceServices'), async (original) => ({
+  ...await original(),
+  initializeLSP: async () => {},
+}));
 vi.hoisted(() => {
   vi.stubEnv('CODE_AGENT_WEB_MODE', '1');
   vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
@@ -143,9 +151,34 @@ describe('non-environment parked continuation', () => {
 });
 
 describe('live goal recovery', () => {
+  const RealLoop = loops.AgentLoop;
+  const capturedLoops: loops.AgentLoop[] = [];
   let tasks: TaskManager;
   const events: AgentEvent[] = [];
+
+  async function drainCapturedLoops(): Promise<void> {
+    const loopsToDrain = capturedLoops.splice(0);
+    await Promise.all(loopsToDrain.map(async (loop) => {
+      let seen: Promise<void> | undefined;
+      let current = loop.whenPostTerminalWorkSettled();
+      while (current !== seen) {
+        seen = current;
+        await current;
+        current = loop.whenPostTerminalWorkSettled();
+      }
+    }));
+  }
+
+  async function teardownLiveCase(): Promise<void> {
+    try {
+      await tasks.shutdown();
+    } finally {
+      await drainCapturedLoops();
+    }
+  }
+
   beforeEach(async () => {
+    capturedLoops.length = 0;
     sessionId = crypto.randomUUID();
     getDatabase().createSessionWithId(sessionId, {
       title: 'Report', workingDirectory: workspace, modelConfig: { provider: 'xiaomi', model: 'test-model' },
@@ -155,7 +188,7 @@ describe('live goal recovery', () => {
     tasks.initialize({ runRegistry: registry, configService: getConfigService(), onAgentEvent: (_, event) => events.push(event) });
   });
   afterEach(async () => {
-    await tasks.shutdown();
+    await teardownLiveCase();
   });
 
   it.each([
@@ -165,11 +198,11 @@ describe('live goal recovery', () => {
     { reason: 'env_blocked', scenario: 'repark' },
   ] as const)('$reason resumes once with preserved workspace and accounting ($scenario)', async ({ reason, scenario }) => {
     const seed = scenario === 'plain' ? undefined : snapshot;
-    const RealLoop = loops.AgentLoop;
     let readGoal: loops.AgentLoop['getGoalRecoverySnapshot'];
     const constructed = vi.spyOn(loops, 'AgentLoop').mockImplementation(class extends RealLoop {
       constructor(config: loops.AgentLoopConfig) {
         super(config);
+        capturedLoops.push(this);
         readGoal = this.getGoalRecoverySnapshot.bind(this);
       }
     });
@@ -247,6 +280,100 @@ describe('live goal recovery', () => {
     expect(readings[1]).toMatchObject({ iteration: 5, total: 100, input: 66, output: 34, goal: { status: 'aborted' } });
     expect(events.filter(event => event.type === 'goal_complete').map(event => event.data))
       .toMatchObject([{ status: 'aborted', turns: 5, tokensUsed: 100 }]);
+  }, 30000);
+
+  it('waits for an in-flight conversation summary write before finishing teardown', async () => {
+    const summaryPath = path.join(dataDir, 'memory', 'recent-conversations.md');
+    const realAppendSummary = recentConversations.appendConversationSummary;
+    let markWriteStarted!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve; });
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const timeline: string[] = [];
+    let resourcesAtWriteFinish: {
+      dbOpen: boolean;
+      dataDirExists: boolean;
+      workspaceExists: boolean;
+      dataDirEnv: string | undefined;
+    } | undefined;
+
+    vi.spyOn(loops, 'AgentLoop').mockImplementation(class extends RealLoop {
+      constructor(config: loops.AgentLoopConfig) {
+        super(config);
+        capturedLoops.push(this);
+      }
+    });
+    vi.spyOn(conversationJudge, 'judgeConversation').mockResolvedValue({
+      worth: true,
+      isMeeting: false,
+      title: 'Goal recovery summary',
+      worthKnowledge: ['Audit budget preserved across continuation'],
+      durableFacts: [],
+      source: 'llm',
+    });
+    let heldCalls = 0;
+    const appendSpy = vi.spyOn(recentConversations, 'appendConversationSummary').mockImplementation(async (summary, options) => {
+      if (summary.title !== 'Goal recovery summary') {
+        await realAppendSummary(summary, options);
+        return;
+      }
+      heldCalls += 1;
+      timeline.push('write-start');
+      markWriteStarted();
+      await writeGate;
+      await realAppendSummary(summary, options);
+      resourcesAtWriteFinish = {
+        dbOpen: Boolean(getDatabase().getDb()?.open) && db.open,
+        dataDirExists: existsSync(dataDir),
+        workspaceExists: existsSync(workspace),
+        dataDirEnv: process.env.CODE_AGENT_DATA_DIR,
+      };
+      timeline.push('write-end');
+    });
+    vi.spyOn(ModelRouter.prototype, 'inference').mockResolvedValue({
+      type: 'text', content: 'No evidence found.', finishReason: 'stop',
+      usage: { inputTokens: 6, outputTokens: 4 },
+    });
+
+    await park('quota_wait', snapshot);
+    let teardown: Promise<void> | undefined;
+    try {
+      await continueParkedDurableRun({
+        sessionId, runRegistry: registry, getMessages: async () => [source], taskManager: tasks,
+      });
+      await writeStarted;
+      expect(capturedLoops).toHaveLength(1);
+      expect(heldCalls).toBe(1);
+
+      let teardownSettled = false;
+      teardown = teardownLiveCase().then(() => {
+        teardownSettled = true;
+        timeline.push('teardown-end');
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(teardownSettled).toBe(false);
+      expect(existsSync(dataDir)).toBe(true);
+      expect(existsSync(workspace)).toBe(true);
+      expect(Boolean(getDatabase().getDb()?.open) && db.open).toBe(true);
+      expect(process.env.CODE_AGENT_DATA_DIR).toBe(dataDir);
+
+      releaseWrite();
+      await teardown;
+      expect(teardownSettled).toBe(true);
+      expect(timeline).toEqual(['write-start', 'write-end', 'teardown-end']);
+      expect(resourcesAtWriteFinish).toEqual({
+        dbOpen: true,
+        dataDirExists: true,
+        workspaceExists: true,
+        dataDirEnv: dataDir,
+      });
+      expect(capturedLoops).toHaveLength(0);
+      expect(readFileSync(summaryPath, 'utf-8')).toContain('Goal recovery summary');
+    } finally {
+      releaseWrite();
+      await teardown?.catch(() => undefined);
+      await Promise.allSettled(appendSpy.mock.results.map((result) => result.value));
+    }
   }, 30000);
 });
 
