@@ -522,7 +522,7 @@ export const enSettingsSystem = {
       connecting: 'Connecting…',
       disconnect: 'Disconnect',
       disconnecting: 'Disconnecting…',
-      connected: 'Connected · {count} messages in inbox',
+      connected: { one: 'Connected · {count} message in inbox', other: 'Connected · {count} messages in inbox' },
       needsReconnect: 'Needs reconnect',
       auth_failed: 'The authorization code was rejected. Use the code from webmail settings, not your login password.',
       imap_disabled: 'IMAP and SMTP are turned off for this mailbox. Turn them on in webmail under Settings → POP3/SMTP/IMAP, then connect again.',

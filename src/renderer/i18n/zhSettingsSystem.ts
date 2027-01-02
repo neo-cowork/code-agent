@@ -524,7 +524,7 @@ export const zhSettingsSystem = {
       connecting: '正在连接…',
       disconnect: '断开',
       disconnecting: '正在断开…',
-      connected: '已连接 · 收件箱 {count} 封',
+      connected: { one: '已连接 · 收件箱 {count} 封', other: '已连接 · 收件箱 {count} 封' },
       needsReconnect: '需要重新连接',
       auth_failed: '授权码不对。请填写网页版设置里生成的授权码，不是登录密码。',
       imap_disabled: '这个邮箱还没打开 IMAP/SMTP。请到网页版“设置 → POP3/SMTP/IMAP”里开启服务后再连接。',

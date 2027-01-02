@@ -134,6 +134,23 @@ describe('MailboxConnectorCard', () => {
     expect(card.textContent).toContain(cardCopy().hint);
   });
 
+  it.each([
+    ['en', 0, 'Connected · 0 messages in inbox'],
+    ['en', 1, 'Connected · 1 message in inbox'],
+    ['zh', 1, '已连接 · 收件箱 1 封'],
+  ] as const)('counts inbox messages in %s for %i', async (locale, inboxCount, expected) => {
+    testLocale.value = locale;
+    mockInvokeDomain.mockResolvedValue({
+      configured: true,
+      connected: true,
+      needsReconnect: false,
+      address: 'self@163.com',
+      inboxCount,
+    });
+    mount();
+    expect((await screen.findByTestId('mailbox-status')).textContent).toBe(expected);
+  });
+
   it('shows needs reconnect when the saved code no longer works', async () => {
     mockInvokeDomain.mockResolvedValue({
       configured: true,
