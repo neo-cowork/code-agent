@@ -194,6 +194,9 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
       prior: z.enum(['sent', 'unknown']).optional(),
     }).optional(),
     calendarApprovalSnapshotFields: z.array(z.string()).optional(),
+    calendarApprovalOriginal: z.object({
+      title: z.string().optional(), start_ms: z.number().optional(), end_ms: z.number().optional(), location: z.string().optional(),
+    }).optional(),
     calendarBatchReadScopes: z.array(z.object({
       action: z.enum(['get_status', 'list_calendars', 'list_events']),
       calendar: z.string().optional(),

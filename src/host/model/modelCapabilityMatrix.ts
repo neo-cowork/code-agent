@@ -111,6 +111,11 @@ const MATRIX: ModelCapabilityMatrix = {
       'neohorse-1.5-flash-preview': {
         requestCompat: { describeThinkTags: true, singleSystemMessage: true, thinkingOffViaReasoningEffort: true },
       },
+      // 2027-01-01 探针：只有「忽略 thinking:disabled」复现。双 system 消息正常；字面 think 标签
+      // 仍会打坏回复，但 describeThinkTags 那条提示对它没有改善，故不挂。
+      'neohorse-1.6-flash': {
+        requestCompat: { thinkingOffViaReasoningEffort: true },
+      },
     },
   },
   'custom-tokenrhythm': {
