@@ -702,9 +702,10 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
       writeFileSync(pathOf(writes[0]), image ?? (photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
         : actionsFixture ? originalCsv : changedCsv));
       if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
-      // Linux can stamp a synchronous write with the previous clock tick.
+      // Linux can stamp a synchronous write with the previous clock tick, and libuv utimesSync
+      // float64 seconds conversion can round Date.now() down by ~0.001 ms below startedAt.
       // Stamp only the simulated producer writes, never the pre-staged source or stale target.
-      const writtenAt = new Date();
+      const writtenAt = new Date(Date.now() + 1);
       for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
     };
     const files = !bound && leg === 'complete' ? [] : expected;
