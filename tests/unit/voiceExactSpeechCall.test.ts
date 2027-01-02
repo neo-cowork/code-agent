@@ -710,3 +710,61 @@ it('restores the stalled-response watchdog after noise clears', async () => {
   expect(r.injections()).toEqual([r.prompt, r.prompt]);
   expect(r.audio).toEqual([]);
 });
+
+const drops = () => harness.logs.filter(l => l.msg === 'narration dropped').map(l => l.data?.reason);
+
+it('still shows the line when noise follows a missing verdict before the line is created', async () => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  r.vad();
+  r.user('今晚节目预告', 'tv');
+  await tick(1800);
+  r.vad();
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(1300);
+  r.emit('response.created', { response: { id: 'late' } });
+  r.frame('late', 'late1');
+  r.emit('response.audio_transcript.done', { response_id: 'late', transcript: opened });
+  r.emit('response.done', { response: { id: 'late' } });
+  await tick(0);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(drops()).toEqual(['exact_speech_withheld']);
+  await tick(11000);
+  expect(r.injections()).toEqual([r.prompt]);
+});
+
+it('reopens the queue when the caller stops just before the deadline and no final follows', async () => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  await r.answer('held', opened, true);
+  r.partial('今晚节目', 'tv');
+  await tick(14500);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(500);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([opened]);
+  await tick(1200);
+  await offerLater();
+  expect(r.injections(), 'queue is free once the pause has run out').toEqual([r.prompt, expect.stringContaining('选哪份')]);
+  expect(r.audio).toEqual([]);
+});
+
+it('ends the pause with a line given up before it was created', async () => {
+  const r = await replay();
+  r.vad();
+  r.user('等等，别说了', 'stop');
+  await tick(300);
+  const mark = r.frames().length;
+  r.vad();
+  r.emit('response.created', { response: { id: 'late' } });
+  r.frame('late', 'late1');
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+  await tick(20000);
+  // The caller is still talking. The discarded response stalls and is cancelled like any other.
+  expect(r.frames().slice(mark).map(f => f.type)).toEqual(['response.cancel']);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  expect(r.injections()).toEqual([r.prompt]);
+});
