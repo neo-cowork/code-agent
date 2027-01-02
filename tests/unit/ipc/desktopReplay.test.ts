@@ -2,6 +2,7 @@
 // answers like the bridge and changes the copied file the way Excel would.
 // Nothing here starts Excel or asks the user for permission.
 import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,9 @@ import type { DesktopReplayStep, DesktopSnapshot, DesktopState, DesktopStep } fr
 import { demoReadiness, type DemoDraft, type DemoTrial } from '../../../src/shared/contract/demoDraft';
 import type { DemoRunState, DemoSkill } from '../../../src/shared/contract/demoRun';
 import { DESKTOP_REPLAY } from '../../../src/shared/constants/timeouts';
+
+// SheetJS's ESM entry reads and writes files only through an fs it is given.
+XLSX.set_fs(fs);
 
 const config = vi.hoisted(() => ({ folder: '' }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({

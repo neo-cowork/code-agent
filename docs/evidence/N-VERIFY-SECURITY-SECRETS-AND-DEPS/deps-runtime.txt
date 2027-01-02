@@ -36,3 +36,238 @@ exit=22
 + env PATH=/opt/homebrew/bin:$PATH CODE_AGENT_HOME=~/work/out/nverify npx tsx scripts/acceptance/voice-fifo-vad-whisper-real.ts
 SKIP missing whisper-cli (add its bin directory to PATH) and CODE_AGENT_HOME/.cache/whisper/ggml-small-q5_1.bin
 exit=2
+95d66c0c85c34f008366e08ac6b3bfd811c20672
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+
+added 1306 packages in 13s
+
+351 packages are looking for funding
+  run `npm fund` for details
+code-agent@0.35.0 /private/tmp/neo-check.5N5wCLMj/tree
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ cheerio@1.2.0
+│ ├─┬ cheerio-select@2.1.0
+│ │ ├─┬ css-select@5.2.2
+│ │ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped -> ./packages/internal/cheerio-domutils
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped -> ./packages/internal/cheerio-domutils
+│ ├── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped -> ./packages/internal/cheerio-domutils
+│ ├─┬ htmlparser2@10.1.0
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped -> ./packages/internal/cheerio-domutils
+│ ├─┬ parse5-htmlparser2-tree-adapter@7.1.0
+│ │ └── parse5@8.1.1 deduped
+│ ├─┬ parse5-parser-stream@7.1.2
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 overridden
+├─┬ domutils@npm:@neo/cheerio-domutils@3.2.2 -> ./packages/internal/cheerio-domutils
+│ └── domutils-modern@npm:domutils@4.1.2
+├─┬ exceljs@4.4.0
+│ └── unzipper@0.12.5 overridden
+├── image-size@2.4.0
+├─┬ jsdom@31.0.1
+│ ├─┬ parse5-parser-stream@8.1.1
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+├─┬ pptxgenjs@4.0.1
+│ └── image-size@2.4.0 deduped
+├─┬ rehype-katex@7.0.1
+│ └─┬ hast-util-from-html-isomorphic@2.0.0
+│   └─┬ hast-util-from-html@2.0.3
+│     └── parse5@8.1.1 deduped
+├── sharp@0.35.6
+├─┬ streamdown@2.5.0
+│ └─┬ rehype-raw@7.0.0
+│   └─┬ hast-util-raw@9.1.0
+│     └── parse5@8.1.1 deduped
+└── xlsx@0.20.3
+
+PASS HTML/XML selectors; ExcelJS -> SheetJS -> ExcelJS cell roundtrip; sharp PNG -> PPTX
+Preparing better-sqlite3@13.0.3 for system Node.js (v24.22.3)...
+added 2 packages in 999ms
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+Done! Native module at: dist/native/better-sqlite3/
+  .node file: /tmp/neo-check.5N5wCLMj/tree/dist/native/better-sqlite3/prebuilds/darwin-arm64.node: Mach-O 64-bit bundle arm64
+Restored +x on node-pty spawn-helper(s)
+onnxruntime-node 1.31.1 /private/tmp/neo-check.5N5wCLMj/tree/node_modules/avr-vad/dist/silero_vad_v5.onnx
+silence output 0.04426267743110657
+ee5bfa518fe8bd27c87091f8fca4d6da578d466e
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+
+added 1306 packages in 21s
+
+351 packages are looking for funding
+  run `npm fund` for details
+code-agent@0.35.0 /private/tmp/neo-check.4jRx6QWf/tree
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ cheerio@1.2.0
+│ ├─┬ cheerio-select@2.1.0
+│ │ ├─┬ css-select@5.2.2
+│ │ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ ├── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ ├─┬ htmlparser2@10.1.0
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ ├─┬ parse5-htmlparser2-tree-adapter@7.1.0
+│ │ └── parse5@8.1.1 deduped
+│ ├─┬ parse5-parser-stream@7.1.2
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 overridden
+├─┬ domutils@npm:@neo/cheerio-domutils@3.2.2
+│ └── domutils-modern@npm:domutils@4.1.2
+├─┬ exceljs@4.4.0
+│ └── unzipper@0.12.5 overridden
+├── image-size@2.4.0
+├─┬ jsdom@31.0.1
+│ ├─┬ parse5-parser-stream@8.1.1
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+├─┬ pptxgenjs@4.0.1
+│ └── image-size@2.4.0 deduped
+├─┬ rehype-katex@7.0.1
+│ └─┬ hast-util-from-html-isomorphic@2.0.0
+│   └─┬ hast-util-from-html@2.0.3
+│     └── parse5@8.1.1 deduped
+├── sharp@0.35.6
+├─┬ streamdown@2.5.0
+│ └─┬ rehype-raw@7.0.0
+│   └─┬ hast-util-raw@9.1.0
+│     └── parse5@8.1.1 deduped
+└── xlsx@0.20.3
+
+PASS all direct versions match lock
+PASS HTML/XML selectors; ExcelJS -> SheetJS -> ExcelJS cell roundtrip; sharp PNG -> PPTX
+Preparing better-sqlite3@13.0.3 for system Node.js (v24.22.3)...
+added 2 packages in 1s
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+Done! Native module at: dist/native/better-sqlite3/
+  .node file: /tmp/neo-check.4jRx6QWf/tree/dist/native/better-sqlite3/prebuilds/darwin-arm64.node: Mach-O 64-bit bundle arm64
+Restored +x on node-pty spawn-helper(s)
+onnxruntime-node 1.31.1 /private/tmp/neo-check.4jRx6QWf/tree/node_modules/avr-vad/dist/silero_vad_v5.onnx
+silence output 0.04426267743110657
+R3 cold tree versions, inference, web bundle
+runtime f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:22:05Z cold tree
++ npm ls sharp onnxruntime-node adm-zip unzipper unzipper-modern domutils xlsx shell-quote zod --all
+code-agent@0.35.0 /private/tmp/neo-cold.ALbsQx
+├─┬ @agentclientprotocol/sdk@2.12.0
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/anthropic@4.0.36
+│ ├─┬ @ai-sdk/provider-utils@5.0.25
+│ │ └── zod@4.6.7 deduped
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/deepseek@3.0.26
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/google@4.0.39
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/openai-compatible@3.0.28
+│ └── zod@4.6.7 deduped
+├─┬ @anthropic-ai/sdk@1.18.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/client@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/core@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/server@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @openrouter/ai-sdk-provider@3.0.0
+│ └── zod@4.6.7 deduped
+├─┬ ai@7.0.58
+│ ├─┬ @ai-sdk/gateway@4.0.46
+│ │ └── zod@4.6.7 deduped
+│ └── zod@4.6.7 deduped
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ cheerio@1.2.0
+│ ├─┬ cheerio-select@2.1.0
+│ │ ├─┬ css-select@5.2.2
+│ │ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ ├── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ └─┬ htmlparser2@10.1.0
+│   └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+├─┬ concurrently@10.1.0
+│ └── shell-quote@1.12.0 deduped
+├── domutils@npm:@neo/cheerio-domutils@3.2.2
+├─┬ exceljs@4.4.0
+│ └── unzipper@npm:@neo/exceljs-unzipper@0.10.14 deduped
+├─┬ marked-terminal@8.0.1
+│ └─┬ terminal-image@5.0.1
+│   └─┬ jimp@1.7.0
+│     ├─┬ @jimp/plugin-blit@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-circle@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-color@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-contain@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-cover@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-crop@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-displace@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-fisheye@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-flip@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-mask@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-print@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-quantize@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-resize@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-rotate@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-threshold@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     └─┬ @jimp/types@1.7.0
+│       └── zod@4.6.7 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+├── sharp@0.35.6
+├── shell-quote@1.12.0
+├─┬ unzipper@npm:@neo/exceljs-unzipper@0.10.14
+│ └── unzipper-modern@npm:unzipper@0.12.5
+├── xlsx@0.20.3
+└── zod@4.6.7
+
+exit=0
++ npx tsx vad-probe.ts
+onnxruntime-node 1.31.1 /private/tmp/neo-cold.ALbsQx/node_modules/avr-vad/dist/silero_vad_v5.onnx
+silence output 0.04426267743110657
+exit=0
+sharp 0.35.6
+onnxruntime-node 1.31.1
+adm-zip 0.6.1
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
++ npm run build:web
+
+> code-agent@0.35.0 build:web
+> npm_config_cache=/tmp/code-agent-npm-cache npx tsx esbuild.config.ts web
+
+Building 1 target(s)...
+Generated src/host/agent/runtime/game/generatedSkillContent.ts is up to date (3 skill(s))
+  ✓ Control plane public keys → dist/web/control-plane-public-keys.json (2 key(s))
+✓ no dev fault injection in release resources/artifacts
+  ✓ Web Server → dist/web/webServer.bundle.cjs (2626ms)
+Done.
+exit=0
++ node scripts/ci/agent-event-schema-gate.mjs
+[agent-event-schema-gate] ✓ committed schema matches AgentEventEnvelopeSchema
+exit=0

@@ -326,6 +326,25 @@ describe('shared shell command parser', () => {
     expect(lenientCommandWords('cat <<EOF\nrm -rf /\nEOF')).toEqual(expect.arrayContaining(['rm', '-rf', '/']));
   });
 
+  // shell-quote 1.11 merged these operators and began to decode `$'…'` by itself.
+  it.each([
+    ['exec 3<>state.db', ['exec', '<', '>', 'state.db'], ['state.db']],
+    ['rm ~/.ssh/id_rsa >| run.log', ['rm', '~/.ssh/id_rsa', '>', '|', 'run.log'], []],
+    ['echo a &>> both.log', ['echo', 'a', '>>', 'both.log'], ['both.log']],
+    ['ls ;;& rm b', ['ls', ';;', '&', 'rm', 'b'], []],
+    ['cat >(tee copy.txt)', ['cat', '>', '(', 'tee', 'copy.txt', ')'], []],
+  ])('keeps the parts of a merged operator visible: %s', (command, words, targets) => {
+    expect(lenientCommandWords(command)).toEqual(words);
+    expect(parseShellCommand(command).writeTargets.map(({ path }) => path)).toEqual(targets);
+  });
+
+  it.each(["$$'rm' -rf build", '$\u00a0rm -rf build'])('does not take a `$` before a quoted literal for an ANSI-C quote: %j', (command) => {
+    const parsed = parseShellCommand(command);
+    expect(parsed.executions.map(({ program }) => program)).not.toContain('rm');
+    expect(parsed.segments[0].words[0]).toMatch(/^\$\{\}/);
+    expect(parsed.uncertain).toEqual([expect.stringMatching(/^dynamic-command-position:/)]);
+  });
+
   it('exposes a lenient token view for risk scans when the strict parse fails', () => {
     expect(parseShellCommand('rm -rf ~/.ssh/id_rsa >| run.log').parsingFailed).toBe(true);
     expect(lenientCommandWords('rm -rf ~/.ssh/id_rsa >| run.log'))

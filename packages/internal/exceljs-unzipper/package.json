@@ -1,0 +1,9 @@
+{
+  "name": "@neo/exceljs-unzipper",
+  "version": "0.10.14",
+  "private": true,
+  "main": "index.js",
+  "dependencies": {
+    "unzipper-modern": "npm:unzipper@0.12.5"
+  }
+}
