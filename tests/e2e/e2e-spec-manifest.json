@@ -606,6 +606,18 @@
       "reason": "PermissionDialog allowlist presentation, calendar write preview, and humanized path approval E2E guard"
     },
     {
+      "path": "tests/e2e/previewSelectionFeedback.e2e.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Live Preview source jumps, one-time feedback delivery and the selection in the model request (zh/en, 390/900 px)"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",

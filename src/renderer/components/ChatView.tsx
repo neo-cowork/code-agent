@@ -72,7 +72,7 @@ import { ChatSearchBar } from './features/chat/ChatSearchBar';
 import { InlineStrip } from './features/chat/InlineStrip';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
-import { useMessageActionStore } from '../stores/messageActionStore';
+import { useMessageActionStore, type SendContext } from '../stores/messageActionStore';
 import { useModeStore } from '../stores/modeStore';
 import { isWebMode } from '../utils/platform';
 import { toast } from '../hooks/useToast';
@@ -100,7 +100,7 @@ import type {
 import { generateMessageId } from '@shared/utils/id';
 import type { RewindConversationResult } from '@shared/contract/sessionRewind';
 import type { TurnCheckoutResult } from '@shared/contract/turnCheckout';
-import type { ConversationEnvelope, ConversationEnvelopeContext } from '@shared/contract/conversationEnvelope';
+import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
 import { ExpertHomeBar } from './features/expert/ExpertHomeBar';
 import { useI18n } from '../hooks/useI18n';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
@@ -124,7 +124,7 @@ import {
   transitionAssistantFeedback,
   type AssistantFeedbackState,
 } from '../utils/sendWithImmediateAssistantFeedback';
-import { isChatSendAccepted } from '../utils/chatSendState';
+import { isChatSendAccepted, type ChatSendDelivery } from '../utils/chatSendState';
 import { useImportedSessionResumeSend } from '../hooks/useImportedSessionResume';
 import { useCronRunFollowUpSend } from '../hooks/useCronRunFollowUpSend';
 import { useNeoWorkCardContinuationSend } from './features/chat/useNeoWorkCardContinuationSend';
@@ -251,10 +251,7 @@ export const ChatView: React.FC = () => {
   const chatInputRef = useRef<ChatInputHandle>(null);
   useEffect(() => {
     messageActionRegister(
-      (content: string, context?: Pick<ConversationEnvelopeContext, 'localityAnchor'> & {
-        attachments?: MessageAttachment[];
-        clientMessageId?: string;
-      }) => {
+      async (content: string, context?: SendContext): Promise<ChatSendDelivery> => {
         const retryId = context?.clientMessageId;
         const isOfflineRetry = retryId && (
           getOfflineAutoReplaySurface(retryId) === 'outbox' || messagesRef.current.some((message) =>
@@ -262,20 +259,20 @@ export const ChatView: React.FC = () => {
             && isOfflineSendFailureCode(message.metadata?.sendFailureCode ?? ''),
           )
         );
-        const envelope = buildEnvelope(content, context?.attachments, retryId);
+        const clientMessageId = retryId ?? generateMessageId();
+        const envelope = buildEnvelope(content, context?.attachments, clientMessageId);
         if (isOfflineRetry) envelope.sessionId = useSessionStore.getState().currentSessionId ?? undefined;
         // ADR-040：定点反馈的结构化锚点并进 composer context，host 侧补 revision 后
-        // 落 user message metadata，供写前 guard 对账。不带锚点时 envelope 一字不变。
-        void Promise.resolve(sendMessage(
-          context?.localityAnchor
-            ? { ...envelope, context: { ...envelope.context, localityAnchor: context.localityAnchor } }
-            : envelope,
-          isOfflineRetry ? { validateRetry: validateOfflineRetry } : undefined,
-        )).finally(() => {
-          if (context?.clientMessageId && getOfflineAutoReplaySurface(context.clientMessageId) === 'outbox') {
-            finishOfflineAutoReplayAttempt(context.clientMessageId);
-          }
-        });
+        // 落 user message metadata，供写前 guard 对账。选区按发起时的那份走，重试不取当前选中。
+        envelope.context = useMessageActionStore.getState().resolveSendContext(envelope.context, context);
+        let delivery: ChatSendDelivery = { outcome: 'failed' };
+        try {
+          delivery = await sendMessage(envelope, isOfflineRetry ? { validateRetry: validateOfflineRetry } : undefined);
+          return delivery;
+        } finally {
+          useMessageActionStore.getState().settleSend(clientMessageId, delivery, envelope.context?.livePreviewSelection);
+          if (retryId && getOfflineAutoReplaySurface(retryId) === 'outbox') finishOfflineAutoReplayAttempt(retryId);
+        }
       },
       () => messagesRef.current,
       (draft) => {
@@ -636,6 +633,7 @@ export const ChatView: React.FC = () => {
           const delivery = preflightError
             ? await sendMessage({ ...outboundEnvelope, sessionId: feedbackSessionId ?? undefined }, { preflightError })
             : await sendMessage(outboundEnvelope);
+          useMessageActionStore.getState().settleSend(clientMessageId, delivery, envelope.context?.livePreviewSelection);
           if (delivery?.outcome === 'queued' && feedbackSessionId) {
             setPendingAssistantFeedback((current) => transitionAssistantFeedback(current, {
               type: 'enqueue_succeeded',

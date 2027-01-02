@@ -494,7 +494,7 @@ describe('incomplete background row actions', () => {
 
   it('opens the owning session and sends the selected prompt once', async () => {
     useSessionStore.setState({ currentSessionId: 'other-session' });
-    const sendPrompt = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue();
+    const sendPrompt = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue({ outcome: 'sent' });
     const open = vi.spyOn(useSessionStore.getState(), 'switchSession').mockImplementation(async (sessionId) => {
       useSessionStore.setState({ currentSessionId: sessionId });
     });
@@ -512,7 +512,7 @@ describe('incomplete background row actions', () => {
   it('rechecks persisted retries after opening the owning session', async () => {
     const task = failedDelete();
     useSessionStore.setState({ currentSessionId: 'other-session' });
-    const sendPrompt = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue();
+    const sendPrompt = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue({ outcome: 'sent' });
     vi.spyOn(useSessionStore.getState(), 'switchSession').mockImplementation(async (sessionId) => {
       useSessionStore.setState({
         currentSessionId: sessionId,

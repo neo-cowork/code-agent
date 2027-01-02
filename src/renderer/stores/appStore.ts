@@ -695,13 +695,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   jumpToFileLine: (filePath, line) => {
     // 先打开文件（已打开则激活）。openPreview 会把目标 tab 设为 active，
-    // 之后通过 activePreviewTabId 定位写入 jumpToLine / 递增 jumpNonce。
+    // 之后通过 activePreviewTabId 定位写入 jumpToLine / 递增 jumpNonce（跨页签同一序列，编辑器据此只认更新的请求）。
     get().openPreview(filePath);
     const activeId = get().activePreviewTabId;
     if (!activeId) return;
     set((state) => ({
       previewTabs: state.previewTabs.map((t) =>
-        t.id === activeId ? { ...t, jumpToLine: line, jumpNonce: (t.jumpNonce ?? 0) + 1 } : t,
+        t.id === activeId ? { ...t, jumpToLine: line, jumpNonce: nextPreviewTabTick() } : t,
       ),
     }));
   },

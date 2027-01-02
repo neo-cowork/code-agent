@@ -16,7 +16,7 @@ export type L1Reply = string | { name: string; args: Record<string, string> };
 
 // Only model completions are scripted. The web host owns the session, invokes
 // tools and parks actual pending requests for /api/agent/permission-response.
-export function l1WebHost(reply: (turn: Turn) => L1Reply) {
+export function l1WebHost(reply: (turn: Turn) => L1Reply | Promise<L1Reply>) {
   return async function baseURL({ browserName }: { browserName: string }, use: (url: string) => Promise<void>) {
     const dirs = await makeFreshDirs(`l1-${browserName}`);
     const model = createServer(async (req, res) => {
@@ -28,7 +28,7 @@ export function l1WebHost(reply: (turn: Turn) => L1Reply) {
       for await (const chunk of req) body += chunk;
       const { messages, tools, stream, model } = JSON.parse(body) as Completion;
       const results = messages.filter(m => m.role === 'tool').map(m => JSON.stringify(m.content));
-      const answer = tools?.length ? reply({
+      const answer = tools?.length ? await reply({
         tools: tools.map(t => t.function.name), results, input: JSON.stringify(messages),
       }) : '本轮检查已结束。';
       const message = typeof answer === 'string' ? { role: 'assistant', content: answer } : {
