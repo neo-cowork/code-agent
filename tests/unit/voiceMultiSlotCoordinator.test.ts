@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '../../src/shared/contract/message';
+import { getFoldAnchors } from '../../src/renderer/components/features/chat/turnFoldVisibility';
+import { projectTurns } from '../../src/renderer/hooks/useTurnProjection';
 import type { AgentEvent } from '../../src/shared/contract/agent';
 import type { VoiceWorkItem, VoiceWorkNarration } from '../../src/shared/contract/voice';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../src/shared/i18n/browserTakeoverTask';
@@ -12,6 +15,12 @@ import {
 type TaskEvent = { type: string; sessionId: string; data?: unknown };
 
 const runtime = vi.hoisted(() => ({
+  messages: [] as Message[],
+  addMessageToSession: vi.fn(async (_sessionId: string, message: Message) => {
+    runtime.messages.push(message);
+  }),
+  notifyVoiceWorkSettled: vi.fn(),
+  buildRoleContextBlock: vi.fn(async () => null),
   perSessionLimit: 2,
   uiLanguage: 'zh' as 'zh' | 'en',
   markLiveVoiceSession: vi.fn(),
@@ -25,7 +34,7 @@ const runtime = vi.hoisted(() => ({
     message: string,
     attachments?: unknown[],
     options?: unknown,
-    metadata?: unknown,
+    metadata?: Message['metadata'],
   ) => Promise<void>>(async () => undefined),
   cancelBackgroundTask: vi.fn<(taskId: string) => Promise<boolean>>(async () => true),
   interruptBackgroundTask: vi.fn<(
@@ -56,7 +65,7 @@ vi.mock('../../src/shared/constants/voice', async (importOriginal) => {
 });
 
 vi.mock('../../src/host/task', () => ({
-  getTaskManager: () => ({
+  getTaskManager: vi.fn(() => ({
     on: (_event: string, listener: (event: TaskEvent) => void) => runtime.listeners.add(listener),
     off: (_event: string, listener: (event: TaskEvent) => void) => runtime.listeners.delete(listener),
     observeAgentEvents: (observer: (sessionId: string, event: AgentEvent, taskId?: string) => void) => {
@@ -66,19 +75,20 @@ vi.mock('../../src/host/task', () => ({
     startBackgroundTask: runtime.startBackgroundTask,
     cancelBackgroundTask: runtime.cancelBackgroundTask,
     interruptBackgroundTask: runtime.interruptBackgroundTask,
-  }),
+  })),
 }));
 vi.mock('../../src/host/tools/utils/userQuestionPrompt', () => ({
   promptUserInChat: runtime.promptUserInChat,
 }));
-vi.mock('../../src/host/services/voice/voiceWorkEvidence', () => ({
-  resolveVoiceWorkOutcome: vi.fn(async () => 'done'),
+vi.mock('../../src/host/session/completionSummaryService', () => ({
+  readLatestCompletionSummaryRecord: async () => ({ endedAt: Date.now(), changedFiles: ['summary.md'] }),
 }));
-vi.mock('../../src/host/services/voice/voiceTaskResultProjector', () => ({
-  projectVoiceTaskTerminalResult: vi.fn(async () => undefined),
+vi.mock('../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyVoiceWorkSettled: runtime.notifyVoiceWorkSettled },
 }));
+vi.mock('../../src/host/services/voice/voiceTaskResultProjector', { spy: true });
 vi.mock('../../src/host/services/roleAssets/roleAssetService', () => ({
-  buildRoleContextBlock: vi.fn(async () => null),
+  buildRoleContextBlock: runtime.buildRoleContextBlock,
 }));
 vi.mock('../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
@@ -88,7 +98,10 @@ vi.mock('../../src/host/services/core/configService', () => ({
 }));
 vi.mock('../../src/host/services/planning/taskStore', () => ({ getIncompleteTasks: () => [] }));
 vi.mock('../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => ({ getSession: vi.fn(async () => ({ messages: [] })) }),
+  getSessionManager: () => ({
+    getSession: async () => ({ messages: runtime.messages }),
+    addMessageToSession: runtime.addMessageToSession,
+  }),
 }));
 vi.mock('../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -110,6 +123,9 @@ const { beginVoiceDispatch, dispatchVoiceIntent, endVoiceDispatch, pushVoiceTran
 const { projectVoiceTaskTerminalResult } = await import(
   '../../src/host/services/voice/voiceTaskResultProjector'
 );
+
+const holders: VoiceTaskSlotLedger[] = [];
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 let workItems: VoiceWorkItem[];
 let narrations: VoiceWorkNarration[];
@@ -148,6 +164,8 @@ beforeEach(() => {
   runtime.markLiveVoiceSession.mockClear();
   runtime.clearLiveVoiceSession.mockClear();
   runtime.notifyBrowserTakeoverTaskHandoff.mockClear();
+  runtime.messages.length = 0;
+  runtime.addMessageToSession.mockClear();
   runtime.listeners.clear();
   runtime.observers.clear();
   runtime.startBackgroundTask.mockClear();
@@ -156,9 +174,15 @@ beforeEach(() => {
   runtime.promptUserInChat.mockReset();
   runtime.promptUserInChat.mockResolvedValue({ status: 'timeout' });
   vi.mocked(projectVoiceTaskTerminalResult).mockClear();
+  runtime.notifyVoiceWorkSettled.mockClear();
   workItems = [];
   narrations = [];
+  bindVoice();
+});
+
+function bindVoice(activeAgentId?: string) {
   beginVoiceDispatch({
+    activeAgentId,
     neoSessionId: 'session-1',
     voiceSessionId: 'voice-1',
     onWorkItem: (item) => workItems.push(item),
@@ -166,9 +190,13 @@ beforeEach(() => {
     onWorkNarration: (narration) => narrations.push(narration),
     onEndCall: () => undefined,
   });
-});
+}
 
 afterEach(() => {
+  bindVoice(); // Force disposal before holder cleanup can wake an unfinished queue.
+  endVoiceDispatch();
+  for (const holder of holders.splice(0)) holder.dispose();
+  resetVoiceTaskConcurrencyPoolForTest();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -193,6 +221,235 @@ describe('voice multi-slot coordinator', () => {
       expect(pool.acquire(`other-session-task-${index}`)).toBe(true);
     }
   }
+
+  function occupyPool() {
+    const pool = getVoiceTaskConcurrencyPool();
+    for (let i = 0; i < 4; i++) {
+      const sessionId = `holder-${i}`;
+      const holder = new VoiceTaskSlotLedger(sessionId, pool);
+      holders.push(holder);
+      expect(holder.admit({
+        sessionId, workItemId: `job-${i}`, laneKey: 'draft', submissionKey: 'draft',
+      }).outcome).toBe('started');
+    }
+    expect(pool.runningCount()).toBe(4);
+    return pool;
+  }
+
+  async function queueReport() {
+    const en = runtime.uiLanguage === 'en';
+    runtime.promptUserInChat.mockResolvedValueOnce({
+      status: 'answered', response: { requestId: 'overflow', answers: {
+        [en ? 'Background tasks full' : '任务已满']: en ? 'Queue' : '排队',
+      } },
+    });
+    const title = en ? 'Report' : '周报';
+    await dispatchVoiceIntent({
+      kind: 'delegate_task', title, shortName: title, laneKey: 'weekly',
+      submissionKey: 'weekly-turn', prompt: 'Write the weekly report',
+    });
+    await vi.waitFor(() => expect(workItems).toHaveLength(1));
+    expect(workItems[0]).toMatchObject({ title, status: 'queued' });
+    expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
+    return workItems[0].id;
+  }
+
+  const conclusion = '已通过 18 项，还剩 6 项。';
+  function completeReport(id: string) {
+    const answer: Message = { role: 'assistant', content: conclusion, id: 'answer', timestamp: Date.now() };
+    runtime.messages.push(answer);
+    for (const observe of runtime.observers) {
+      observe('session-1', { type: 'message', data: answer }, id);
+    }
+    runtime.emit('task_completed', id);
+    runtime.emit('task_completed', id);
+  }
+
+  it.each(['cancelled', 'completed'] as const)(
+    'external session release starts queued voice work once (%s)', async (outcome) => {
+      runtime.uiLanguage = outcome === 'completed' ? 'en' : 'zh';
+      const pool = occupyPool();
+      const id = await queueReport();
+      const acquire = vi.spyOn(pool, 'acquire');
+      holders[0].settle('job-0', outcome);
+      expect(pool.runningCount()).toBe(3);
+      expect(holders[0].running()).toEqual([]);
+      await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledOnce());
+      holders[0].settle('job-0', outcome);
+      await flush();
+      expect(latest(id)?.status).toBe('running');
+      expect(holders.flatMap((h) => h.running().map((slot) => slot.workItemId)))
+        .toEqual(['job-1', 'job-2', 'job-3']);
+      expect(acquire).toHaveBeenCalledExactlyOnceWith(id);
+      expect(pool.runningCount()).toBe(4);
+      expect(runtime.startBackgroundTask).toHaveBeenCalledOnce();
+      const call = runtime.startBackgroundTask.mock.calls[0];
+      expect(call.slice(0, 3)).toEqual([id, 'session-1', 'Write the weekly report']);
+      expect(call[5]).toMatchObject({ voiceDispatch: { workItemId: id } });
+
+      // Mirror the manager's chat history using the actual dispatch metadata and observed reply.
+      runtime.messages.push({
+        id: 'dispatch', role: 'user', isMeta: true, content: call[2], metadata: call[5], timestamp: Date.now(),
+      });
+      completeReport(id);
+      await vi.waitFor(() => expect(narrations).toHaveLength(1));
+      await flush();
+      expect(narrations).toEqual([expect.objectContaining({
+        workItemId: id, title: workItems[0].title, status: 'done', sourceMessageId: 'answer', summary: conclusion,
+      })]);
+      expect(projectVoiceTaskTerminalResult).toHaveBeenCalledExactlyOnceWith(
+        'session-1', expect.objectContaining({ id, status: 'done' }), 'done', undefined, conclusion, undefined,
+      );
+      expect(runtime.addMessageToSession).toHaveBeenCalledExactlyOnceWith('session-1', expect.objectContaining({
+        role: 'system',
+        content: expect.stringContaining(conclusion),
+        metadata: expect.objectContaining({
+          voiceWorkSettled: expect.objectContaining({ workItemId: id, outcome: 'done' }),
+          backgroundTaskResult: expect.objectContaining({ taskId: id, summary: conclusion, status: 'completed' }),
+        }),
+      }));
+      const { turns } = projectTurns(runtime.messages, 'session-1', false);
+      const report = turns.find(turn => turn.nodes.some(node => node.metadata?.voiceDispatch?.workItemId === id));
+      assert.isDefined(report);
+      expect(report.voiceWorkOutcome).toBe('done');
+      expect(getFoldAnchors(report, true, false).finalTextNode).toMatchObject({
+        messageId: 'answer', type: 'assistant_text', content: conclusion,
+      });
+      expect(runtime.notifyVoiceWorkSettled).not.toHaveBeenCalled();
+      expect(pool.runningCount()).toBe(3);
+    },
+  );
+
+  it.each([
+    ['zh', '周报已写入 summary.md，三点如下：\n\n**1. 本周进展**\n- 24 条导入流程已验证 18 条，全部通过\n- 文档组完成新手指南初稿\n- 客服组补充了工单升级说明，等导入测试结束后一起校对\n\n**2. 待测数量**\n- 剩余 6 条\n\n**3. 灰度前提**\n- 做完剩余测试，并确认新版回退指引'],
+    ['en', 'Saved summary.md. Three points:\n\n**1. Progress**\n- 18 of 24 import flows were checked and all passed\n- The beginner guide draft is finished\n\n**2. Remaining**\n- 6 import flows\n\n**3. Before rollout**\n- Finish testing and confirm the rollback guidance'],
+  ] as const)('shows the whole report in chat while speech gets the short version (%s)', async (language, report) => {
+    runtime.uiLanguage = language;
+    occupyPool();
+    const id = await queueReport();
+    holders[0].settle('job-0', 'completed');
+    await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledOnce());
+    const call = runtime.startBackgroundTask.mock.calls[0];
+    // A background run stores its prompt and its answer as isMeta rows; only the result row is visible.
+    runtime.messages.push({ id: 'dispatch', role: 'user', isMeta: true, content: call[2], metadata: call[5], timestamp: Date.now() });
+    const answer: Message = { id: 'answer', role: 'assistant', isMeta: true, content: report, timestamp: Date.now() };
+    runtime.messages.push(answer);
+    for (const observe of runtime.observers) {
+      observe('session-1', { type: 'tool_call_end', data: { toolCallId: 'write', success: true, metadata: { artifacts: [{
+        artifactId: 'summary', kind: 'document', role: 'deliverable', sourceTool: 'Write',
+        createdAt: '2026-12-30T00:00:00.000Z', path: '/repo/summary.md', name: 'summary.md',
+      }] } } }, id);
+      observe('session-1', { type: 'message', data: answer }, id);
+    }
+    runtime.emit('task_completed', id);
+    await vi.waitFor(() => expect(runtime.addMessageToSession).toHaveBeenCalledOnce());
+
+    const { turns } = projectTurns(runtime.messages, 'session-1', false);
+    const turn = turns.find((item) => item.nodes.some((node) => node.metadata?.voiceDispatch?.workItemId === id));
+    assert.isDefined(turn);
+    expect(getFoldAnchors(turn, true, false).finalTextNode?.content).toBe(report);
+    expect(turn.nodes.filter((node) => node.turnTimeline?.kind === 'artifact_ownership')).toHaveLength(1);
+    expect(narrations).toHaveLength(1);
+    expect(narrations[0].summary.length).toBeLessThan(report.length);
+  });
+
+  it('ignores a late Queue answer after the original binding was disposed', async () => {
+    const pool = occupyPool();
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof runtime.promptUserInChat>>>();
+    runtime.promptUserInChat.mockReturnValueOnce(answer.promise);
+    await spawn(9);
+    expect(runtime.promptUserInChat).toHaveBeenCalledOnce();
+    bindVoice();
+    holders[0].settle('job-0', 'completed');
+    answer.resolve({ status: 'answered', response: { requestId: 'late', answers: { '任务已满': '排队' } } });
+    await flush();
+    expect(workItems).toEqual([]);
+    expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
+    expect(pool.runningCount()).toBe(3);
+  });
+
+  it('never launches a targeted queued cancellation on external release', async () => {
+    const pool = occupyPool();
+    const id = await queueReport();
+    await dispatchVoiceIntent({ kind: 'cancel_task', target: '周报' });
+    expect(latest(id)?.status).toBe('cancelled');
+    holders[0].settle('job-0', 'completed');
+    await flush();
+    expect(pool.runningCount()).toBe(3);
+    expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('reserves one opening for only the first of two waiters', async () => {
+    const pool = occupyPool();
+    const id = await queueReport();
+    runtime.promptUserInChat.mockResolvedValueOnce({
+      status: 'answered', response: { requestId: 'second', answers: { '任务已满': '排队' } },
+    });
+    await spawn(2);
+    await vi.waitFor(() => expect(workItems).toHaveLength(2));
+    const second = workItems[1].id;
+    holders[0].settle('job-0', 'completed');
+    await vi.waitFor(() => expect(latest(id)?.status).toBe('running'));
+    await flush();
+    expect(latest(second)?.status).toBe('queued');
+    expect(runtime.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(pool.runningCount()).toBe(4);
+  });
+
+  it('reuses the reservation after manager setup fails', async () => {
+    const pool = occupyPool();
+    const id = await queueReport();
+    const { getTaskManager } = await import('../../src/host/task');
+    vi.mocked(getTaskManager).mockImplementationOnce(() => { throw new Error('setup failed'); });
+    holders[0].settle('job-0', 'completed');
+    await vi.waitFor(() => expect(latest(id)?.status).toBe('failed'));
+    expect(pool.runningCount()).toBe(3);
+    await spawn(2);
+    expect(runtime.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(runtime.startBackgroundTask.mock.calls[0][2]).toBe('执行任务2');
+    expect(pool.runningCount()).toBe(4);
+  });
+
+  it.each(['manager', 'payload'])('drops a replaced binding during %s setup', async (phase) => {
+    bindVoice('reporter');
+    const pool = occupyPool();
+    await queueReport();
+    const pending = Promise.withResolvers<null>();
+    if (phase === 'payload') runtime.buildRoleContextBlock.mockReturnValueOnce(pending.promise);
+    holders[0].settle('job-0', 'completed');
+    await Promise.resolve(); // Capacity callback ran, manager import still pending.
+    expect(pool.runningCount()).toBe(4);
+    if (phase === 'payload') await vi.waitFor(() => expect(runtime.observers.size).toBe(1));
+    bindVoice();
+    pending.resolve(null);
+    await flush();
+    expect(runtime.listeners.size).toBe(0);
+    expect(runtime.observers.size).toBe(0);
+    expect(runtime.markLiveVoiceSession).not.toHaveBeenCalled();
+    expect(runtime.startBackgroundTask).not.toHaveBeenCalled();
+    expect(pool.runningCount()).toBe(3);
+  });
+
+  it('keeps ordinary queued work after hangup and notifies once without speech', async () => {
+    occupyPool();
+    const id = await queueReport();
+    endVoiceDispatch();
+    holders[0].settle('job-0', 'completed');
+    await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledOnce());
+    expect(runtime.startBackgroundTask.mock.calls[0][0]).toBe(id);
+    completeReport(id);
+    await vi.waitFor(() => expect(runtime.notifyVoiceWorkSettled).toHaveBeenCalledOnce());
+    await flush();
+    expect(runtime.notifyVoiceWorkSettled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: 'session-1', taskTitle: '周报', status: 'done' }),
+    );
+    expect(projectVoiceTaskTerminalResult).toHaveBeenCalledExactlyOnceWith(
+      'session-1', expect.objectContaining({ id }), 'done', undefined, conclusion, undefined,
+    );
+    expect(runtime.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(narrations).toEqual([]);
+    expect(runtime.listeners.size + runtime.observers.size).toBe(0);
+  });
 
   it('offers Queue and Don\'t create in that order when other sessions hold all slots', async () => {
     fillOtherSessions();
@@ -285,6 +542,8 @@ describe('voice multi-slot coordinator', () => {
     const queued = workItems.find((item) => item.shortName === '短名9');
     runtime.emit('task_completed', firstId);
     await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(runtime.startBackgroundTask).toHaveBeenCalledTimes(2);
     expect(runtime.startBackgroundTask.mock.calls[1].slice(0, 3)).toEqual([queued?.id, 'session-1', '执行任务9']);
     expect(latest(runtime.startBackgroundTask.mock.calls[1][0])).toMatchObject({ status: 'running' });
   });

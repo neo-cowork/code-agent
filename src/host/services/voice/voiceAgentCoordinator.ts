@@ -13,7 +13,7 @@
 //   同一条状态机上。回到 startTask 之后，并发闸、事件流、steer、cancel 全部免费拿到。
 // ============================================================================
 
-import type { TaskManagerEvent } from '../../task/TaskManager';
+import type { TaskManager, TaskManagerEvent } from '../../task/TaskManager';
 import type { AgentEvent } from '../../../shared/contract';
 import type { SessionTask, TodoItem } from '../../../shared/contract/planning';
 import type { VoiceFocusContext, VoiceToolCallOrigin, VoiceWorkFailureMarker, VoiceWorkItem } from '../../../shared/contract/voice';
@@ -35,7 +35,7 @@ import { recordVoiceWorkEvent } from './voiceTelemetry';
 import { captureVoiceScreenContext } from './voiceScreenContext';
 import { screenCaptureFailureSpeech, screenCapturedSpeech } from './voiceScreenSpeech';
 import { projectVoiceTaskTerminalResult, type VoiceTaskTerminalStatus } from './voiceTaskResultProjector';
-import { VoiceTaskSlotLedger, getVoiceTaskConcurrencyPool } from './voiceTaskSlotLedger';
+import { type VoiceTaskSlot, VoiceTaskSlotLedger, getVoiceTaskConcurrencyPool } from './voiceTaskSlotLedger';
 import { resolveHistoricalVoiceTask, resolveVoiceTaskReference } from './voiceTaskReference';
 import { TERMINAL, type LedgerState, type PendingStop, type SettledOutcome, type VoiceDispatchBinding, type VoiceIntent } from './voiceDispatchTypes';
 import { describeCurrentTime, describeFocusedFiles, describeStatus, liveWorkCount, statusText } from './voiceDispatchQueries';
@@ -106,6 +106,7 @@ async function notifyVoiceWorkSettledAfterHangup(
 export function beginVoiceDispatch(binding: VoiceDispatchBinding): void {
   if (ledger) detachIfSettled(true);
   const slots = new VoiceTaskSlotLedger(binding.neoSessionId, getVoiceTaskConcurrencyPool(), {
+    onCapacityAvailable: (slots) => launchQueuedSlots(state, slots),
     onRecovery: (recovery) => recoverExpiredVoiceSlots(state, recovery),
   });
   const state: LedgerState = {
@@ -166,6 +167,11 @@ export function pushVoiceTranscript(entry: VoiceTranscriptEntry): void {
 async function ensureListener(state: LedgerState): Promise<void> {
   if (state.listenerAttached) return;
   const tm = await getVoiceTaskManager();
+  if (ledger === state) attachListener(state, tm);
+}
+
+function attachListener(state: LedgerState, tm: TaskManager): void {
+  if (state.listenerAttached) return;
   tm.on('event', state.listener);
   state.taskManagerRef = tm;
   state.listenerAttached = true;
@@ -329,11 +335,18 @@ function settle(
   // 硬门的兑现处：等的那件活落终态了，这才轮到 startRun。必须排在 detachIfSettled 之前，
   // 且 resolvePendingStop 全程把 pendingStop 挂着不放，账本才不会在派新活之前被丢掉。
   resolvePendingStop(state, id);
-  for (const slot of startable) {
+  launchQueuedSlots(state, startable);
+  detachIfSettled(false);
+}
+
+// Both local settlement and global capacity notifications already own these reservations.
+function launchQueuedSlots(state: LedgerState, slots: VoiceTaskSlot[]): void {
+  if (ledger !== state) return;
+  for (const slot of slots) {
+    if (state.items.get(slot.workItemId)?.status !== 'queued') continue;
     const request = state.runRequests.get(slot.workItemId);
     if (request) void launchAdmittedRun(state, slot.workItemId, request);
   }
-  detachIfSettled(false);
 }
 
 // ============================================================================
@@ -857,11 +870,12 @@ async function launchAdmittedRun(
 ): Promise<void> {
   try {
     const tm = await getVoiceTaskManager();
-    await ensureListener(state);
+    if (ledger !== state || state.items.get(workItemId)?.status !== 'queued') return;
+    attachListener(state, tm);
     const { options, attachments } = await buildRunPayload(state, request.earlyStepContext);
     const speaker = resolveNarrationSpeaker(state.activeAgentId);
     const item = state.items.get(workItemId);
-    if (!item || TERMINAL.includes(item.status)) return;
+    if (ledger !== state || item?.status !== 'queued') return;
     upsert(state, { ...item, status: 'running' });
     // §4.3 三元组绑定：这一件活是哪通电话、哪条 Neo 会话派出去的。从日志就能还原
     // 「这句话属于哪个活的哪一轮」，不必再靠时间戳猜（原先记在 voiceSessionService 的
@@ -910,6 +924,7 @@ async function launchAdmittedRun(
       settle(state, workItemId, 'failed', detail);
     });
   } catch (error) {
+    if (ledger !== state) return;
     const detail = error instanceof Error ? error.message : String(error);
     logger.warn('voice run setup failed', { title: request.shortName, message: detail });
     settle(state, workItemId, 'failed', detail);
@@ -1026,7 +1041,7 @@ function offerOverflowChoice(state: LedgerState, request: VoiceSpawnRequest): vo
   void promptUserInChat([{
     header: card.header, question: card.question, options: card.options,
   }], { sessionId: state.neoSessionId }).then(async (result) => {
-    if (result.status !== 'answered') return;
+    if (ledger !== state || result.status !== 'answered') return;
     const answer = result.response?.answers?.[card.header];
     if (answer === card.queueLabel) return startRun(state, request, { queueWhenFull: true });
     if (answer === card.declineLabel || typeof answer !== 'string' || !answer.startsWith(card.replacePrefix)) return;
