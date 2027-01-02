@@ -130,3 +130,41 @@ export function family(data: DbSnapshot, ids: string[]): string[] {
   }
   return [...all];
 }
+
+function parseJson<T>(raw: unknown): T | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try { return JSON.parse(raw) as T; } catch { return null; }
+}
+
+const HOST_HANDOFF = /^host-handoff:(.+)$/;
+
+/**
+ * 后台任务交接成功的记录。没有问题返回 null。两种交接各认各的证据：
+ * - 模型自己调的 delegate_task：输出里要有「后台任务「…」已开始，尚未完成」；
+ * - 前台步骤被挡下、产品在同一轮代转的：没有那句话，要有 HANDED_OFF_TO_BACKGROUND 的工具结果指向 host-handoff:<turnId>，
+ *   同一个 id 的 delegate_task 开始行带着 fg-handoff:<sessionId>:<turnId>，而且正是那一次执行成功。
+ */
+export function handoffProblem(data: DbSnapshot, sessionIds: string[]): string | null {
+  type ToolResult = { metadata?: { code?: unknown; handoffTaskToolCallId?: unknown } | null } | null;
+  const ids = family(data, sessionIds);
+  const events = inSessions(data.toolEvents, ids).filter((e) => e.tool_name === 'delegate_task');
+  const succeeded = events.filter((e) => e.phase === 'complete' && e.status === 'success');
+  if (!succeeded.length) return `没有 delegate_task complete success：\n${describeRows(inSessions(data.toolEvents, ids), ['tool_name', 'phase', 'status'])}`;
+  const beginOf = (end: Row) => events.find((e) => e.phase === 'begin' && Boolean(end.execution_id) && e.execution_id === end.execution_id);
+  const byProduct = succeeded.filter((end) => HOST_HANDOFF.test(String(beginOf(end)?.tool_call_id ?? '')));
+  if (byProduct.length < succeeded.length) {
+    return inSessions(data.messages, ids).some((m) => /后台任务「.+」已开始，尚未完成/.test(String(m.tool_results ?? '')))
+      ? null : 'delegate_task 的输出里没有「后台任务「…」已开始，尚未完成」';
+  }
+  const recorded = byProduct.some((end) => {
+    const begin = beginOf(end);
+    const sessionId = String(begin?.session_id);
+    const turnId = HOST_HANDOFF.exec(String(begin?.tool_call_id))?.[1];
+    if (!sessionIds.includes(sessionId) || parseJson<{ submission_key?: unknown }>(begin?.params_json)?.submission_key !== `fg-handoff:${sessionId}:${turnId}`) return false;
+    return inSessions(data.messages, [sessionId]).some((message) => {
+      const results = parseJson<ToolResult[]>(message.tool_results);
+      return Array.isArray(results) && results.some((r) => r?.metadata?.code === 'HANDED_OFF_TO_BACKGROUND' && r.metadata.handoffTaskToolCallId === begin?.tool_call_id);
+    });
+  });
+  return recorded ? null : '产品代转的后台任务，会话里没有对得上的 HANDED_OFF_TO_BACKGROUND 记录';
+}

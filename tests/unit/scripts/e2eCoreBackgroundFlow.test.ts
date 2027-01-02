@@ -214,3 +214,64 @@ it('keeps the missing-row model branch when the turn finished without a recorded
   expect(await finishTurnWithoutRow(env, ui)).toBe('回合结束了，「后台任务」面板里没有任务');
   expect(env.note).toHaveBeenCalledWith('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
 });
+
+/** 步骤 4 的库，行的形状照 2026-12-25 r15 第 3 次的 db-40.json（tool_events 45、46），会话和回合 id 换成假的。 */
+const SESSION = 'f08-session';
+const TURN = 'turn-1';
+const handoffResult = (turnId = TURN) => ({
+  session_id: SESSION, role: 'tool',
+  tool_results: JSON.stringify([{
+    toolCallId: 'call_1', success: false, error: 'HANDED_OFF_TO_BACKGROUND', duration: 0,
+    metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND', handoffTaskToolCallId: `host-handoff:${turnId}` },
+  }]),
+});
+const saidStarted = { session_id: SESSION, role: 'tool', tool_results: JSON.stringify([{ toolCallId: 'call_2', success: true, output: '后台任务「整理周报」已开始，尚未完成；完成后会在这里告诉你结果。' }]) };
+const delegated = ({ callId = `host-handoff:${TURN}`, key = `fg-handoff:${SESSION}:${TURN}`, status = 'success', execution = 'run-1' } = {}) => [
+  { session_id: SESSION, execution_id: execution, tool_name: 'delegate_task', phase: 'begin', status: null, tool_call_id: callId, params_json: JSON.stringify({ title: '整理周报', lane_key: key, submission_key: key }) },
+  { session_id: SESSION, execution_id: execution, tool_name: 'delegate_task', phase: 'complete', status, tool_call_id: null, params_json: null },
+];
+const byModel = { callId: 'call_2', key: 'weekly-report', execution: 'run-2' };
+
+async function stepFour(messages: Array<Record<string, unknown>>, toolEvents: Array<Record<string, unknown>>, status = 'completed'): Promise<string> {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const { env } = fakeAttempt();
+  const db = dbWith(messages);
+  env.readDb = async () => ({ ...db, data: { ...db.data, toolEvents, sessions: [{ id: SESSION, status }] } });
+  const outcome = f08.steps[3].run(env).then(() => 'pass', (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(70_000);
+  return outcome;
+}
+
+it('step 4 accepts a task the product handed off itself when every id matches', async () => {
+  expect(await stepFour([handoffResult()], delegated())).toBe('pass');
+});
+
+it('step 4 still accepts a task the model delegated itself by its sentence', async () => {
+  expect(await stepFour([saidStarted], delegated(byModel))).toBe('pass');
+});
+
+it.each([
+  ['the handoff result points at another turn', [handoffResult('turn-2')], delegated()],
+  ['the submission key belongs to another turn', [handoffResult()], delegated({ key: `fg-handoff:${SESSION}:turn-2` })],
+  ['the submission key belongs to another session', [handoffResult()], delegated({ key: `fg-handoff:other-session:${TURN}` })],
+  ['the task started under another turn', [handoffResult()], delegated({ callId: 'host-handoff:turn-2' })],
+  ['there is no handoff record', [], delegated()],
+  ['the handoff record sits in another session', [{ ...handoffResult(), session_id: 'other-session' }], delegated()],
+])('step 4 refuses a product handoff when %s', async (_label, messages, events) => {
+  expect(await stepFour(messages, events)).toContain('会话里没有对得上的 HANDED_OFF_TO_BACKGROUND 记录');
+});
+
+it('step 4 refuses a model delegation without its sentence, with or without a product record beside it', async () => {
+  expect(await stepFour([], delegated(byModel))).toContain('delegate_task 的输出里没有');
+  expect(await stepFour([handoffResult()], [...delegated(), ...delegated(byModel)])).toContain('delegate_task 的输出里没有');
+});
+
+it('step 4 refuses a handoff whose delegate_task did not succeed, even when another execution did', async () => {
+  expect(await stepFour([handoffResult()], delegated({ status: 'error' }))).toContain('没有 delegate_task complete success');
+  expect(await stepFour([handoffResult()], [...delegated({ status: 'error' }), ...delegated(byModel)])).toContain('delegate_task 的输出里没有');
+});
+
+it('step 4 still needs the session to be completed on both paths', async () => {
+  expect(await stepFour([handoffResult()], delegated(), 'error')).toContain('应为 completed');
+  expect(await stepFour([saidStarted], delegated(byModel), 'error')).toContain('应为 completed');
+});

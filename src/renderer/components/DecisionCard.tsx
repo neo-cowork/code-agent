@@ -84,6 +84,8 @@ export interface DecisionCardProps {
   /** 外层容器 className 覆盖（内联在消息流里的卡去掉 px-4 定位） */
   className?: string;
   testId?: string;
+  /** 私人内容读取的类别，只取请求自带的字段；自动化脚本凭它认卡，不看卡上文字。 */
+  privateRead?: string;
 }
 
 // 可编辑目标判定：input/textarea + contentEditable（neo composer 是
@@ -145,6 +147,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   statusMessage,
   className = 'w-full px-4 animate-slideUp',
   testId = 'decision-card',
+  privateRead,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   // 详情超出卡高时底边渐隐，提示下面还有内容。
@@ -293,7 +296,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   );
 
   return (
-    <div className={className} data-testid={testId}>
+    <div className={className} data-testid={testId} data-private-read={privateRead}>
       <div
         ref={cardRef}
         tabIndex={-1}
