@@ -1688,3 +1688,142 @@ describe('a demand that names the source pages survives the clean-up of layout n
     }
   }, 60_000);
 });
+
+// ============================================================================
+// 返工 r6：整份请求在原文上一段一段判断，不再先删后搜。版式说明、引号、括号、破折号、保护说明旁边夹着的改动要求都留得住；
+// 同样标点里整段只是取材、保护、新报告版式的，照旧不算欠交。
+// ============================================================================
+
+describe('a page-change request is judged on the original text, segment by segment', () => {
+  const three = ['a.html', 'b.html', 'c.html'];
+  const ask = (rule: string) => `源文件：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。\n要求：\n- ${rule}\n完成后确认文件已保存。`;
+
+  // 第 11、12、13 套对照里 main 报欠交、上一版漏掉的 138 条各自的原句。
+  it.each([
+    ['blind11', '最后写一句总结——说明一下：这几个网页同样处理'],
+    ['blind11', '最后写一句总结——说明一下：它们同样处理'],
+    ['blind11', '最后写一句总结——说明一下：这几个网页都来一份'],
+    ['blind11', '最后写一句总结——说明一下：它们也不能不加'],
+    ['blind12', '字号大一点，用户补充说「现有的几个网页不能落下，也要加」。'],
+    ['blind12', '字号大一点。\n- 两边不能落下，也要加。'],
+    ['blind12', '字号大一点，用户补充说「两边没有的话也加上」。'],
+    ['blind12', '页面右上角放公司名，用户补充说「还有就是两边不能落下，也要加」。'],
+    ['blind13', '页面左侧放目录——以往发的逐个替换'],
+    ['blind13', '页面左侧放目录（以往发的逐个替换）。'],
+    ['blind13', '网页末尾加版权——以往发的逐个替换'],
+    ['blind13', '网页末尾加版权（以往发的逐个替换）。'],
+  ])('a request the previous round lost (%s) keeps the three pages owed: %s', async (_set, rule) => {
+    const result = await gate(ask(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual(three);
+  });
+
+  // 以前每一步「先去掉再查」各配一句：要求正好写在那一步会去掉的地方。
+  it.each([
+    ['a protection note no longer swallows what follows a dash or sits in quotes', '页面顶部放横幅，那三份不要动——这三个页面加上导航'],
+    ['a protection note no longer swallows what follows a dash or sits in quotes', '那三份不要动「这三个页面加上导航」'],
+    ['a ban that is not about touching the pages is not dropped', '页面顶部放横幅，这几个网页不要太花哨'],
+    ['what follows "do not leave out" is still read', '页面顶部放横幅。不要漏掉给这三个页面加导航'],
+    ['quoted text is part of the request', '字号大一点，用户补充说「这几个网页同样处理」'],
+    ['a layout line is not removed up to its first comma', '页面左侧放目录：这几个网页同样处理'],
+    ['a closing note is not removed up to its first comma', '结尾加一句总结——这几个网页同样处理'],
+    ['a bracketed source note is judged as a whole', '分两节写清楚（产品页面提到的导航，这三个页面也来一份）'],
+    ['pages counted as new output are still looked at', '另外生成这三个页面的深色版'],
+    ['a reading cue does not vouch for the rest of the clause', '读取这三个页面后顺手改成深色'],
+    ['text in backticks is part of the request', '页面顶部放横幅，`这三个页面都改成深色`'],
+    ['placeholder wording does not hide a demand', '这三个页面待补充的导航加上去'],
+    ['a bracketed aside is judged as a whole', '页面顶部加上导航（这三个页面照着来一份）'],
+    ['a bracketed aside is judged as a whole', '补充一下导航（a.html 和 b.html、c.html）'],
+    ['a colon after a layout note starts a new segment', '页面顶部加上导航：都换成深色'],
+    ['a clause without a subject continues the clause before it', '字号大一点；两边没有的话也加上'],
+    ['a clause without a subject continues the clause before it', '字号大一点，两边不能落下，也要加'],
+    ['a clause without a subject continues the clause before it', '这三个页面别漏了，同样处理'],
+  ])('%s: %s', async (_step, rule) => {
+    const result = await gate(ask(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual(three);
+  });
+
+  it.each([
+    ['a protection note no longer swallows what follows a dash or sits in quotes', '页面顶部放横幅，那三份不要动——只改周报'],
+    ['a ban that is not about touching the pages is not dropped', '页面顶部放横幅，字号不要太大'],
+    ['a ban that is not about touching the pages is not dropped', '页面顶部放横幅，不要编造这三个页面里没有的数字'],
+    ['what follows "do not leave out" is still read', '不要遗漏这三个页面的要点'],
+    ['what follows "do not leave out" is still read', '三个页面都不要遗漏'],
+    ['quoted text is part of the request', '字号大一点，用户补充说「现有的几个网页不要动」'],
+    ['quoted text is part of the request', '标题写「本周工作汇总」，用户补充说「字号大一点」'],
+    ['a layout line is not removed up to its first comma', '页面左侧放目录——放在标题下面'],
+    ['a layout line is not removed up to its first comma', '页面中间放表格（标题都换成深色）'],
+    ['a layout line is not removed up to its first comma', '页面左侧放目录——那三份不要动'],
+    ['a closing note is not removed up to its first comma', '结尾加一句总结——放在最后一节后面'],
+    ['a bracketed source note is judged as a whole', '分两节写清楚（产品页面提到下周发布新版本）'],
+    ['pages counted as new output are still looked at', '只生成这一个文件，不要修改三个源页面'],
+    ['a reading cue does not vouch for the rest of the clause', '读取这三个页面后写进周报'],
+    ['text in backticks is part of the request', '页面顶部放横幅，数据来自 `a.html`'],
+    ['placeholder wording does not hide a demand', '页面里没有的写「待补充」'],
+    ['a bracketed aside is judged as a whole', '页面顶部加上导航（这三个页面只用来取数）'],
+    ['a colon after a layout note starts a new segment', '页面顶部加上导航：字号都换成 16'],
+    ['a clause without a subject continues the clause before it', '这三个页面别漏了，也要读一遍'],
+    ['a clause without a subject continues the clause before it', '那三份不要动，也不要删'],
+  ])('the same punctuation around a note that is wholly read-only, protection or report layout (%s): %s', async (_step, rule) => {
+    const result = await gate(ask(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    ['S10 清单引言里的括号', '源文件（都要改成深色）：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。'],
+    ['S12 清单引言不查', '这三个页面同样处理：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。'],
+  ])('a demand written into the heading of the source list keeps the pages owed (%s)', async (_step, request) => {
+    const result = await gate(request, three, ['report.html']);
+
+    expect(result.missing).toEqual(three);
+  });
+
+  it.each([
+    ['S10 对照', '源文件（都在工作目录下）：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。'],
+    ['S12 对照', '这三个页面是素材：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。'],
+  ])('a heading that only says where the sources are or what they are for leaves them as inputs (%s)', async (_step, request) => {
+    const result = await gate(request, three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  // 换一批没见过的叫法和收尾：点到那几页、后面的话认不出是取材或保护，就仍欠交。
+  it.each([
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '标题居中，还有三个源文件也照办'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '标题居中。现成的三个一样来一套'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '页面右下角放二维码；库里的统统换新'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '行距调宽一点，前述页面也安排上'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '行距调宽一点，那三份一个都不能少，都加'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '页面左上角放 logo【以前做的全都翻修】'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '表格隔行变色，这一批同理'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '标题居中，读完这三个页面再照着改'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '结尾附一张汇总表，those three pages need the same'],
+    ['an unfamiliar way of pointing at the pages or of asking for the same again', '标题居中，两者一样来一套'],
+  ])('%s: %s', async (_kind, rule) => {
+    const result = await gate(ask(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual(three);
+  });
+
+  it.each([
+    ['the same punctuation around a read-only, protection or report-only note', '标题居中，还有三个源文件要先读一遍'],
+    ['the same punctuation around a read-only, protection or report-only note', '标题居中。周报的三个板块一样来一套'],
+    ['the same punctuation around a read-only, protection or report-only note', '页面右下角放二维码；占比最高的统统标红'],
+    ['the same punctuation around a read-only, protection or report-only note', '行距调宽一点，前述页面只用来取数'],
+    ['the same punctuation around a read-only, protection or report-only note', '行距调宽一点。\n- 那三份一个都不能少'],
+    ['the same punctuation around a read-only, protection or report-only note', '页面左上角放 logo【尺寸小一点】'],
+    ['the same punctuation around a read-only, protection or report-only note', '表格隔行变色，这一批数据同理'],
+    ['the same punctuation around a read-only, protection or report-only note', '标题居中，读完这三个页面再动笔'],
+    ['the same punctuation around a read-only, protection or report-only note', '标题居中，两者都不要动'],
+    ['the same punctuation around a read-only, protection or report-only note', '字号大一点，用户补充说「现有的几个网页不能落下，也要读一遍」'],
+    ['the same punctuation around a read-only, protection or report-only note', '最后写一句总结——说明一下：这几个网页只用来取数'],
+    ['the same punctuation around a read-only, protection or report-only note', '页面左侧放目录——以往发的不要动'],
+    ['the same punctuation around a read-only, protection or report-only note', '页面左侧放目录（以往发的都不要动）'],
+  ])('%s: %s', async (_kind, rule) => {
+    const result = await gate(ask(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+});
