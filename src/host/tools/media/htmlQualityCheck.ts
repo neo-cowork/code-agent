@@ -12,6 +12,7 @@
 // ============================================================================
 
 import * as fs from 'fs';
+import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { HTML_QUALITY_CHECK_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { openArtifactPage, type ArtifactPageSession } from '../../agent/runtime/browser/artifactPage';
@@ -37,12 +38,15 @@ interface HtmlQualityCheckOptions {
   timeoutMs?: number;
   checkGameRuntime?: boolean;
   skipBrowser?: boolean;
+  /** Optional directory for saving per-viewport PNG screenshots for Phase 2 VLM review. */
+  screenshotDir?: string;
 }
 
 export interface HtmlQualityCheckResult {
   issues: HtmlQualityIssue[];
   browserChecked: boolean;
   skippedReason?: string;
+  screenshots?: string[];
 }
 
 const CHECK_VIEWPORTS = [
@@ -327,6 +331,7 @@ export async function inspectHtmlQuality(
     });
 
     const url = pathToFileURL(filePath).href;
+    const screenshots: string[] = [];
 
     for (const vp of CHECK_VIEWPORTS) {
       await runWithHostDeadline(
@@ -352,6 +357,21 @@ export async function inspectHtmlQuality(
         HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
         `settle:${vp.name}`,
       );
+
+      if (options.screenshotDir) {
+        try {
+          const shotPath = path.join(options.screenshotDir, `${vp.name}.png`);
+          await runWithHostDeadline(
+            page.screenshot({ path: shotPath }),
+            deadlineMs,
+            HTML_QUALITY_CHECK_TIMEOUTS.EVALUATE_MAX_MS,
+            `screenshot:${vp.name}`,
+          );
+          screenshots.push(shotPath);
+        } catch {
+          // Best-effort visual capture; deterministic DOM checks still complete.
+        }
+      }
 
       // IMPORTANT: Pass a plain JS string to page.evaluate so tsx/esbuild
       // keepNames never wraps nested arrows in `__name(...)`.
@@ -822,7 +842,11 @@ export async function inspectHtmlQuality(
       });
     }
 
-    return { issues, browserChecked: true };
+    return {
+      issues,
+      browserChecked: true,
+      ...(screenshots.length > 0 ? { screenshots } : {}),
+    };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return {
