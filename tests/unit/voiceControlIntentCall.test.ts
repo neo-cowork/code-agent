@@ -490,4 +490,3 @@ describe('R4 open-subject reported matrix', () => {
     }
   });
 });
-

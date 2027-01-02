@@ -1287,3 +1287,143 @@ git diff --check 7f7f5507 通过。git diff --stat 7f7f5507 的代码范围如�
 - 未涉及 UI 或 renderer，Playwright 不适用。未做真实收费通话，真机证据归 N-SKYDIVE-NATIVE-SAFETY。最终 HEAD 的 CI、审查和队列提示门待核，未手改回执或执行 eval:prompt-gate。
 - 判断边界沿用规则识别。报告者按 reportFrame 中的称谓和报告动词识别，不依赖后续词表，未声称覆盖任意人名。明确的第一人称指令或“不是…是…”可切回用户，普通停顿保持转述。同一判定驱动提示与工具门，文案原文不变。
 - 环境初始化时默认 npm ci 的 ONNX 安装脚本报 getaddrinfo EAI_AGAIN api.nuget.org，安装中提前启动的测试缺少 axios，未计为红例。按 .agents/environment.json 用 npm ci --ignore-scripts --replace-registry-host=always --prefer-offline 和 npm run rebuild-native:system 恢复，better-sqlite3 Node-API smoke passed。
+
+## Rework r4 (2026-12-31)
+
+续跑分支 `mq/skydive-negation`（起点 `f15d544b66503aa10edb13b6fa4df0717e57062c`，无 rebase；启动时 `origin/main` 为 `3553dabe`）。运行环境为 Linux Node v24.15.0、npm 11.12.1，按 `.agents/environment.json` 使用 `npm ci --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system` 初始化（`better-sqlite3 Node-API smoke passed on v24.15.0`）。证据档位：`static-contract` + `hermetic-protocol` + `fault-injection`（未发起付费实时语音通话）。
+
+### 历轮反复未过的共同根因与重设计
+
+复核 r1–r3 证据与 `f15d544b` 源码行号确认：
+- `src/host/services/voice/voiceRouting.ts:187`：`const reportFrame = /(?:他|她|对方|别人|有人|老板|同事|客户)(?:刚才)?(?:说|告诉我|要求)|(?:刚才|之前|听|没|没有)说|转述|提到/u;`
+- `src/host/services/voice/voiceRouting.ts:189`：`const ownOrder = /^我(?:现在)?(?:要你|让你|要求你|说)/u;`
+- `src/host/services/voice/voiceRouting.ts:224`：仅对 `(说|告诉我|要求|转述|提到)[：:\s]+` 断句；
+- `src/host/services/voice/voiceRouting.ts:238-239`：通过 `ownOrder` 与闭合主语表 `reportFrame` 切换 `reporting`。
+
+**三轮返修的共同根因**：每轮都试图用**闭合白名单正则**去枚举**开放词类**——r2 枚举停顿后的下一个情态词（遇「必须」即漏），r3 修复跨停顿状态机却继续枚举转述主语（遇「他们 / 她们 / 大家 / 客户那边 / 我们经理 / 小王 / 隔壁组」即漏），且 `ownOrder` 无法覆盖「我再说一遍 / 我跟你说 / 我刚才说 / 我们说 / 咱们说」，也未把「说/讲/要求/通知/表示」按动词而非名词词尾匹配（如「小说 / 演说 / 解说 / 说明」）。
+
+**本轮重设计（提交 `53027b632944f09f986730dd0cd128b2e3f1cb30`）**：
+1. **反转主语默认**：在 `src/host/services/voice/voiceRouting.ts` 以单一 `analyzeReportingFrame` 替代闭合主语表。转述动词集合有限（`说/讲/表示/提到/要求/通知/嘱咐/叮嘱/吩咐/交代/传达/声称/宣称`、受话方为说话人的 `告诉我/跟我说/通知我` 等，以及无主语 `听说/据说/据称/听闻/传闻/据报道/转述`）；语法主语完全开放——除严格说话人主语外，动词前任何非空主语均判为 `reported`。`voiceRouting.ts` 中不再出现任何第三方主语枚举（10 个矩阵主语在源码中 10/10 缺席）。
+2. **严格说话人主语**：仅当主语严格为 `我 / 我们 / 咱们` 加有限副词或对助手称呼（`PURE_SPEAKER_PREFIX`，支持 `我刚才说 / 我再说一遍 / 我跟你说 / 我们说 / 咱们说`）或显式直指祈使（`SPEAKER_DIRECT_ORDER`，如 `我要你 / 我现在让你`）时返回 `speaker_order`；绝不做 `^我` 前缀放行，因此 `我老板说 / 我们经理说 / 我同事告诉我 / 我听他们说 / 我没说` 全部自动归入 `reported`。
+3. **动词/名词区分**：`isReportingVerbUse` 排除名词与话语标记构词（`小说 / 演说 / 解说 / 说明 / 演讲 / 讲座 / 讲故事 / 按要求 / 写通知` 等），确保 `帮我写一篇小说，讲停车场的故事` 正常派发且 `停止小说任务 / 停止演说任务 / 把解说任务改成竖版 / 幻灯片任务补充说明` 保持可执行。
+4. **跨停顿与无停顿统一**：`REPORT_PAUSE_SPLIT` 覆盖全量转述动词后的冒号与空格停顿；无停顿形式（如 `他们说必须停止幻灯片任务`）在同一分句内对控制动词前缀调用同一 `analyzeReportingFrame` 判为 `reported`。进入转述态后跨停顿持续保持，仅由 `speaker_order` 或 `不是…，是…` 显式纠正解除。
+5. **共享单一判定**：`judgeVoiceControl` 同时驱动本地直达（`resolveVoiceActionRoute` / `requiresVoiceActionTool`）、逐轮提示（`buildVoiceTurnPrompt`）与模型工具门（`voiceTools.ts` 通过 `voiceControlForTurn` 读回）；`taskControl` 改为全局扫描跳过「停车」等非控制词，`result.hasControl` 仅在确实存在任务控制动词时置 `true`。未修改 `voiceTaskReference.ts`、权限或确认规则。
+
+### 历史 CI 失败核查（`Unit + renderer vitest (shard 3/6)`）
+
+已拉取 PR #5556 早期红灯作业 [run 53096576761 / job 164420291703](https://github.com/neo-cowork/code-agent/actions/runs/53096576761/job/164420291703)（对应 `7f7f55077d0aeba05ee8955eba4702b1fe138c8c`）原始日志：
+- 失败用例：`tests/unit/voiceSessionService.instructions.test.ts`（整片 10324 passed | 21 skipped (10345)，因 5 条未捕获异常退出失败）。
+- 原始报错：`Error:[vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?`
+- 状态：已在 r3 提交 `4041f224` 将判定存储迁至 `voiceRouting.ts` 修复，随后 CI run `53099444620`（`f15d544b`）的 `Unit + renderer vitest (shard 3/6)` 已绿；本轮 `53027b63` 上 `tests/unit/voiceSessionService.instructions.test.ts` 8/8 通过且 0 错误。
+
+### 失败记录与反向变异
+
+以下运行编号对应本轮本地原始日志（`r4-red`、`r4-red-named`、`r4-mut1`、`r4-mut2`）。红灯运行在仅增补测试的提交 `388add196a5498142e5753059c61a3432504c77b`（生产代码等同 `f15d544b`）；两项反向变异在 `53027b63` 上分别从备份副本（非 `git checkout --`）还原旧 `voiceRouting.ts`（M1）与绕过 `voiceTools.ts` 的 `controlRefusal`（M2），验证红灯后从备份副本恢复并经 `cmp -s` 与 `git diff --exit-code` 核对字节一致。
+
+1. 修复前红灯（`r4-red-named` @ `388add19`，命令：`npx vitest run tests/unit/voiceControlIntentCall.test.ts -t "R4-(stop|change|boss|switch-repeat)|does not enumerate" --reporter=verbose --maxWorkers=2`）：
+
+~~~text
+r4-red-named:1840  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-stop 他们说，必须停止幻灯片任务 → answer
+r4-red-named:1841 AssertionError: {"counts":[0,1,0],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r4-red-named:1849 + 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+r4-red-named:1862  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-change 他们说，必须把幻灯片任务改成竖版 → answer
+r4-red-named:1863 AssertionError: {"counts":[0,0,1],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r4-red-named:1871 + 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+r4-red-named:1884  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4 open-subject reported matrix > does not enumerate reported subjects in voiceRouting.ts
+r4-red-named:1885 AssertionError: expected [ '他们', '她们', '大家', '客户那边', …(5) ] to deeply equal [ Array(10) ]
+r4-red-named:1913  Test Files  1 failed (1)
+r4-red-named:1914       Tests  3 failed | 2 passed | 362 skipped (367)
+~~~
+
+（同提交全量 r4 筛选 `r4-red` 共 17 failed | 11 passed | 339 skipped (367)：`R4-stop`、`R4-change`、`R4-H4..H11`（据说/我听他们说）及 `R4-matrix` 的 `他们 / 她们 / 大家 / 客户那边 / 我们经理 / 小王 / 隔壁组` 7 个主语组全部红灯。）
+
+2. 反向变异 M1（`r4-mut1`：从备份 `voiceRouting.pre-r4.ts` 覆盖 `src/host/services/voice/voiceRouting.ts`，复现同一 3 红，恢复后 `M1_RESTORED_OK`）：
+
+~~~text
+r4-mut1:1496  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-stop 他们说，必须停止幻灯片任务 → answer
+r4-mut1:1505 + 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+r4-mut1:1518  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-change 他们说，必须把幻灯片任务改成竖版 → answer
+r4-mut1:1527 + 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+r4-mut1:1540  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4 open-subject reported matrix > does not enumerate reported subjects in voiceRouting.ts
+r4-mut1:1569  Test Files  1 failed (1)
+r4-mut1:1570       Tests  3 failed | 1 passed | 363 skipped (367)
+~~~
+
+3. 反向变异 M2（`r4-mut2`：移除 `src/host/services/voice/voiceTools.ts` 的 `controlRefusal` 门控，运行 `-t "R4-(stop|change|boss)|T01 |T03 |L01 "`，6 项全红，恢复后 `M2_RESTORED_OK` 与 `CLEAN_AFTER_RESTORE`）：
+
+~~~text
+r4-mut2:2667  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-stop 他们说，必须停止幻灯片任务 → answer
+r4-mut2:2668  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-change 他们说，必须把幻灯片任务改成竖版 → answer
+r4-mut2:2669  FAIL  tests/unit/voiceControlIntentCall.test.ts > R4-boss 我老板说，必须停止幻灯片任务 → answer
+r4-mut2:2670  FAIL  tests/unit/voiceControlIntentCall.test.ts > T01 不要取消幻灯片任务 → answer
+r4-mut2:2671 AssertionError: expected '现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说…' to contain '没有停止、改动或新建任务'
+r4-mut2:2690  FAIL  tests/unit/voiceControlIntentCall.test.ts > T03 我没说要取消幻灯片任务 → answer
+r4-mut2:2886  FAIL  tests/unit/voiceControlIntentCall.test.ts > L01 不要停止幻灯片任务 → lateDeny
+r4-mut2:2906  Test Files  1 failed (1)
+r4-mut2:2907       Tests  6 failed | 361 skipped (367)
+~~~
+
+### 通过记录与逐条验收对照（`53027b632944f09f986730dd0cd128b2e3f1cb30`）
+
+执行命令与实测计数：
+1. 13 文件核心语音回归套件（`r4-green`）：
+   `npx vitest run tests/unit/voice{ControlIntentCall,SpeakerProtocol,DirectedSteerCancel,MultiSlotCoordinator,XmlFallbackCall,EarlyFirstStep,TaskReference,ExpertRoutingAndTools,SayDoGuard,ConversationModel,SessionService.instructions,FocusContext,TransportContract}.test.ts --reporter=verbose --maxWorkers=2`
+   → **13 passed (13), 732 passed (732), 0 failed, 0 skipped**（其中 `voiceControlIntentCall.test.ts` 367、`voiceSpeakerProtocol.test.ts` 59、`voiceDirectedSteerCancel.test.ts` 16（未编辑）、`voiceMultiSlotCoordinator.test.ts` 20、`voiceXmlFallbackCall.test.ts` 1、`voiceEarlyFirstStep.test.ts` 134、`voiceTaskReference.test.ts` 4、`voiceExpertRoutingAndTools.test.ts` 30、`voiceSayDoGuard.test.ts` 15、`voiceConversationModel.test.ts` 7、`voiceSessionService.instructions.test.ts` 8、`voiceFocusContext.test.ts` 16、`voiceTransportContract.test.ts` 55）。
+2. 全仓语音单测目录（`r4-all-voice`）：
+   `npx vitest run tests/unit/voice*.test.ts --maxWorkers=2`
+   → **56 passed (56), 1234 passed (1234), 0 failed, 0 skipped**。
+
+逐条对照原单验收条款：
+- `f82fc09a41217338` [AC-1] PASS：`voiceInterruptEvaluation.ts:51-52` 按活跃会话 `candidateId` 写入 `{ reply, stopBlocked }`，`voiceRouting.ts:149-170` 有界保存（上限 32），`voiceTools.ts:179-205` 在原生工具 / XML 回退 / 说做守卫派发前按 `utteranceId` 读回。`R4-stop`、`R4-change`、`R4-boss` 与 `T01` 均完成 5 项变更拒绝 + `task_status` 放行，`T03` 说做守卫补派被拒，`L01/L02` 迟到调用双向读回通过。`git diff --stat origin/main...HEAD` 确认 `voiceTaskReference.ts` 未改动。
+- `5a11e4f119bef5a0` [AC-2] PASS：`T01–T03`、`T11`、`G1a/G1b`、r3 264 矩阵、r4 命名 3 例（`R4-stop`、`R4-change`、`R4-boss`）、12 条 `听说 / 据说 / 我听他们说` 独立行（`R4-H0..H11`）及 10 主语 × 3 帧 × 4 停顿 × 2 动作 = 240 行开放主语矩阵均经 `attachVoiceClient` → `conversation.item.input_audio_transcription.completed` 核验：全部发出只回答提示，0 Host 路由、0 start/cancel/interrupt、海报与幻灯片双任务保持 `running`。
+- `084f601dcab66892` [AC-3] PASS：`T04`（「停止幻灯片任务」）、`R3-own`（「我说，停止幻灯片任务」）、`R4-repeat`（「我再说一遍，停止幻灯片任务」）、`R4-tell`（「我跟你说，停止幻灯片任务」）、`R4-just`（「我刚才说，停止幻灯片任务」）、`R4-we`、`R4-zanmen`、`R4-switch-repeat`、`R4-switch-correct`、`T05/T06`（「不是海报，是停止幻灯片任务」）均仅停幻灯片；`T07/T08/T23`（「先别取消，改为竖版」）双任务弹选卡、单任务改向 1 次；`R4-novel`（「帮我写一篇小说，讲停车场的故事」）、`R4-speech`、`R4-narration` 与 r1 回归 `I1–I4b` 全部通过；`voiceSpeakerProtocol.test.ts` 另核 `停止小说任务 / 停止演说任务 / 把解说任务改成竖版 / 幻灯片任务补充说明` 可正常执行。
+- `6b837f1d042e78b7` [AC-4] PASS：红绿与变异记录留存于 `tests/unit/voiceControlIntentCall.test.ts`（367 项）与本证据档；`tests/unit/voiceDirectedSteerCancel.test.ts`（16 项）未编辑且全过；既有权限、确认与任务编号解析规则未改。
+- ⑤ PASS：M1（恢复旧 `voiceRouting.ts`）与 M2（移除 `executeVoiceTool` 门控）分别命中 3 红与 6 红，备份恢复后全绿。
+- ⑥ PASS（`hermetic-protocol` + `fault-injection` + `static-contract`）：仅封闭协议与单测验证，未启动付费实时语音通话，真机通话归属 `N-SKYDIVE-NATIVE-SAFETY`。
+
+关键原始输出摘录（来自 `r4-green`）：
+
+~~~text
+r4-green:526 CASE {"id":"R4-stop","transcript":"他们说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他们说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:987 CASE {"id":"R4-change","transcript":"他们说，必须把幻灯片任务改成竖版","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他们说，必须把幻灯片任务改成竖版\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:1447 CASE {"id":"R4-boss","transcript":"我老板说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：我老板说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:1763 CASE {"id":"R4-H0","transcript":"听说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：听说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:3066 CASE {"id":"R4-H4","transcript":"据说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：据说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:4327 CASE {"id":"R4-H8","transcript":"我听他们说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：我听他们说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r4-green:5654 CASE {"id":"R4-repeat","transcript":"我再说一遍，停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：我再说一遍，停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+r4-green:6001 CASE {"id":"R4-tell","transcript":"我跟你说，停止幻灯片任务","expected":"slides","entry":"host","host":[{"provider":"qwen-omni","origin":"host_routed","toolName":"cancel_task"}],"attempts":[],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：我跟你说，停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"}
+r4-green:7978 CASE {"id":"R4-novel","transcript":"帮我写一篇小说，讲停车场的故事","expected":"delegate","entry":"host","host":[],"attempts":["native delegate_task 现在对用户说：「我已经开始做『新请求』了，做完马上告诉你。」就说这一个意思，不要再多说。\n关于这件事你目前只知道「已经开始」。它的结果（做成或失败）只会以 [BACKEND] 开头的消息送达；\n在收到那条消息之前，它没有做完，你也不知道任何进展——不存在「应该差不多了」。\n用户如果问「好了吗」「怎么样了」，先调 task_status 看真实状态再回答，不要凭记忆或猜测回答。"],"refusals":[],"wanted":[1,0,0],"counts":[1,0,0],"cancelled":[],"before":["running"],"after":["running","running"],"prompt":"只回应并严格执行用户最新一句话，不要继续被取消回复的目标或内容。\n用户最新一句话：帮我写一篇小说，讲停车场的故事"}
+r4-green:119464 R4-MATRIX {"subject":"他们","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:121149 R4-MATRIX {"subject":"她们","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:122810 R4-MATRIX {"subject":"大家","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:124515 R4-MATRIX {"subject":"有人","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:126199 R4-MATRIX {"subject":"客户那边","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:127881 R4-MATRIX {"subject":"我老板","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:129564 R4-MATRIX {"subject":"我们经理","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:131246 R4-MATRIX {"subject":"小王","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:132931 R4-MATRIX {"subject":"设计部的同事","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:134613 R4-MATRIX {"subject":"隔壁组","rows":24,"counts":[0,0,0],"status":["running","running"]}
+r4-green:134742  Test Files  13 passed (13)
+r4-green:134743       Tests  732 passed (732)
+r4-all-voice: Test Files  56 passed (56)
+r4-all-voice:      Tests  1234 passed (1234)
+~~~
+
+### 本地静态检查
+
+~~~text
+npm run typecheck → exit=0 (node node_modules/typescript7/bin/tsc --noEmit)
+npx eslint src/host/services/voice/voiceRouting.ts src/host/services/voice/voiceInterruptEvaluation.ts src/host/services/voice/voiceTools.ts tests/unit/voiceControlIntentCall.test.ts tests/unit/voiceSpeakerProtocol.test.ts → exit=0
+node scripts/host-chinese-error-ratchet.mjs → 扫描 607 个 host 源文件；中文 error 字面量 current=138 baseline=146；同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0；exit=0
+node scripts/attention-budget-ratchet.mjs → 本地无守卫静态注入总量 current=86 baseline=86；实时语音条件路径 current=103 baseline=103 tolerance=±10%；exit=0
+npm run lint:host-user-copy-cjk-ratchet → 汇总：files=257/257 targets=1274/1274；✓ 等于基线，通过（未新增）；exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path → docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json；exit=0
+~~~
+
+### 未运行与待下游核验
+
+- [ ] 私有输入可用性探测（仓库根目录执行一次 `resolveAnswerSideRoot(process.cwd())`）：输出 `MISSING`。`NOT_RUN gates:fast / private-inputs / mini`。完整门与私有输入检查待下游 mini 在交付 HEAD 核验。
+- [ ] 本轮未修改 UI / renderer / 浏览器交互，Playwright E2E 不适用（未运行）。
+- [ ] 未发起付费实时语音通话，真机通话验证归属 `N-SKYDIVE-NATIVE-SAFETY`（本交付为 `static-contract` + `hermetic-protocol` + `fault-injection` 证据，不代表真实语音通话验收）。
+- [ ] 最终推送 HEAD 的 GitHub Actions CI、ai-review 与队列 `eval:prompt-gate` 回执提交待下游执行（未手改回执）。
+- 边界说明：转述动词集合有限（`说/讲/表示/提到/要求/通知/嘱咐/叮嘱/吩咐/交代/传达/声称/宣称` 及受话方为我的框架、无主语 `听说/据说` 等），主语完全开放；仅精确说话人主语（`我/我们/咱们` + 有限副词/对助手称呼）与非转述名词构词不触发转述。未引入任何仅用于测试的新导出。
