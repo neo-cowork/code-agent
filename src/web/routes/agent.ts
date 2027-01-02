@@ -30,11 +30,13 @@ import { createWebSessionStore, isPlaceholderSessionTitle } from '../helpers/web
 import { syncSupabaseSessionRow } from '../helpers/supabaseSessionSync';
 import { buildGoalContract } from '../../host/agent/goalModeController';
 import {
+  buildLivePreviewSelectionContext,
   buildWorkbenchCapabilityContextLines,
   resolveConnectorRequiredForTurn,
   buildWorkbenchToolScope,
 } from '../../host/app/workbenchTurnContext';
 import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAttachmentTurnContext';
+import { refreshDeniedNativeConnectors } from '../../host/connectors/refreshDeniedNativeConnectors';
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
@@ -364,6 +366,15 @@ function toWorkbenchMetadata(context?: ConversationEnvelopeContext): MessageMeta
   return Object.keys(workbench).length > 0 ? { workbench } : undefined;
 }
 
+/** 运行中插话不经过 runAgentTurn 的脚手架拼装。选区只进模型面，落库、展示和排队仍用原话。 */
+function withLivePreviewSelection(
+  content: string,
+  context?: ConversationEnvelopeContext,
+): { content: string; displayContent?: string } {
+  const selection = buildLivePreviewSelectionContext(context?.livePreviewSelection);
+  return selection.length ? { content: wrapWithTurnSystemContext(selection, content), displayContent: content } : { content };
+}
+
 /**
  * UX round2 20f：pin 资料是会话级状态、不在 envelope——持久化 user message 时把当前
  * pin 条目 id+标题快照进 metadata（与桌面 agentAppService.getPinnedLibrarySnapshot 对称）。
@@ -537,7 +548,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     })();
     const outcome = await steerOrQueue(activeLoop, {
       sessionId,
-      content: envelope.content,
+      ...withLivePreviewSelection(envelope.content, envelope.context),
       clientMessageId: id,
       attachments: envelope.attachments,
       metadata,
@@ -1421,6 +1432,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient && transport.delegationOrigin) {
         config.delegationOrigin = { ...transport.delegationOrigin };
       }
+      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
+      if (commandCenterBrain) {
+        await refreshDeniedNativeConnectors(prompt);
+      }
       config.toolScope = buildWorkbenchToolScope(body.context);
 
       // 自动模式标志透传：adaptiveRouter 简单任务路由 + vision capability fallback 的总闸门
@@ -1506,7 +1521,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
       const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
-      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       const turnSignals = commandCenterBrain && config.originKind !== 'headless' && !config.delegationOrigin
         && !body.context?.memoryTainted && !body.context?.mcpAppSource
         ? await judgeChatTurn(prompt, cachedHistory) : undefined;
@@ -1634,7 +1648,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // agentAppService → withWorkbenchTurnSystemContext 注入）。模型面消息拼
       // turnSystemContext 脚手架；持久化与展示仍用 visiblePrompt（extractUserRequest
       // 负责还原，agentLoop.run 第二参 displayPrompt 即桌面双轨语义的对应物）。
-      const capabilityContextLines = buildWorkbenchCapabilityContextLines(body.context);
+      const capabilityContextLines = [
+        ...buildWorkbenchCapabilityContextLines(body.context),
+        ...buildLivePreviewSelectionContext(body.context?.livePreviewSelection),
+      ];
       if (cloudWorkspaceNote) capabilityContextLines.push(cloudWorkspaceNote);
       // 候选能力（N-CAP1 / F12「人与 agent 共用同一张表」）：每会话首轮注入一次。
       // 必须在这里补一遍——桌面 renderer 走的就是本路由，
@@ -2331,7 +2348,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,
-        content,
+        ...withLivePreviewSelection(content, context),
         clientMessageId,
         attachments,
         metadata: (() => {

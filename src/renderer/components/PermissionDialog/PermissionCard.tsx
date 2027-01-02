@@ -39,6 +39,7 @@ import { toast } from '../../hooks/useToast';
 import { claimApprovalResponse, releaseApprovalResponse } from '../../utils/approvalResponseGuard';
 import {
   WritebackEditForm,
+  calendarOriginalOf,
   draftFromArgs,
   draftToArgs,
   validateWritebackDraft,
@@ -471,9 +472,9 @@ export function PermissionCard({
   const meetingSubject = isMeetingCreate && typeof request.rawArgs?.subject === 'string'
     ? request.rawArgs.subject.trim()
     : '';
-  const contentTitle = editable && typeof request.rawArgs?.title === 'string'
-    ? request.rawArgs.title.trim()
-    : '';
+  // A calendar rename is asked about by the name the event has now, not the proposed one.
+  const namedBy = (calendarOriginalOf(request.tool, request.rawArgs) ?? request.rawArgs)?.title;
+  const contentTitle = editable && typeof namedBy === 'string' ? namedBy.trim() : '';
   const hasDetailFields = Boolean(
     request.details.command ||
     request.details.path ||

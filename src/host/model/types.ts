@@ -35,6 +35,8 @@ export interface ModelToolCall {
 }
 
 export interface ModelMessage {
+  /** Provider-only user envelope carrying tool output, never a user request. */
+  delegatedToolImages?: boolean;
   role: string;
   content: string | MessageContent[];
   /** assistant 消息的结构化工具调用（保留 id/name/args） */
@@ -303,13 +305,16 @@ export interface Provider {
  */
 export class ContextLengthExceededError extends Error {
   public readonly code = 'CONTEXT_LENGTH_EXCEEDED';
+  /** Conversation rounds still intact in the last shrunk request. Set once the shrink ladder is exhausted. */
+  public retainedRounds?: number;
 
+  /** Sizes are undefined when the provider did not report them. */
   constructor(
-    public readonly requestedTokens: number,
-    public readonly maxTokens: number,
+    public readonly requestedTokens: number | undefined,
+    public readonly maxTokens: number | undefined,
     public readonly provider: string
   ) {
-    super(`上下文长度超出限制: 请求 ${requestedTokens.toLocaleString()} tokens，最大 ${maxTokens.toLocaleString()} tokens`);
+    super(`上下文长度超出限制: 请求 ${requestedTokens?.toLocaleString() ?? '?'} tokens，最大 ${maxTokens?.toLocaleString() ?? '?'} tokens`);
     this.name = 'ContextLengthExceededError';
   }
 }

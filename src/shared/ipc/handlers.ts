@@ -1,3 +1,4 @@
+import type { SkillDraftBackupConfirmation, SkillDraftConfirmResult } from '../skillDraftConflict';
 // ============================================================================
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
@@ -13,6 +14,7 @@ import type {
 } from '../contract/queuedInput';
 import type { SkillDraftOrigin } from '../contract/agent';
 import type { ParsedSkill } from '../contract/agentSkill';
+import type { PermissionInvokeReply } from '../contract/permission';
 import type { Message, PermissionRequest, PermissionResponse, Session, FileInfo, AppSettings, AgentEventEnvelope, TaskPlan, Finding, ErrorRecord, PlanningState, UserQuestionRequest, UserQuestionResponse, CanvasOpProposal, CanvasProposalDecision, CanvasVideoRequest, CanvasVideoDecision, AutonomyEnvelopeRequest, AutonomyEnvelopeDecision, MCPElicitationRequest, MCPElicitationResponse, MCPOAuthConsentRequest, MCPOAuthConsentResponse, AuthUser, AuthStatus, AuthSessionTrustState, SyncStatus, DeviceInfo, UpdateInfo, DownloadProgress } from '../contract';
 import type { MemberFollowUpFailure } from '../contract/memberInput';
 import type { ServiceApiKey } from '../contract/configService';
@@ -88,7 +90,7 @@ export interface IpcInvokeHandlers {
   // Agent - 支持纯文本或带附件的消息
   [IPC_CHANNELS.AGENT_SEND_MESSAGE]: (message: string | AgentMessageRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_CANCEL]: (payload?: AgentCancelRequest) => Promise<void>;
-  [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<void>;
+  [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<PermissionInvokeReply>;
   [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: () => Promise<PermissionRequest[]>;
   [IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS]: () => Promise<CuaTakeoverSnapshot>;
   [IPC_CHANNELS.AGENT_DOOM_LOOP_HANDBACK]: (sessionId: string, choice: 'retry' | 'stop') => Promise<boolean>;
@@ -366,13 +368,11 @@ export interface IpcInvokeHandlers {
     sessionId: string;
     createdAt: number;
     status: 'pending';
+    nameConflict?: boolean;
+    backupRevision?: string;
   }>>;
   [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
-  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
-    success: boolean;
-    skillPath?: string;
-    error?: string;
-  }>;
+  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string, backup?: SkillDraftBackupConfirmation) => Promise<SkillDraftConfirmResult>;
   [SKILL_CHANNELS.DRAFT_REJECT]: (draftId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Session status (multi-session parallel support)
@@ -662,6 +662,8 @@ export interface NotificationShowEvent {
   tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
+  /** 会前日历提醒关联的日历事件身份与开始时间（仅走渲染端消息，不落日志）。 */
+  meetingReminder?: { id: string; startAtMs?: number };
 }
 
 export type MCPEventType = 'connection_errors' | 'server_connected' | 'server_disconnected' | 'capabilities_changed';
@@ -757,6 +759,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
   [IPC_CHANNELS.CRON_EXECUTION_STARTED]: (event: { executionId: string; jobId: string }) => void;
   [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
+  [IPC_CHANNELS.ROLE_PROPOSALS_CHANGED]: (event: { roleId: string }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;
   [IPC_CHANNELS.MCP_EVENT]: (event: MCPEvent) => void;
@@ -766,6 +769,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.STATUS_CONTEXT_UPDATE]: (event: { percent: number }) => void;
   [IPC_CHANNELS.STATUS_GIT_UPDATE]: (event: { branch: string | null; changes: { staged: number; unstaged: number; untracked: number } | null }) => void;
   [IPC_CHANNELS.MANAGED_BROWSER_SESSION_CHANGED]: (event: ManagedBrowserSessionChangedEvent) => void;
+  [IPC_CHANNELS.MEETING_STATUS_CHANGED]: (status: import('../contract/audioCapture').MeetingSessionStatus) => void;
   [IPC_CHANNELS.SURFACE_LIVE_FRAME]: (frame: SurfaceLiveFrameV1) => void;
   [IPC_CHANNELS.TERMINAL_OUTPUT]: (event: { sessionId: string; data: string }) => void;
   [IPC_CHANNELS.TERMINAL_REVEAL]: (event: { sessionId: string }) => void;

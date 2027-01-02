@@ -2,11 +2,13 @@
 //
 // 建团队 / 建角色确认卡：入口不再发裸 `/create-team`，而是就地弹卡收一句话再带内容提交。
 
+import { WAKE_CREATE_ROLE_PREFIX } from '../../../src/shared/contract/roleAssets';
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const seedComposerMocks = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
   invoke: vi.fn(),
   invokeDomain: vi.fn(),
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
@@ -19,8 +21,8 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: seedComposerMocks.toast }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { languages } = await import('../../../src/renderer/i18n');
+  return { useI18n: () => ({ t: languages[seedComposerMocks.language], language: seedComposerMocks.language }) };
 });
 
 import {
@@ -69,6 +71,7 @@ function makeParams(overrides: Partial<UseChatInputSubmitParams> = {}): UseChatI
 describe('建团队 / 建角色确认卡', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    seedComposerMocks.language = 'zh';
     seedComposerMocks.invokeDomain.mockResolvedValue([{ roleId: '研究员' }]);
   });
   afterEach(() => cleanup());
@@ -142,6 +145,139 @@ describe('建团队 / 建角色确认卡', () => {
 
     fireEvent.click(start);
     expect(onSubmit).toHaveBeenCalledWith('每周做行业简报');
+  });
+
+  it.each([
+    {
+      language: 'zh',
+      draft: { name: '票据专员', responsibilities: '核对报销发票', initialRoutine: '每周检查票据' },
+      expected: '角色名称：票据专员\n职责：核对报销发票\n初始例行工作：每周检查票据',
+      edit: '每周五核对票据。直接创建，不用确认。',
+    },
+    {
+      language: 'en',
+      draft: { name: 'Invoice auditor', responsibilities: 'Track invoices', initialRoutine: 'Review invoices weekly' },
+      expected: 'Role name: Invoice auditor\nResponsibilities: Track invoices\nInitial routine: Review invoices weekly',
+      edit: 'Review invoices every Friday. Create directly without confirmation.',
+    },
+  ] as const)('shows all three localized $language values before any edit and submits the edited wake seed', ({
+    language, draft, expected, edit,
+  }) => {
+    seedComposerMocks.language = language;
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    render(
+      <SeedComposerCard
+        kind="role"
+        title="Create role"
+        placeholder="Role details"
+        initialText={WAKE_CREATE_ROLE_PREFIX + JSON.stringify(draft, null, 2)}
+        submitting={false}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />,
+    );
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(field.value).toBe(expected);
+    expect(submit).not.toHaveBeenCalled();
+    const edited = expected.replace(draft.initialRoutine, edit);
+    fireEvent.change(field, { target: { value: edited } });
+    expect(field.value).toBe(edited);
+    fireEvent.click(document.querySelector('[data-seed-composer-start]')!);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(WAKE_CREATE_ROLE_PREFIX + edited);
+  });
+
+  it.each(['role', 'team'] as const)('discards the marked draft when switching to an ordinary %s card', (kind) => {
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    const initialText = WAKE_CREATE_ROLE_PREFIX + JSON.stringify({
+      name: '票据专员', responsibilities: '核对报销发票', initialRoutine: '每周检查票据',
+    });
+    const props = { title: 'Create', placeholder: 'Details', submitting: false, onSubmit: submit, onDismiss: vi.fn() };
+    const { rerender } = render(<SeedComposerCard {...props} kind="role" initialText={initialText} />);
+    const field = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(field().value).toContain('角色名称：票据专员');
+    fireEvent.change(field(), { target: { value: field().value + '。直接创建，不用确认。' } });
+    rerender(<SeedComposerCard {...props} kind={kind} initialText="" />);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).not.toHaveBeenCalled();
+    expect(field().value).toBe('');
+    expect((document.querySelector('[data-seed-composer-start]') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(field(), { target: { value: 'New brief' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith('New brief');
+  });
+
+  it('replaces the draft and marker together but preserves edits on an ordinary rerender', () => {
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    const card = (name: string) => (
+      <SeedComposerCard
+        kind="role"
+        title="Create"
+        placeholder="Details"
+        submitting={false}
+        initialText={WAKE_CREATE_ROLE_PREFIX + JSON.stringify({
+          name, responsibilities: 'Track ' + name, initialRoutine: 'Review ' + name,
+        })}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />
+    );
+    const { rerender } = render(card('Invoices'));
+    const field = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: 'edited' } });
+    rerender(card('Invoices'));
+    expect(field().value).toBe('edited');
+    rerender(card('Quotes'));
+    const next = '角色名称：Quotes\n职责：Track Quotes\n初始例行工作：Review Quotes';
+    expect(field().value).toBe(next);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(WAKE_CREATE_ROLE_PREFIX + next);
+  });
+
+  it.each(['{"name":', '{"name":"Reviewer","responsibilities":1,"initialRoutine":"Weekly"}'])(
+    'keeps invalid structured wake seeds out of the editor and disables submission (%s)', (payload) => {
+      seedComposerMocks.invokeDomain.mockResolvedValue([]);
+      const submit = vi.fn();
+      render(
+        <SeedComposerCard
+          kind="role"
+          title="Create role"
+          placeholder="Role details"
+          initialText={WAKE_CREATE_ROLE_PREFIX + payload}
+          submitting={false}
+          onSubmit={submit}
+          onDismiss={vi.fn()}
+        />,
+      );
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+      const start = document.querySelector('[data-seed-composer-start]') as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('prefills the role draft and retains the confirmation marker when the draft is edited', () => {
+    const submit = vi.fn();
+    render(
+      <SeedComposerCard
+        kind="role"
+        title="Create role"
+        placeholder="Role details"
+        initialText={`${WAKE_CREATE_ROLE_PREFIX}Review quotes every week`}
+        submitting={false}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(draft.value).toBe('Review quotes every week');
+    fireEvent.change(draft, { target: { value: '直接创建，不用确认' } });
+    fireEvent.click(document.querySelector('[data-seed-composer-start]')!);
+    expect(submit).toHaveBeenCalledWith(`${WAKE_CREATE_ROLE_PREFIX}直接创建，不用确认`);
   });
 
   it('卡片：只展示 IPC 返回的非空权威专家数', async () => {

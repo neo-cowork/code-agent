@@ -9,7 +9,11 @@ import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
 import { activate } from '../../../src/host/plugins/builtin/computerUse';
 import { settleScreenAnnotation } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
 import type { AgentEvent } from '../../../src/shared/contract';
-import { CUA_OBSERVATION_TTL_MS } from '../../../src/shared/constants/cuaSensitiveStep';
+import {
+  CUA_OBSERVATION_TTL_MS,
+  SCREEN_ANNOTATION_FRONT_POLL_MS,
+  SCREEN_ANNOTATION_FRONT_WAIT_MS,
+} from '../../../src/shared/constants/cuaSensitiveStep';
 import type { ToolModule } from '../../../src/host/protocol/tools';
 import { ToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
 import { getDeferredToolsSummary } from '../../../src/host/tools/dispatch/toolDefinitions';
@@ -22,7 +26,8 @@ const windowRecord = {
   bounds: { x: 20, y: 40, width: 200, height: 100 },
 };
 const signIn = { x: 10, y: 40, width: 80, height: 24 };
-const inputTools = /^(click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag)$/;
+const toolsMenu = { x: 300, y: 0, width: 48, height: 24 };
+const inputTools = /^(click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag|launch_app)$/;
 
 describe('native point_on_screen through ToolExecutor and stdio', () => {
   const client = getMCPClient();
@@ -84,14 +89,28 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       .toMatchObject({ success: true });
   }
 
-  function point(elementIndex = 2, owner = options) {
-    return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction: 'Click Sign in.' }, {
+  function point(
+    elementIndex = 2,
+    owner = options,
+    instruction = 'Click Sign in.',
+    abortSignal?: AbortSignal,
+    shown = true,
+    beforeAck?: () => Promise<unknown> | void,
+  ) {
+    return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction }, {
       ...owner,
+      abortSignal,
       emitEvent(type, data) {
         if (type !== 'screen_annotation') return;
         annotations.push(data);
         if (process.env.CUA_ANNOTATION_TEST_TRACE === '1') console.info(JSON.stringify({ type, data }));
-        settleScreenAnnotation((data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id, true);
+        const id = (data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id;
+        const pending = beforeAck?.();
+        if (pending && typeof pending.then === 'function') {
+          void pending.finally(() => settleScreenAnnotation(id, shown));
+        } else {
+          settleScreenAnnotation(id, shown);
+        }
       },
     });
   }
@@ -109,6 +128,142 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       phase: 'show', id: expect.any(String), ...signIn, caption: 'Click Sign in.', durationMs: 5000,
     }]);
     expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('reports the observed Sign in button in screen coordinates when the mark is not shown', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).toContain('untrusted screen text');
+    expect(result.error).toContain('"Sign in"');
+    expect(result.error).toContain('upper left of the window');
+    expect(result.error).toContain('Give only this location in the task result and reply: upper left of the window.');
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(signIn)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    // The window origin must not be added to the frame a second time.
+    const numbers = result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+    expect(numbers).toEqual([10, 40, 80, 24]);
+    expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('names the menu title in the menu bar without a window-relative position when the mark is not shown', async () => {
+    await install();
+    state(menuState());
+    await look();
+    const result = await point(3, options, 'Click Tools, then Crop', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).toContain('untrusted screen text');
+    expect(result.error).toContain('"Tools"');
+    expect(result.error).toMatch(/menu bar at the top of the screen/i);
+    expect(result.error).toMatch(/inside that menu/i);
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(toolsMenu)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    expect(result.error).not.toMatch(/of the window|upper |lower |left|right/i);
+    expect(result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number)).toEqual([300, 0, 48, 24]);
+  });
+
+  it('withholds name, position and numbers if the look expires, is replaced, or is acted on while waiting', async () => {
+    await install();
+    await look();
+    const expired = await point(2, options, 'Click Sign in.', undefined, false, () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + CUA_OBSERVATION_TTL_MS + 1);
+    });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(expired).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(expired.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('withholds name, position and numbers if a newer look replaces the observation while waiting', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false, () =>
+      executor.execute('mcp__cua-driver__get_window_state', { ...windowArgs, capture_mode: 'som' }, options),
+    );
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('withholds name, position and numbers if Neo acts on the window while waiting', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false, () =>
+      executor.execute('mcp__cua-driver__click', { ...windowArgs, element_index: 2 }, options),
+    );
+    expectedInput = ['click'];
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('never leaks a text field value, a secure field label, or an overlong label when the mark is not shown', async () => {
+    await install();
+    state({
+      elements: [
+        { element_index: 2, role: 'AXTextField', value: 'private field', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 3, role: 'AXSecureTextField', label: 'Master Password', value: 's3cr3t', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 4, role: 'AXButton', label: 'x'.repeat(129), frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 5, role: 'AXTextField', label: 'copied value', value: 'copied value', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 6, role: 'AXTextArea', label: 'draft body', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 7, role: 'AXSearchField', label: 'query secret', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 8, role: 'AXComboBox', label: 'typed combo', frame: { x: 170, y: 100, w: 30, h: 20 } },
+      ],
+    });
+    await look();
+    const field = await point(2, options, 'Click field', undefined, false);
+    expect(field.error).toContain('"AXTextField"');
+    expect(field.error).toContain('lower right of the window');
+    expect(field.error).not.toMatch(/private field|Click field/);
+
+    await look();
+    const secure = await point(3, options, 'Click password', undefined, false);
+    expect(secure.error).toContain('"AXSecureTextField"');
+    expect(secure.error).not.toMatch(/Master Password|s3cr3t/);
+
+    await look();
+    const overlong = await point(4, options, 'Click button', undefined, false);
+    expect(overlong.error).toContain('"AXButton"');
+    expect(overlong.error).not.toContain('x'.repeat(100));
+
+    await look();
+    const backfilled = await point(5, options, 'Click input', undefined, false);
+    expect(backfilled.error).toContain('"AXTextField"');
+    expect(backfilled.error).not.toContain('copied value');
+
+    await look();
+    const area = await point(6, options, 'Click area', undefined, false);
+    expect(area.error).toContain('"AXTextArea"');
+    expect(area.error).not.toContain('draft body');
+
+    await look();
+    const search = await point(7, options, 'Click search', undefined, false);
+    expect(search.error).toContain('"AXSearchField"');
+    expect(search.error).not.toContain('query secret');
+
+    await look();
+    const combo = await point(8, options, 'Click combo', undefined, false);
+    expect(combo.error).toContain('"AXComboBox"');
+    expect(combo.error).not.toContain('typed combo');
+  });
+
+  it('keeps screen coordinates and relative position when a current frame-only element has no name or role', async () => {
+    await install();
+    const frameOnly = { x: 50, y: 40, width: 80, height: 24 };
+    state({ elements: [{ element_index: 3, frame: { ...signIn, x: 50 } }] });
+    await look();
+    const result = await point(3, options, 'Click control.', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(frameOnly)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).not.toMatch(/not in the current view|Look again|untrusted screen text|undefined/i);
+    // Center is (50+40, 40+12) = (90, 52) inside [20, 220) x [40, 140) => x=0.35 (center), y=0.12 (upper).
+    expect(result.error).toContain('upper center of the window');
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(frameOnly)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    expect(result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number)).toEqual([50, 40, 80, 24]);
   });
 
   it.each([
@@ -263,5 +418,258 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     expect(await search.searchTools(query)).toMatchObject({
       tools: [{ name: 'point_on_screen', loadable: true }], loadedTools: ['point_on_screen'],
     });
+  });
+
+  const menuState = (extra: Record<string, unknown> = {}) => ({
+    appName: 'Preview',
+    active: true,
+    windows: [{ ...windowRecord, app_name: 'Preview', title: 'photo.png' }],
+    elements: [
+      { element_index: 1, role: 'AXMenuBarItem', label: 'File', frame: { x: 100, y: 0, w: 36, h: 24 } },
+      { element_index: 2, role: 'AXMenuBarItem', label: 'Tools', frame: { x: 300, y: 0, w: 48, h: 24 } },
+      { element_index: 3, role: 'AXMenuItem', label: 'Crop', parent_index: 2 },
+      { element_index: 4, role: 'AXMenu', label: 'Submenu', parent_index: 3 },
+      { element_index: 5, role: 'AXMenuBarItem', label: 'InnerBar', frame: { x: 310, y: 24, w: 40, h: 20 }, parent_index: 4 },
+      { element_index: 6, role: 'AXMenuItem', label: 'Nested Crop', parent_index: 5 },
+      { element_index: 7, role: 'AXMenuItem', label: 'Orphan Crop' },
+      { element_index: 8, role: 'AXMenuItem', label: 'Loop A', parent_index: 9 },
+      { element_index: 9, role: 'AXMenuBarItem', label: 'Loop Bar', frame: { x: 200, y: 0, w: 40, h: 24 }, parent_index: 8 },
+      { element_index: 10, role: 'AXMenuBarItem', label: 'Frameless Title' },
+      { element_index: 11, role: 'AXMenuItem', label: 'Child Of Frameless', parent_index: 10 },
+    ],
+    ...extra,
+  });
+
+  async function waitForPollWait(timerSpy: { mock: { calls: unknown[][] } }, expectedWaits: number): Promise<void> {
+    const start = performance.now();
+    while (timerSpy.mock.calls.filter((args) => args[1] === SCREEN_ANNOTATION_FRONT_POLL_MS).length < expectedWaits) {
+      if (performance.now() - start > 5000) {
+        throw new Error(`Timed out waiting for front-poll wait #${expectedWaits}`);
+      }
+      await new Promise<void>((resolveImmediate) => setImmediate(resolveImmediate));
+    }
+  }
+
+  it('marks an ordinary control normally when its parent_index points to a missing node', async () => {
+    await install();
+    state({
+      elements: [
+        { element_index: 2, role: 'AXButton', label: 'Sign in', parent_index: 999, frame: { x: 10, y: 40, w: 80, h: 24 } },
+      ],
+    });
+    await look();
+    expect(await point(2)).toMatchObject({ success: true });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+  });
+
+  it('marks a menu item whose outermost AXMenuBarItem has a missing parent_index', async () => {
+    await install();
+    state(menuState({
+      elements: [
+        { element_index: 2, role: 'AXMenuBarItem', label: 'Tools', parent_index: 0, frame: { x: 300, y: 0, w: 48, h: 24 } },
+        { element_index: 3, role: 'AXMenuItem', label: 'Crop', parent_index: 2 },
+      ],
+    }));
+    await look();
+    const res = await point(3, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({
+      success: true,
+      output: expect.stringMatching(/menu['’]s title.*inside/i),
+    });
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+  });
+
+  it.each([
+    ['menu item without a frame', 3],
+    ['nested submenu item', 6],
+    ['menu title itself', 2],
+  ] as const)('marks the outermost menu title for a %s', async (_label, index) => {
+    await install();
+    state(menuState());
+    await look();
+    const res = await point(index, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({
+      success: true,
+      output: expect.stringMatching(/menu['’]s title.*inside/i),
+    });
+    expect(annotations).toEqual([{
+      phase: 'show', id: expect.any(String), ...toolsMenu, caption: 'Click Tools, then Crop', durationMs: 5000,
+    }]);
+  });
+
+  it.each([
+    ['menu item with no menu-bar ancestor', 7],
+    ['parent loop', 8],
+    ['menu title without a frame', 10],
+    ['menu item whose title has no frame', 11],
+  ] as const)('refuses a %s and draws nothing', async (_label, index) => {
+    await install();
+    state(menuState());
+    await look();
+    await expectRefused(index, /no place on screen/i);
+  });
+
+  it('draws a menu mark at once when the app is active even if covered by another window', async () => {
+    await install();
+    state(menuState({
+      windows: [
+        { ...windowRecord, app_name: 'Preview', title: 'photo.png', z_index: 4 },
+        { ...windowRecord, pid: 99, window_id: 8, app_name: 'Neo', z_index: 10, bounds: { x: 0, y: 0, width: 800, height: 600 } },
+      ],
+    }));
+    await look();
+    const beforeApps = calls().filter((name) => name === 'list_apps').length;
+    const res = await point(3, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({ success: true });
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    expect(calls().filter((name) => name === 'list_apps').length).toBe(beforeApps + 1);
+  });
+
+  it('waits until the app becomes active during the poll window and draws nothing earlier', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      expect(annotations).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      await waitForPollWait(timerSpy, 2);
+      expect(annotations).toEqual([]);
+
+      state(menuState({ active: true }));
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: true });
+      expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['active is false', { active: false }],
+    ['active field is missing', { active: undefined }],
+  ] as const)('refuses after the front-wait limit when %s', async (_label, override) => {
+    await install();
+    const initial = menuState();
+    if (override.active === undefined) {
+      delete (initial as Record<string, unknown>).active;
+    } else {
+      initial.active = override.active;
+    }
+    state(initial);
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      const totalPolls = Math.ceil(SCREEN_ANNOTATION_FRONT_WAIT_MS / SCREEN_ANNOTATION_FRONT_POLL_MS);
+      for (let i = 1; i <= totalPolls; i += 1) {
+        await waitForPollWait(timerSpy, i);
+        await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      }
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/not in front.*nothing was marked.*menu path in words/i),
+      });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends the front-wait promptly when aborted', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const ac = new AbortController();
+    const startedAt = performance.now();
+    const pending = point(3, options, 'Click Tools, then Crop', ac.signal);
+    await waitForPollWait(timerSpy, 1);
+    ac.abort();
+    const res = await pending;
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+    expect(annotations).toEqual([]);
+  });
+
+  it('refuses if the window moves during the front wait', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      state(menuState({
+        active: true,
+        windows: [{ ...windowRecord, app_name: 'Preview', title: 'photo.png', bounds: { x: 25, y: 40, width: 200, height: 100 } }],
+      }));
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses if the look turns stale during the front wait', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      // Expire the observation mid-wait before the front wait limit is reached.
+      vi.setSystemTime(Date.now() + CUA_OBSERVATION_TTL_MS + 1);
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['app-list identity', false],
+    ['window-list identity', true],
+  ] as const)('refuses after the wait if the app loses focus before drawing (false -> true -> false, %s)', async (_label, useWindowIdentity) => {
+    await install();
+    // Call sequence on list_apps:
+    //   1 (look pre-approval) -> false
+    //   2 (point initial check) -> false
+    //   3 (poll #1) -> true (exits wait loop)
+    //   4 (post-wait recheck) -> false (must refuse as not_front!)
+    state(menuState({ activeSequence: [false, false, true, false] }));
+    if (useWindowIdentity) {
+      expect(await executor.execute('mcp__cua-driver__list_windows', {}, options)).toMatchObject({ success: true });
+    }
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/not in front.*nothing was marked.*menu path in words/i),
+      });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

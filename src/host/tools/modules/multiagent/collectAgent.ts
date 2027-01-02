@@ -82,6 +82,8 @@ export async function executeCollectAgent(
     {
       action: 'collect',
       status,
+      ...(status === 'completed' && handle.sessionId === ctx.sessionId && handle.result?.images?.length
+        ? { images: handle.result.images } : {}),
       agentId: handle.agentId,
       declaredOutputs: handle.declaredOutputs,
       result: {

@@ -47,7 +47,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { canRecordParkedCallApproval, consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { canRecordParkedCallApproval, consumeRestartApprovalNote, isParkedWriteConfirmationRequired, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -143,6 +143,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { decorateApprovalRequest } from './approvalRequestDetails';
+import { keepTimedOutStepArgs } from '../agent/timedOutStepArgs';
 import { matchUserAskRule } from './userAskRuleGate';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
@@ -2194,9 +2195,8 @@ export class ToolExecutor {
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
-      ...escalations,
-      boundaryViolation: Boolean(boundaryViolation),
-      commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
+      ...escalations, parkedWriteReissue: isParkedWriteConfirmationRequired(effectiveRunId, executionToolName),
+      boundaryViolation: Boolean(boundaryViolation), commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
       shellDesktopAutomation: Boolean(shellDesktopAutomation),
       forcePermissionHandler: this.forcePermissionHandler,
       nlExecPolicyPrompt: nlExecPolicy === 'prompt',
@@ -2707,6 +2707,18 @@ export class ToolExecutor {
         permissionRequest.reasonCode = fullAccessReason;
         permissionRequest.reason = permissionReasonText(fullAccessReason);
       }
+      // E2: 先用宿主可信预览无条件覆盖（或删除模型参数夹带的伪造/布尔 details.preview，如 ppt_generate.preview=true），
+      // 随后再跑 decorateApprovalRequest，让日历快照补题在无标题变有标题时覆写该宿主预览。
+      if (executionToolName === 'terminal_write') {
+        if (typeof params.input !== 'string') delete permissionRequest.details.preview;
+      } else if (executionToolName === 'Process' && exactCommandTarget) {
+        permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
+      } else if (confirmationPreview) {
+        permissionRequest.details.preview = confirmationPreview;
+        if (executionToolName === 'delegate_session') permissionRequest.reason = confirmationPreview.summary;
+      } else {
+        delete permissionRequest.details.preview;
+      }
       // 上传 / 临时路径的位置词只由 host 按真实根判定；details 含整份模型参数，先清掉同名键防伪造。
       const decorated = await decorateApprovalRequest(permissionRequest, {
         params,
@@ -2721,7 +2733,7 @@ export class ToolExecutor {
         outboundMask,
         deterministicAskReason,
         bashWorkingDirectory,
-        effectiveSessionId,
+        effectiveSessionId, effectiveRunId,
         approvalQuoteMessageId,
         options,
         cuaSensitiveStep,
@@ -2797,12 +2809,6 @@ export class ToolExecutor {
       };
       attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
 
-      // E2: 确认门控 - 为高风险写操作附加预览并强制确认
-      if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
-      else if (confirmationPreview && executionToolName !== 'terminal_write') {
-        permissionRequest.details.preview = confirmationPreview;
-        if (executionToolName === 'delegate_session') permissionRequest.reason = confirmationPreview.summary;
-      }
       if (escalations.shouldForceConfirm) {
         permissionRequest.forceConfirm = true;
         // 确认门也是 forceConfirm 成因之一：boundary-only 标记必须摘掉（返修 r2）。
@@ -2873,6 +2879,10 @@ export class ToolExecutor {
           requestPermission,
         }),
       });
+      // 历史只留长文本的首尾：无人值守等满超时的写文件步骤，全文另存到用户答复为止，事后批准才跑得了原文。
+      if (ask.denialSource === 'timeout') {
+        keepTimedOutStepArgs({ sessionId: effectiveSessionId, toolCallId: options.currentToolCallId, tool: requestedToolName, args: params });
+      }
       // N-PERM-NL-RULES-K2 handback「我做完了」：工具不执行，以成功形回给模型（用户亲自做，勿重试，继续别的活）——正常出路，不是失败。
       if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName), untrustedOutputText: executionToolName };
       // N-WRITEBACK-EDIT：用户在审批卡上改过的参数在这里、且只在这里替换。下游的

@@ -27,6 +27,7 @@ import {
   rejectRoleDraft,
 } from '../../../services/roleAssets/roleDraftQueue';
 import { buildRoleCreatedSummary } from '../../../services/roleAssets/roleCreatedSummary';
+import { WAKE_CREATE_ROLE_PREFIX } from '../../../../shared/contract/roleAssets';
 import { shouldCreateRoleDirectly } from '../../../services/roleAssets/roleCreationIntent';
 import { groupRoleToolsByAbility } from '../../../../shared/contract/roleToolAbility';
 import { diffRoleDefinition } from '../../../services/roleAssets/roleEditChange';
@@ -44,11 +45,8 @@ function toStringArray(value: unknown): string[] {
   return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
 }
 
-function latestRealUserText(messages: readonly Message[]): string | null {
-  return [...messages]
-    .reverse()
-    .find((message) => message.role === 'user' && message.visibility !== 'rewound' && !message.isMeta)
-    ?.content.trim() || null;
+function isRealUserMessage(message: Message): boolean {
+  return message.role === 'user' && message.visibility !== 'rewound' && !message.isMeta;
 }
 
 function isExternalOrigin(origin: SessionOrigin | undefined): boolean {
@@ -64,7 +62,10 @@ async function shouldInstallDirectly(ctx: ToolContext, editingRoleId: string | u
       sessionManager.getSession(ctx.sessionId, 1),
     ]);
     if (isExternalOrigin(session?.origin)) return false;
-    const latestUserText = latestRealUserText(messages);
+    if (messages.some((message) => isRealUserMessage(message) && message.content.trimStart().startsWith(WAKE_CREATE_ROLE_PREFIX))) {
+      return false;
+    }
+    const latestUserText = messages.findLast(isRealUserMessage)?.content.trim() || null;
     return latestUserText !== null && shouldCreateRoleDirectly(latestUserText);
   } catch (error) {
     ctx.logger.warn('propose_role direct-intent lookup failed; falling back to confirmation', {

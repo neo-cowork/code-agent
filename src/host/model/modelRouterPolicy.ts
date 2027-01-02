@@ -1,8 +1,12 @@
+import { isUserRequest } from './userRequest';
 import { stripAppshotBlocks } from '../../shared/contract/appshot';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { PROVIDER_FALLBACK_CHAIN } from '../../shared/constants';
 import type { ModelProvider } from '../../shared/contract';
+import type { ModelProviderSettings } from '../../shared/contract/settings';
+import { isDynamicCustomProviderId } from '../../shared/modelRuntime';
 import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
+import { getConfigService } from '../services/core/configService';
 import type { InferenceOptions, ModelMessage, StreamCallback } from './types';
 
 export type ProviderFallbackCategory =
@@ -68,6 +72,36 @@ export function resolveBaseFallbackChain(provider: string): ProviderFallbackTarg
   const override = modelRoutingOverrideChains[provider];
   if (override && override.length > 0) return override;
   return PROVIDER_FALLBACK_CHAIN[provider] ?? [];
+}
+
+/**
+ * 动态 custom provider 没有内置端点，必须先在 models.providers 登记 baseUrl。
+ * 内置 provider 仍只靠 key 检查；未登记的 custom-* 在降级链里直接跳过。
+ */
+export function isFallbackTargetConfigured(
+  provider: string,
+  providers?: Record<string, Partial<ModelProviderSettings> | undefined>,
+): boolean {
+  if (!isDynamicCustomProviderId(provider)) return true;
+  try {
+    const baseUrl = (providers ?? getConfigService().getSettings().models?.providers)?.[provider]?.baseUrl;
+    return typeof baseUrl === 'string' && baseUrl.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function getFallbackProviderConnection(provider: string): {
+  baseUrl?: string;
+  protocol?: 'openai' | 'claude' | 'responses';
+} | undefined {
+  try {
+    const settings = getConfigService().getSettings().models?.providers?.[provider];
+    if (!settings) return undefined;
+    return { baseUrl: settings.baseUrl, protocol: settings.protocol };
+  } catch {
+    return undefined;
+  }
 }
 
 export const PERSISTENT_PROVIDER_ERROR_PATTERN =
@@ -169,7 +203,7 @@ export function isArtifactLikeRequest(messages: ModelMessage[]): boolean {
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user') continue;
+    if (!isUserRequest(message)) continue;
 
     const text = extractMessageText(message);
     if (needsArtifactTaskBrief(text)) return true;
@@ -221,7 +255,7 @@ export function hasExplicitFileArtifactIntent(messages: ModelMessage[]): boolean
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user' && message.role !== 'system') continue;
+    if (!isUserRequest(message) && message.role !== 'system') continue;
     const text = extractMessageText(message);
     if (!text) continue;
     if (text.includes('<artifact-file-write-required>')) return true;
@@ -266,7 +300,7 @@ function requestsFileRepair(text: string): boolean {
 export function hasExplicitArtifactRepairIntent(messages: ModelMessage[]): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role === 'user' && !message.transient) {
+    if (isUserRequest(message) && !message.transient) {
       // buildMultimodalContent puts the prompt before attachment descriptions.
       const prompt = typeof message.content === 'string' ? message.content
         : message.content.find(part => part.type === 'text')?.text;

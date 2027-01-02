@@ -6,6 +6,7 @@ import { createLogger } from '../../../src/host/services/infra/logger';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { loadCronExecutionById, saveCronExecution, saveCronJob } from '../../../src/host/cron/cronPersistence';
 import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestions';
+import * as cronPersistence from '../../../src/host/cron/cronPersistence';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
@@ -135,7 +136,7 @@ describe('deliverCronResultToChannel', () => {
 
   it('stays quiet when the user chose no push target', async () => {
     const result = await deliver(job(undefined), '内容').outcome;
-    expect(result).toEqual({ delivered: false });
+    expect(result).toEqual({ delivered: false, note: 'no_delivery_channel' });
     expect(result.reason).toBeUndefined();
     expect(sendMessage).not.toHaveBeenCalled();
   });
@@ -572,6 +573,27 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     return { execution, outcome };
   }
 
+  it('writes the missing-channel reason only when the notify gate permits delivery', async () => {
+    const saved: CronJobExecution[] = [];
+    const save = vi.spyOn(cronPersistence, 'saveCronExecution').mockImplementation(async execution => {
+      saved.push({ ...execution });
+    });
+    try {
+      const definition = job();
+      await run(definition, '本周简报', { skip: 'notify-quiet-round' }).outcome;
+      expect(saved).toHaveLength(0);
+
+      await run(definition, '本周简报').outcome;
+      expect(saved).toEqual([expect.objectContaining({
+        id: 'exec-1', status: 'completed', pushNote: 'no_delivery_channel',
+      })]);
+      expect(saved[0].error).toBeUndefined();
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it('gives each of the four silent branches a different code and never touches status/error', async () => {
     const withLast = job('feishu:oc_group1');
     withLast.action = { ...withLast.action, context: { lastPushedTarget: 'feishu:oc_group1', lastPushedResult: '旧内容' } } as typeof withLast.action;
@@ -615,10 +637,13 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     expect(execution.status).toBe('completed');
   });
 
-  it('writes nothing when no push target is configured', async () => {
-    const { execution, outcome } = run(job(undefined), '内容');
+  it.each([undefined, '   '])('records the missing push target (%j) without changing run status or error', async (target) => {
+    const { execution, outcome } = run(job(target), '内容');
     await outcome;
-    expect(execution.pushNote).toBeUndefined();
+    expect(execution.pushNote).toBe('no_delivery_channel');
+    expect(execution.status).toBe('completed');
+    expect(execution.error).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -1174,14 +1199,24 @@ describe('cron delivery receipt recovery', () => {
     expect(loadCronExecutionById(runId)?.pushNote).toBe('pushed');
   });
 
+  it('keeps the recorded send when the destination is removed before a replay', async () => {
+    receiveThen(() => ({ success: true, messageId: 'fake-ack' }));
+    expect(await replay()).toMatchObject({ delivered: true, note: 'pushed' });
+    definition.resultChannel = undefined;
+    restartSender();
+    await expect(replay()).resolves.toEqual({ delivered: false });
+    expect(receiptCount()).toBe(1);
+    expect(loadCronExecutionById(runId)).toMatchObject({ status: 'completed', result: body, pushNote: 'pushed' });
+  });
+
   it('records observe mode and no target without external writes or push errors', async () => {
     receiveThen(() => { throw new Error('unexpected send'); });
     const target = definition.resultChannel;
     definition.resultChannel = undefined;
-    await expect(replay()).resolves.toEqual({ delivered: false });
+    await expect(replay()).resolves.toEqual({ delivered: false, note: 'no_delivery_channel' });
     expect(receiptCount()).toBe(0);
     expect(loadCronExecutionById(runId)?.error).toBeUndefined();
-    expect(loadCronExecutionById(runId)?.pushNote).toBeUndefined();
+    expect(loadCronExecutionById(runId)).toMatchObject({ status: 'completed', result: body, pushNote: 'no_delivery_channel' });
     definition = {
       ...definition, resultChannel: target, scheduleType: 'event', actionMode: 'observe',
       schedule: { type: 'event', source: 'channel', accountId: 'test-account', chatId: 'test-chat', eventName: 'message' },

@@ -111,6 +111,16 @@ const ALL_SETTINGS_FOCUS_CLEARED = { ...SETTINGS_MODAL_FOCUS_CLEARED, settingsCa
 
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
+// 通知和审批卡使用同一个终态投影，不依赖两个 IPC 监听器的执行顺序。
+export function selectPermissionsAfterForegroundEnd(state: AppState, sessionId: string) {
+  return buildForegroundRunEndState(
+    state,
+    sessionId,
+    GLOBAL_PERMISSION_REQUEST_SESSION_ID,
+    (runId) => useBackgroundTaskStore.getState().tasks.find((task) => task.id === runId || task.runId === runId)?.status,
+  );
+}
+
 // Default model config — 引用 shared/constants.ts 常量
 const defaultModelConfig: ModelConfig = {
   provider: DEFAULT_PROVIDER,
@@ -685,13 +695,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   jumpToFileLine: (filePath, line) => {
     // 先打开文件（已打开则激活）。openPreview 会把目标 tab 设为 active，
-    // 之后通过 activePreviewTabId 定位写入 jumpToLine / 递增 jumpNonce。
+    // 之后通过 activePreviewTabId 定位写入 jumpToLine / 递增 jumpNonce（跨页签同一序列，编辑器据此只认更新的请求）。
     get().openPreview(filePath);
     const activeId = get().activePreviewTabId;
     if (!activeId) return;
     set((state) => ({
       previewTabs: state.previewTabs.map((t) =>
-        t.id === activeId ? { ...t, jumpToLine: line, jumpNonce: (t.jumpNonce ?? 0) + 1 } : t,
+        t.id === activeId ? { ...t, jumpToLine: line, jumpNonce: nextPreviewTabTick() } : t,
       ),
     }));
   },
@@ -874,12 +884,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // 归后台 run，宿主侧在前台 run 结束后仍 pending，要留给用户点
   // （N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。
   clearForegroundPermissionRequestsForSession: (sessionId) =>
-    set((state) => buildForegroundRunEndState(
-      state,
-      sessionId,
-      GLOBAL_PERMISSION_REQUEST_SESSION_ID,
-      (runId) => useBackgroundTaskStore.getState().tasks.find((task) => task.id === runId || task.runId === runId)?.status,
-    )),
+    set((state) => selectPermissionsAfterForegroundEnd(state, sessionId)),
 
   // 后台任务自己的 run 收线（subagent_run_end）：该 lane 未裁决的卡成死卡，按身份收走。
   removePermissionRequestsForBackgroundRun: (identity) =>

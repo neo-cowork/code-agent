@@ -1,0 +1,11 @@
+{
+  "files": {
+    "src/host/agent/scriptRuntime/agentBridge.ts": 5,
+    "src/host/agent/scriptRuntime/budget.ts": 1,
+    "src/host/agent/scriptRuntime/primitives.ts": 4,
+    "src/host/agent/scriptRuntime/runService.ts": 1,
+    "src/host/agent/scriptRuntime/sandbox.ts": 3,
+    "src/host/agent/scriptRuntime/scriptValidator.ts": 13,
+    "src/host/agent/scriptRuntime/toolProfiles.ts": 1
+  }
+}

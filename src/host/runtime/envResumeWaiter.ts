@@ -1,15 +1,16 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause, hasCalendarAutoRecoveryFallback, isCalendarEnvBlock } from '../../shared/contract/durableRun';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { ENV_RESUME_FAST_PHASE_MS, ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
+import { isNativeAutomationTarget, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
 import type { RunRegistry } from './runRegistry';
 
-type EnvResumeProbeStatus = 'green' | 'red' | 'unavailable' | 'failed';
+type EnvResumeProbeStatus = 'green' | 'red' | 'declined' | 'unavailable' | 'failed';
 /** `progress` (runtime installs): each new value restarts the stall window; `failed` ends the wait without resuming. */
-export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number }>;
+export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number; settleAutomationNotice?: true }>;
 type Block = NonNullable<RunEnvelope['envBlocked']>;
 type Continuer = (input: {
   sessionId: string;
@@ -71,13 +72,21 @@ export function armEnvResumeOnPark(input: {
   sessionId: string;
   envBlocked: Block;
   calendarRestartFallback?: boolean;
+  /** A dialog the card just raised keeps the probe unreadable until the user answers: poll on until the deadline. */
+  tolerateUnavailableProbe?: boolean;
 }): void {
   clearEnvResumeWaiter(input.runId);
-  const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> } = {};
+  const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout>; tolerateUnavailable?: boolean } = {};
   loops.set(input.runId, loop);
+  loop.tolerateUnavailable = input.tolerateUnavailableProbe === true;
   const stalled = progressBounded(input.envBlocked);
   const offline = input.envBlocked.class === 'offline' ? input.envBlocked : undefined;
-  const interval = offline ? OFFLINE_RESUME_POLL_INTERVAL_MS : ENV_RESUME_POLL_INTERVAL_MS;
+  const login = input.envBlocked.class === 'login_expired';
+  const slowAfter = offline || stalled || login ? Infinity : Date.now() + ENV_RESUME_FAST_PHASE_MS;
+  const interval = () => {
+    if (offline) return OFFLINE_RESUME_POLL_INTERVAL_MS;
+    return Date.now() >= slowAfter ? ENV_RESUME_SLOW_INTERVAL_MS : ENV_RESUME_POLL_INTERVAL_MS;
+  };
   const active = () => loops.get(input.runId) === loop;
   const stop = (reason: string, error?: unknown) => {
     if (!active()) return;
@@ -90,7 +99,7 @@ export function armEnvResumeOnPark(input: {
   // A permission wait is bounded by one fixed window; a runtime install only by lack of progress (re-armed below on each change).
   const armDeadline = () => {
     if (loop.deadline) clearTimeout(loop.deadline);
-    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : input.envBlocked.class === 'login_expired' ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
+    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : login ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
     loop.deadline = setTimeout(() => stop(stalled ? 'stalled' : 'timeout'), window);
     loop.deadline.unref?.();
   };
@@ -111,13 +120,13 @@ export function armEnvResumeOnPark(input: {
       const outcome = await probe();
       if (!active()) return;
       const result = typeof outcome === 'string' ? outcome : outcome.status;
-      if (result === 'unavailable') { stop('probe_unavailable'); return; }
+      if (result === 'unavailable' && !loop.tolerateUnavailable) { stop('probe_unavailable'); return; }
       if (result === 'failed') { stop(stalled ? 'runtime_install_failed' : 'failed'); return; }
       if (result === 'red' && stalled && typeof outcome !== 'string' && outcome.progress !== lastProgress) {
         lastProgress = outcome.progress;
         armDeadline();
       }
-      if (result === 'green') {
+      if (result === 'green' || result === 'declined') {
         const fn = continuer;
         if (!fn) { stop('continuer_unavailable'); return; }
         clearEnvResumeWaiter(input.runId);
@@ -125,6 +134,17 @@ export function armEnvResumeOnPark(input: {
           runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
         });
         try {
+          const { class: kind, target, toolCallId } = input.envBlocked;
+          if (kind === 'perm_automation' && isNativeAutomationTarget(target) && toolCallId
+            && (result === 'declined' || (typeof outcome !== 'string' && outcome.settleAutomationNotice))) {
+            if (result === 'declined') recordFreshNativeRefusal(input.runId, target);
+            try {
+              const { settleParkedAutomationNotice } = await import('../permissions/envAssist/toolNotice');
+              await settleParkedAutomationNotice(input.sessionId, input.runId, toolCallId, result === 'declined');
+            } catch (error) {
+              logger.warn('Could not settle parked Automation card', { runId: input.runId, error });
+            }
+          }
           await fn({
             sessionId: input.sessionId,
             runId: input.runId,
@@ -141,12 +161,12 @@ export function armEnvResumeOnPark(input: {
         }
         return;
       }
-      loop.poll = setTimeout(() => { void poll(); }, interval);
+      loop.poll = setTimeout(() => { void poll(); }, interval());
       loop.poll.unref?.();
     } catch (error) { stop('probe_unavailable', error); }
   };
   // Defer until finalization has unloaded the parked handle.
-  loop.poll = setTimeout(() => { void poll(); }, interval);
+  loop.poll = setTimeout(() => { void poll(); }, interval());
   loop.poll.unref?.();
 }
 
@@ -194,6 +214,7 @@ export async function isRunParkedOnCall(
  */
 export function armEnvResumeOnSessionReturn(
   sessionId: string, registry: SessionReturnRunRegistry, entry: string, messages?: readonly Message[],
+  options?: { tolerateUnavailableProbe?: boolean },
 ): void {
   try {
     const latestCard = messages?.findLast((message) => message.metadata?.envAssist !== undefined);
@@ -215,7 +236,7 @@ export function armEnvResumeOnSessionReturn(
         if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS || offlineFixing) {
           const timer = setTimeout(() => {
             pendingReclaims.delete(runId);
-            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
+            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : [], options);
           }, OFFLINE_RESUME_POLL_INTERVAL_MS);
           timer.unref?.();
           pendingReclaims.set(runId, timer);
@@ -237,6 +258,7 @@ export function armEnvResumeOnSessionReturn(
       sessionId: recovered.sessionId,
       envBlocked: envelope.envBlocked,
       ...(calendarRestartFallback ? { calendarRestartFallback: true } : {}),
+      ...(options?.tolerateUnavailableProbe ? { tolerateUnavailableProbe: true } : {}),
     });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {

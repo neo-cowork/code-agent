@@ -6,6 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
+import { DurableRunRepository } from '../../../../src/host/services/core/repositories/DurableRunRepository';
+import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { DurableRunReadService, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
+import { resolveDurableRunRollout } from '../../../../src/host/app/durableRunRollout';
+import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
+import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
+import { cancelRunsOnStopIntentShutdown } from '../../../../src/host/runtime/stopIntentShutdownCancel';
+import * as quitIntent from '../../../../src/host/services/daemon/quitIntent';
 import { DatabaseService } from '../../../../src/host/services/core/databaseService';
 import { applySchema } from '../../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../../src/host/services/core/database/migrations';
@@ -69,6 +77,7 @@ const SESSION_ID = 'session-restart-a';
 
 /** startBackgroundTask 永不 settle：模拟宿主在任务运行中被杀。 */
 class HangingTaskManager extends EventEmitter {
+  getBackgroundTaskState = vi.fn(() => ({ status: 'running' }));
   startBackgroundTask = vi.fn().mockReturnValue(new Promise(() => undefined));
   interruptBackgroundTask = vi.fn().mockResolvedValue(true);
   cancelBackgroundTask = vi.fn().mockResolvedValue(true);
@@ -88,8 +97,12 @@ describe('指挥台任务：宿主重启后的收口', () => {
     connection.pragma('journal_mode = WAL');
     applySchema(connection, logger as never);
     applySessionsMigrations(connection, logger as never);
+    const durableRunRepository = new DurableRunRepository(connection);
+    durableRunRepository.migrate();
     Object.assign(coreDb as unknown as Record<string, unknown>, {
       db: connection,
+      durableRunRepository,
+      pendingApprovalRepo: new PendingApprovalRepository(connection),
       sessionRepo: new SessionRepository(connection),
     });
     vi.spyOn(coreDb, 'logAuditEvent').mockImplementation(() => undefined);
@@ -117,8 +130,8 @@ describe('指挥台任务：宿主重启后的收口', () => {
     return (session?.messages ?? []).filter((m) => m.content.startsWith(uiLanguage.value === 'en' ? '[Task result] ' : '[任务结果]'));
   }
 
-  async function spawnHangingTask(wake = vi.fn().mockResolvedValue(undefined)): Promise<SessionCommandCenter> {
-    const center = new SessionCommandCenter(new HangingTaskManager() as unknown as TaskManager, {
+  async function spawnHangingTask(wake = vi.fn().mockResolvedValue(undefined), manager = new HangingTaskManager()): Promise<SessionCommandCenter> {
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
       wakeForegroundBrain: wake,
     });
     const result = await center.spawn({
@@ -190,6 +203,21 @@ describe('指挥台任务：宿主重启后的收口', () => {
     expect(await transcript()).toHaveLength(0);
   });
 
+  it('同会话中只保留待批任务，其他中断任务仍有回执', async () => {
+    const { markSessionCommandTaskRunning } = await import('../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery');
+    for (const id of ['mine', 'other']) {
+      markSessionCommandTaskRunning({ id, sessionId: SESSION_ID, shortName: id, title: id, createdAt: Date.now() });
+    }
+    coreDb.getPendingApprovalRepo().insert({
+      id: 'review', kind: 'tool_approval', agentId: 'mine', coordinatorId: SESSION_ID, agentName: null,
+      payload: { sessionId: SESSION_ID, nativeRunId: 'mine', toolCallId: 'check', requestedAt: Date.now() },
+      submittedAt: Date.now(),
+    });
+    await restartHost();
+    expect((await transcript()).map(m => m.id)).toEqual(['session-task-result-interrupted-other']);
+    expect(getBackgroundTaskLedger().getTask('mine')).toBeNull();
+  });
+
   it('运行中被重启打断：下次启动在原会话补且只补一条失败消息，第二次启动不再写', async () => {
     await spawnHangingTask();
     expect(await transcript()).toHaveLength(0);
@@ -211,6 +239,102 @@ describe('指挥台任务：宿主重启后的收口', () => {
 
     await restartHost();
     expect(await transcript()).toHaveLength(1);
+  });
+
+  async function seedLeasedChild() {
+    const center = await spawnHangingTask();
+    const taskId = center.list(SESSION_ID)[0].id;
+    const registry = new RunRegistry();
+    const stores = coreDb.getDurableRunRepository();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    registry.configureDurableKernel(new DurableRunKernel({
+      stores, ownerId: 'host', processInstanceId: 'previous', leaseDurationMs: 100,
+    }));
+    const context = { sessionId: SESSION_ID, workspace: tmpDir, cwd: tmpDir };
+    await registry.startDurable({ ...context, runId: 'parent' }, now);
+    await registry.startAuxiliaryDurableChild({ ...context, runId: taskId }, 'parent', now);
+    registry.clear();
+    center.dispose();
+    return { taskId, stores, now, clock };
+  }
+
+  it('recovers an interrupted child on a second boot after lease expiry without a second notice', async () => {
+    const { taskId, stores, now, clock } = await seedLeasedChild();
+    const live = await stores.get(taskId);
+    clock.mockReturnValue(now + 50);
+    await restartHost();
+    expect(await coreDb.getDurableRunRepository().get(taskId)).toEqual(live);
+    const first = await transcript();
+    expect(first.map(m => m.id)).toEqual([`session-task-result-interrupted-${taskId}`]);
+    // No sweep in between. The old connection is closed and its deferred jobs cannot help.
+    clock.mockReturnValue(now + 101);
+    await restartHost();
+    expect((await coreDb.getDurableRunRepository().get(taskId))?.status).toBe('cancelled');
+    expect(await transcript()).toEqual(first);
+  });
+
+  it('session replay distinguishes an interrupted child awaiting lease expiry from live work and approvals', async () => {
+    const { taskId } = await seedLeasedChild();
+    const replay = async (approval = false) => {
+      const reader = new DurableRunReadService(resolveDurableRunRollout({}), coreDb.getDurableRunRepository(), undefined, () => approval);
+      return projectDurableRunToSessionPayload(await reader.readSessionReplay(SESSION_ID, () => ({})));
+    };
+    expect((await replay()).status).toBe('running');
+    await restartHost();
+    expect(await replay(true)).toMatchObject({ durableWaitingInput: true });
+    expect(await replay()).toEqual({ status: 'interrupted' });
+    expect((await coreDb.getDurableRunRepository().get(taskId))?.status).toBe('running');
+  });
+
+  async function shutdown(center: SessionCommandCenter, onStop: () => void) {
+    vi.spyOn(quitIntent, 'getDaemonQuitIntent').mockReturnValue('stop');
+    center.beginStopIntentShutdown();
+    await cancelRunsOnStopIntentShutdown(new RunRegistry(), {
+      center,
+      manager: {
+        getBackgroundTaskState: () => ({ status: 'running' }),
+        cancelBackgroundTask: async () => true,
+        cancelSessionBackgroundWork: async () => onStop(),
+      },
+      log: vi.fn(),
+    });
+    center.dispose();
+  }
+
+  it.each(['zh', 'en'] as const)('stop intent reports one interruption across two boots (%s)', async language => {
+    uiLanguage.value = language;
+    const manager = new HangingTaskManager();
+    const center = await spawnHangingTask(undefined, manager);
+    const taskId = center.list(SESSION_ID)[0].id;
+    await shutdown(center, () => {
+      manager.emit('task_cancelled', { type: 'task_cancelled', sessionId: SESSION_ID, data: { taskId } });
+    });
+    for (let boot = 0; boot < 2; boot++) {
+      await restartHost();
+      const messages = (await getSessionManager().getSession(SESSION_ID, 100))!.messages;
+      expect(messages.map(m => m.id)).toEqual([`session-task-result-interrupted-${taskId}`]);
+      expect(messages[0].content).toContain(language === 'zh' ? '已被中断' : 'was interrupted');
+      expect(messages[0].metadata?.backgroundTaskInterrupted).toEqual({ taskId });
+      expect(getBackgroundTaskLedger().getTask(taskId)?.failure?.reason).toBe('session_command_task_interrupted_by_restart');
+    }
+  });
+
+  it.each(['cancelled', 'completed'] as const)('stop intent preserves prior %s settlement', async status => {
+    const manager = new HangingTaskManager();
+    const center = await spawnHangingTask(undefined, manager);
+    const taskId = center.list(SESSION_ID)[0].id;
+    if (status === 'cancelled') await center.cancel(SESSION_ID, taskId);
+    const type = `task_${status}`;
+    manager.emit(type, { type, sessionId: SESSION_ID, data: { taskId, conclusion: 'ok' } });
+    await vi.waitFor(async () => expect(await transcript()).toHaveLength(1));
+    await shutdown(center, vi.fn());
+    await restartHost();
+    await restartHost();
+    const messages = await transcript();
+    expect(messages.map(m => m.id)).toEqual([`session-task-result-${taskId}`]);
+    expect(messages[0].metadata?.backgroundTaskResult).toMatchObject({ status });
+    expect(messages[0].metadata?.backgroundTaskInterrupted).toBeUndefined();
   });
 
   it('英文界面写英文句子', async () => {

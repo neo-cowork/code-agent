@@ -1,5 +1,5 @@
 import type { RunCancelReason } from '../../runtime/runContext';
-import { onlineVerification } from './foregroundNetworkTurn';
+import { networkHandoff } from './foregroundNetworkTurn';
 // ConversationRuntime — main loop, step execution, cancellation and steering.
 import { HostReasonCode, type MessageAttachment, type MessageMetadata } from '../../../shared/contract';
 import { type StructuredOutputConfig, type StructuredOutputResult, generateFormatCorrectionPrompt } from '../../agent/structuredOutput';
@@ -549,7 +549,7 @@ export class ConversationRuntime {
 
         if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted) break;
         const verification = iterations === 1 && !this.isPlanMode() && !resourceFinalAttempted && !this.ctx.turn.needsReinference
-          ? onlineVerification(this.ctx) : undefined;
+          ? networkHandoff(this.ctx) : undefined;
         let response: ModelResponse;
         if (verification) {
           response = { type: 'tool_use', toolCalls: [verification], content: '' };
@@ -1228,10 +1228,10 @@ export class ConversationRuntime {
     if (resumePausedGoal) this.resume();
     if (metadata?.workbench?.runtimeInputMode === 'redirect') {
       if (this.ctx.sessionId && this.ctx.runId && this.ctx.historyVisibility !== 'meta'
-        && !metadata.relayedInput && !metadata.workbench.targetAgentIds?.length) {
+        && !metadata.relayedInput) {
         const { getParallelAgentCoordinatorRegistry } = await import('../parallelAgentCoordinatorRegistry');
         await getParallelAgentCoordinatorRegistry().reviseTeam(this.ctx.sessionId, this.ctx.runId,
-          clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage);
+          clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage, metadata.workbench.targetAgentIds);
       }
       await persistInputRedirectReceipt(this.ctx, {
         newMessage,

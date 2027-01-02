@@ -10,7 +10,8 @@ import { getMcpRuntimeBadge, groupRecommendedMcpServersByCategory, MCP_OAUTH_CRE
 import { Button, Modal } from '../../../primitives';
 import { isWebMode } from '../../../../utils/platform';
 import { useI18n } from '../../../../hooks/useI18n';
-import { notionDiscoverDescriptionEn } from '../../../../i18n/mcpDiscoverCatalog';
+import { translateCatalogText } from '../../../../utils/catalogText';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { zh } from '../../../../i18n/zh';
 import { ConnectorLogo } from '../../connectors/ConnectorLogo';
 
@@ -63,6 +64,7 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
 }) => {
   const { t, language } = useI18n();
   const labels = t.settings.mcp.discover;
+  const displayDescription = (entry: RecommendedMcpServerEntry) => translateCatalogText(entry.description, language);
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null);
   const entries = useMemo(
     () => groupRecommendedMcpServersByCategory(catalog)
@@ -115,7 +117,7 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
                 {isLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
               </button>
             </div>
-            <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">{entry.description}</p>
+            <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">{displayDescription(entry)}</p>
             <div className="mt-3 text-[11px] text-zinc-500">{labels.grid.notConnected}</div>
           </div>
         );
@@ -154,9 +156,6 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
               setupText = labels.requiredCredentialsPrefix + names.join(t.punctuation.listSeparator);
             }
           }
-          const description = disabledReason !== undefined && language === 'en' && activeEntry.id === 'notion'
-            ? notionDiscoverDescriptionEn
-            : activeEntry.description;
           return (
             <div className="space-y-4 p-5" data-testid={`mcp-discover-detail-${activeEntry.id}`}>
               <div className="text-center">
@@ -168,7 +167,7 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
                     className="h-8 w-8"
                   />
                 </span>
-                <p className="mt-3 text-xs leading-relaxed text-zinc-400">{description}</p>
+                <p className="mt-3 text-xs leading-relaxed text-zinc-400">{displayDescription(activeEntry)}</p>
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -242,7 +241,7 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
               <div data-testid={`mcp-discover-tools-${activeEntry.id}`} className="border-t border-zinc-700 pt-3">
                 <div className="text-[11px] font-medium text-zinc-400">
                   {activeEntry.tools?.length
-                    ? `${activeEntry.tools.length}${labels.toolsCountSuffix}`
+                    ? interpolatePlural(labels.toolsCount, activeEntry.tools.length)
                     : labels.toolsVisibleAfterInstall}
                 </div>
                 {activeEntry.tools?.length ? (

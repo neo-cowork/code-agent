@@ -19,7 +19,7 @@ import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
-import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
+import { dropEndedRecoveryNotices, isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '@shared/toolResultEcho';
 import { isDelegationTool } from '../utils/agentActivity';
@@ -616,6 +616,9 @@ export function projectTurns(
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
       const turn = currentTurn;
+      if (hasToolCalls) {
+        turn.hasRawToolCalls = true;
+      }
       const recoveryMessage = isStreamRecoveryMessage(msg);
       const streamInterruptionReason = msg.metadata?.streamInterruptionReason
         ?? streamInterruptionReasonFromContent(msg.content);
@@ -857,6 +860,7 @@ export function projectTurns(
     if (!seenSystemEventIds.has(goalStartCard.id)) projectRegisteredSystemEvent(goalStartCard, true);
   }
 
+  dropEndedRecoveryNotices(turns);
   anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
 
   // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。

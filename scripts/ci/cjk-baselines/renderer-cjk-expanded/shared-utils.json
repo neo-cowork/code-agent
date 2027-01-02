@@ -1,0 +1,193 @@
+{
+  "entries": [
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'请求过于频繁'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'请求频率'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'速率限制'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'限制请求频率'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'〇'",
+      "literal": "'〇'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'一'",
+      "literal": "'一'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'七'",
+      "literal": "'七'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'三'",
+      "literal": "'三'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'九'",
+      "literal": "'九'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'二'",
+      "literal": "'二'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'五'",
+      "literal": "'五'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'伍'",
+      "literal": "'伍'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'八'",
+      "literal": "'八'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'六'",
+      "literal": "'六'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'叁'",
+      "literal": "'叁'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'四'",
+      "literal": "'四'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'壹'",
+      "literal": "'壹'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'捌'",
+      "literal": "'捌'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'柒'",
+      "literal": "'柒'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'玖'",
+      "literal": "'玖'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'肆'",
+      "literal": "'肆'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'贰'",
+      "literal": "'贰'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'陆'",
+      "literal": "'陆'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'零'",
+      "literal": "'零'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'。'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'，'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'；'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    }
+  ]
+}

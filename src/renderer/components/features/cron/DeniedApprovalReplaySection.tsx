@@ -7,6 +7,7 @@ import { isReplayableUnattendedDenial } from '@shared/cronDeniedApprovalReplay';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
 import { Button } from '../../primitives/Button';
+import { CronRunText } from './CronRunText';
 import {
   cleanReplayOutput,
   deniedStepKind,
@@ -21,6 +22,8 @@ interface DeniedApprovalReplaySectionProps {
   onReplayed?: (replay?: DeniedApprovalReplayResult) => void;
   compact?: boolean;
 }
+
+const IN_PROGRESS_STATUSES = new Set(['waiting_for_run', 'continuing']);
 
 export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionProps> = ({
   executionId,
@@ -48,8 +51,9 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
   const replayableDenials = denials.filter(isReplayableUnattendedDenial);
 
   const replaysById = new Map<string, DeniedApprovalReplayResult>();
-  for (const item of replays) replaysById.set(item.approvalId, item);
   for (const [id, item] of Object.entries(localReplays)) replaysById.set(id, item);
+  // Stored state from props (including Feishu decisions & completed continuations) supersedes local pending state.
+  for (const item of replays) replaysById.set(item.approvalId, item);
 
   const denialsById = new Map(replayableDenials.map((denial) => [denial.approvalId, denial]));
   const pendingDenials = replayableDenials.filter((denial) => !replaysById.has(denial.approvalId));
@@ -61,19 +65,30 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
 
   const activePendingCount = pendingDenials.filter((denial) => !unavailableById[denial.approvalId]).length;
 
-  const handleApproveAndRerun = async (approvalId: string) => {
+  const handleApproveAndContinue = async (approvalId: string) => {
     if (!executionId || runningById[approvalId]) return;
     setRunningById((prev) => ({ ...prev, [approvalId]: true }));
     setFailedRequestById((prev) => ({ ...prev, [approvalId]: false }));
     try {
       const outcome = await cronClient.replayDeniedApproval(executionId, approvalId);
-      if (outcome.status === 'executed') {
+      if (outcome.status === 'executed' || outcome.status === 'queued' || outcome.status === 'continuing') {
         setLocalReplays((prev) => ({ ...prev, [approvalId]: outcome.replay }));
         onReplayed?.(outcome.replay);
-      } else if (outcome.status === 'already_replayed') {
+      } else if (outcome.status === 'already_replayed' || outcome.status === 'declined') {
         const existingReplay = outcome.replay;
         if (existingReplay) {
           setLocalReplays((prev) => ({ ...prev, [approvalId]: existingReplay }));
+        } else if (outcome.status === 'declined') {
+          setLocalReplays((prev) => ({
+            ...prev,
+            [approvalId]: {
+              approvalId,
+              tool: denialsById.get(approvalId)?.tool ?? 'tool',
+              status: 'declined',
+              executedAt: Date.now(),
+              continuationState: 'declined',
+            },
+          }));
         }
         onReplayed?.(existingReplay);
       } else {
@@ -141,7 +156,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                       variant="primary"
                       loading={isRunning}
                       disabled={isRunning}
-                      onClick={() => { void handleApproveAndRerun(denial.approvalId); }}
+                      onClick={() => { void handleApproveAndContinue(denial.approvalId); }}
                       data-testid="denied-approval-replay-action"
                     >
                       {isRunning ? copy.stateRunning : copy.actionButton}
@@ -164,10 +179,31 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
           </h6>
           <div className="mt-2 space-y-2">
             {resolvedReplays.map((replay) => {
+              const isWaiting = replay.status === 'waiting_for_run';
+              const isContinuing = replay.status === 'continuing';
+              const isInProgress = IN_PROGRESS_STATUSES.has(replay.status);
+              const isDeclined = replay.status === 'declined';
               const succeeded = replay.status === 'succeeded';
               const denial = denialsById.get(replay.approvalId);
               const view = presentReplayOutput(replay.output, deniedStepKind(denial));
               const technical = succeeded ? cleanReplayOutput(replay.output) : replay.error?.trim();
+              const badgeLabel = isWaiting
+                ? copy.stateWaiting
+                : isContinuing
+                  ? copy.stateRunning
+                  : isDeclined
+                    ? copy.stateDeclined
+                    : succeeded
+                      ? copy.stateDone
+                      : copy.stateFailed;
+              const badgeClass = isInProgress
+                ? 'bg-amber-500/10 text-badge-warning'
+                : isDeclined
+                  ? 'bg-zinc-700/40 text-zinc-300'
+                  : succeeded
+                    ? 'bg-emerald-500/10 text-badge-success'
+                    : 'bg-red-500/10 text-badge-danger';
+
               return (
                 <div
                   key={replay.approvalId}
@@ -179,50 +215,57 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                       {describeDeniedStep(denial ?? replay, copy, lang, t)}
                     </span>
                     <span
-                      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] ${
-                        succeeded
-                          ? 'bg-emerald-500/10 text-badge-success'
-                          : 'bg-red-500/10 text-badge-danger'
-                      }`}
+                      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] ${badgeClass}`}
                       data-testid="denied-approval-replay-status"
                     >
-                      {succeeded ? copy.stateDone : copy.stateFailed}
+                      {badgeLabel}
                     </span>
                   </div>
-                  {succeeded ? (
+                  {isInProgress || isDeclined ? null : succeeded ? (
                     <div className="mt-1.5 text-xs text-zinc-200" data-testid="denied-approval-replay-output">
-                      {view.kind === 'listing' && (
-                        view.names.length === 0 ? (
-                          <p>{copy.resultListingEmpty}</p>
-                        ) : (
-                          <>
-                            <p>
-                              {view.names.length + view.hidden === 1
-                                ? copy.resultListingOne
-                                : copy.resultListingOther.replace('{count}', String(view.names.length + view.hidden))}
-                            </p>
-                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                              {view.names.map((name) => <li key={name} className="break-all">{name}</li>)}
-                            </ul>
-                            {view.hidden > 0 && (
-                              <p className="mt-1 text-zinc-400">{copy.resultListingMore.replace('{count}', String(view.hidden))}</p>
-                            )}
-                          </>
-                        )
+                      {replay.continuationSummary ? (
+                        <p className="whitespace-pre-wrap break-words"><CronRunText text={replay.continuationSummary} /></p>
+                      ) : (
+                        <>
+                          {view.kind === 'listing' && (
+                            view.names.length === 0 ? (
+                              <p>{copy.resultListingEmpty}</p>
+                            ) : (
+                              <>
+                                <p>
+                                  {view.names.length + view.hidden === 1
+                                    ? copy.resultListingOne
+                                    : copy.resultListingOther.replace('{count}', String(view.names.length + view.hidden))}
+                                </p>
+                                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                                  {view.names.map((name) => <li key={name} className="break-all">{name}</li>)}
+                                </ul>
+                                {view.hidden > 0 && (
+                                  <p className="mt-1 text-zinc-400">{copy.resultListingMore.replace('{count}', String(view.hidden))}</p>
+                                )}
+                              </>
+                            )
+                          )}
+                          {view.kind === 'text' && <p className="whitespace-pre-wrap break-words">{view.text}</p>}
+                          {view.kind === 'summary' && <p>{copy.resultDoneSummary}</p>}
+                          {view.kind === 'empty' && <p>{copy.replayEmptyOutput}</p>}
+                        </>
                       )}
-                      {view.kind === 'text' && <p className="whitespace-pre-wrap break-words">{view.text}</p>}
-                      {view.kind === 'summary' && <p>{copy.resultDoneSummary}</p>}
-                      {view.kind === 'empty' && <p>{copy.replayEmptyOutput}</p>}
                     </div>
                   ) : (
                     <p
                       className="mt-1.5 whitespace-pre-wrap break-words text-xs text-badge-danger"
                       data-testid="denied-approval-replay-failed-text"
                     >
-                      {copy.replayFailedGeneric}
+                      {/* The approved step may well have run: say what happened, not "this step failed". */}
+                      {replay.continuationSummary?.trim()
+                        ? <CronRunText text={replay.continuationSummary.trim()} />
+                        : replay.continuationState === 'stopped' && replay.output && !replay.error
+                          ? copy.stepDoneRestUnfinished
+                          : copy.replayFailedGeneric}
                     </p>
                   )}
-                  {technical && (
+                  {!isInProgress && !isDeclined && technical && (
                     <details className="mt-2" data-testid="denied-approval-replay-technical">
                       <summary className="cursor-pointer text-xs text-zinc-400">{copy.technicalDetails}</summary>
                       <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] text-zinc-400">

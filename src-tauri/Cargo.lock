@@ -528,6 +528,7 @@ version = "0.16.50"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "cc",
  "ctrlc",
  "libc",
  "objc2",

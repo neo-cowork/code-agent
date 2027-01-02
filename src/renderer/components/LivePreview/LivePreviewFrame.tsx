@@ -15,6 +15,7 @@ import { IPC_DOMAINS } from '../../../shared/ipc';
 import { useAppStore, type LivePreviewSelectedElement } from '../../stores/appStore';
 import { useMessageActionStore } from '../../stores/messageActionStore';
 import { invokeDomain } from '../../services/ipcService';
+import { Button } from '../primitives/Button';
 import { TweakPanel } from './TweakPanel';
 import { useI18n } from '../../hooks/useI18n';
 import type { Translations } from '../../i18n';
@@ -158,7 +159,7 @@ export const LivePreviewDiagnosticStrip: React.FC<{
 };
 
 export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const setSelectedElement = useAppStore((s) => s.setSelectedElement);
   const jumpToFileLine = useAppStore((s) => s.jumpToFileLine);
@@ -188,24 +189,13 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
   const [refreshNonce, setRefreshNonce] = useState(0);
   // V2-B TweakPanel 折叠状态（默认展开，让用户立刻看到能力）
   const [tweakCollapsed, setTweakCollapsed] = useState(false);
-  // 定点反馈：选中元素后内联留言。提交走聊天发送通道（sendPrompt），选区由
-  // composerStore.buildContext() → readActiveLivePreviewSelection() 随 envelope 自动带出，
-  // main 侧 workbenchTurnContext 注入 <live_preview_selection> 引导模型用 visual_edit 定向迭代。
-  const [feedbackText, setFeedbackText] = useState('');
-  const [feedbackSending, setFeedbackSending] = useState(false);
-  const sendPrompt = useMessageActionStore((s) => s.sendPrompt);
-
-  const handleSubmitFeedback = useCallback(async () => {
-    const text = feedbackText.trim();
-    if (!text || feedbackSending) return;
-    setFeedbackSending(true);
-    try {
-      await sendPrompt(text);
-      setFeedbackText('');
-    } finally {
-      setFeedbackSending(false);
-    }
-  }, [feedbackText, feedbackSending, sendPrompt]);
+  // 定点反馈：选中元素后内联留言。草稿和发送都在 messageActionStore：跳去源码会卸载本组件，
+  // 没送达的字要留得住。选区随 envelope 带出，main 侧 workbenchTurnContext 注入
+  // <live_preview_selection> 引导模型用 visual_edit 定向迭代。
+  const feedbackText = useMessageActionStore((s) => s.previewFeedback[tabId]?.text ?? '');
+  const feedbackSending = useMessageActionStore((s) => s.previewFeedback[tabId]?.sending ?? false);
+  const setFeedbackText = useMessageActionStore((s) => s.setPreviewFeedbackText);
+  const submitFeedback = useMessageActionStore((s) => s.submitPreviewFeedback);
 
   const iframeSrc = useMemo(() => {
     if (refreshNonce === 0) return devServerUrl;
@@ -220,9 +210,8 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
     setFrameLoaded(false);
     setFrameError(null);
     setRefreshNonce(0);
-    setSelectedElement(tabId, null);
-    setFeedbackText('');
-  }, [devServerUrl, tabId, setSelectedElement]);
+    // 不清选区和草稿：从源码页切回来会重新挂载，vg:ready 会让 bridge 重新高亮或报 stale。
+  }, [devServerUrl]);
 
   // 读当前页面生效的 CSP（Tauri 把 tauri.conf.json 的 csp 注入成 meta tag）
   useEffect(() => {
@@ -379,9 +368,13 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
 
   const displayFile = useMemo(() => {
     if (!selectedElement) return null;
-    const file = language === 'en' ? selectedElement.relativeFile : selectedElement.file;
-    return `${file}:${selectedElement.line}:${selectedElement.column}`;
-  }, [language, selectedElement]);
+    const { relativeFile, line, column } = selectedElement;
+    const coordinates = `${line}:${column}`;
+    // Bridge input can be malformed. Never fall back to the resolved source path.
+    const path = typeof relativeFile === 'string' ? relativeFile.trim() : '';
+    if (!path || /^[\\/~]|:|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)) return coordinates;
+    return `${path}:${coordinates}`;
+  }, [selectedElement]);
 
   return (
     <div className="flex flex-col h-full bg-zinc-900">
@@ -475,26 +468,27 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
             <input
               type="text"
               value={feedbackText}
-              onChange={(e) => setFeedbackText(e.target.value)}
+              onChange={(e) => setFeedbackText(tabId, e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                // 229：WebKit 在回车选词时 isComposing 已经是 false。
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();
-                  void handleSubmitFeedback();
+                  void submitFeedback(tabId);
                 }
               }}
               placeholder={t.livePreviewFrame.feedbackPlaceholder}
               disabled={feedbackSending}
-              className="flex-1 px-2 py-1 text-xs bg-zinc-900 text-zinc-200 border border-accent-accessible/30 rounded placeholder-zinc-500 focus:outline-none focus:border-accent-accessible disabled:opacity-60"
+              className="min-w-0 flex-1 px-2 py-1 text-xs bg-zinc-900 text-zinc-200 border border-accent-accessible/30 rounded placeholder-zinc-400 focus:outline-none focus:border-accent-accessible disabled:opacity-60"
             />
-            <button
-              onClick={() => void handleSubmitFeedback()}
+            <Button
+              size="sm"
+              leftIcon={<Send className="h-full w-full" />}
+              onClick={() => void submitFeedback(tabId)}
               disabled={feedbackSending || !feedbackText.trim()}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary-500/30 hover:bg-primary-500/40 text-accent-accessible disabled:opacity-40 disabled:cursor-not-allowed"
               title={t.livePreviewFrame.sendFeedbackTitle}
             >
-              <Send className="w-3 h-3" />
               {feedbackSending ? t.livePreviewFrame.sending : t.livePreviewFrame.send}
-            </button>
+            </Button>
           </div>
         </div>
       )}

@@ -42,6 +42,8 @@ import { useDarwinPlatform } from '../../../connectors/fakeCalendarBridge';
 
 useDarwinPlatform();
 const HOUR = 3_600_000;
+/** The seeded event as the update card's original: what it holds before the change. */
+const STORED = { title: '评审', start_ms: HOUR, end_ms: 2 * HOUR, location: '三楼' };
 const ctx = () => ({
   sessionId: 's', workingDir: process.cwd(), abortSignal: new AbortController().signal, emit: () => undefined,
   logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined } as Logger,
@@ -110,7 +112,7 @@ describe('calendar write round trip (EventKit)', () => {
     expect(await calendarApprovalDetails('calendar_create_event', { title: 'x', start_ms: 1 })).toEqual({ calendar: '日历' });
     expect(await calendarApprovalDetails('calendar_create_event', { title: 'x', start_ms: 1, calendar: 'Work' })).toEqual({});
     expect(await calendarApprovalDetails('calendar_update_event', { calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 3 * HOUR }))
-      .toEqual({ title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'] });
+      .toEqual({ title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'], calendarApprovalOriginal: STORED });
     // 11-16 real run: a handler asking with different args than the approved ones raised a second card.
     const toolSource = readFileSync('src/host/tools/toolExecutor.ts', 'utf8');
     const detailsSource = readFileSync('src/host/tools/approvalRequestDetails.ts', 'utf8');
@@ -132,10 +134,10 @@ describe('calendar write round trip (EventKit)', () => {
     fake.state.items.push({ id: 'cal-id-8012:EV1', calendarId: 'cal-id-8012', calendar: '日历', title: '评审', startMs: HOUR, endMs: 2 * HOUR, location: '三楼' });
     const args = Object.freeze({ calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 3 * HOUR });
     expect(await calendarApprovalDetails('calendar_update_event', args))
-      .toEqual({ title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'] });
+      .toEqual({ title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'], calendarApprovalOriginal: STORED });
     expect(args).toEqual({ calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 3 * HOUR });
     const explicit = { ...args, calendar: '日历', title: '新标题', end_ms: 4 * HOUR, location: '' };
-    expect(await calendarApprovalDetails('calendar_update_event', explicit)).toEqual({});
+    expect(await calendarApprovalDetails('calendar_update_event', explicit)).toEqual({ calendarApprovalOriginal: STORED });
     expect(fake.state.calls.at(-1)).toMatchObject({ path: '/v1/read/calendar-event', body: { eventId: args.event_uid } });
   });
 
@@ -143,11 +145,11 @@ describe('calendar write round trip (EventKit)', () => {
     fake.state.items.push({ id: 'cal-id-8012:EV1', calendarId: 'cal-id-8012', calendar: '日历', title: '评审', startMs: HOUR, endMs: 2 * HOUR, location: '三楼' });
     const earlier = Object.freeze({ calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 0 });
     expect(await calendarApprovalDetails('calendar_update_event', earlier)).toEqual({
-      title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'],
+      title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'], calendarApprovalOriginal: STORED,
     });
     const later = Object.freeze({ ...earlier, start_ms: 3 * HOUR });
     expect(await calendarApprovalDetails('calendar_update_event', later)).toEqual({
-      title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'],
+      title: '评审', location: '三楼', calendarApprovalSnapshotFields: ['title', 'location'], calendarApprovalOriginal: STORED,
     });
     expect(earlier).toEqual({ calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 0 });
     expect(later).toEqual({ calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: 3 * HOUR });
@@ -157,7 +159,7 @@ describe('calendar write round trip (EventKit)', () => {
     fake.state.items.push({ id: 'cal-id-8012:EV1', calendarId: 'cal-id-8012', calendar: '日历', title: '评审', startMs: HOUR, endMs: 2 * HOUR });
     const args = Object.freeze({ calendar: '日历', event_uid: 'cal-id-8012:EV1', end_ms: end });
     expect(await calendarApprovalDetails('calendar_update_event', args)).toEqual({
-      title: '评审', calendarApprovalSnapshotFields: ['title'],
+      title: '评审', calendarApprovalSnapshotFields: ['title'], calendarApprovalOriginal: { ...STORED, location: '' },
     });
     const result = await run(calendarUpdateEventModule, args);
     expect(result.ok).toBe(false);
@@ -170,14 +172,15 @@ describe('calendar write round trip (EventKit)', () => {
     const execute = vi.spyOn(calendarConnector, 'execute').mockResolvedValue({ data: {
       calendar: 'Work', title: 'Quarterly review', startAtMs: HOUR, endAtMs: 2 * HOUR, location: '',
     } });
+    const original = { title: 'Quarterly review', start_ms: HOUR, end_ms: 2 * HOUR, location: '' };
     try {
       expect(await calendarApprovalDetails('calendar_update_event', { event_uid: 'event-1' }))
         .toEqual({ calendar: 'Work', title: 'Quarterly review', start_ms: HOUR, end_ms: 2 * HOUR,
-          calendarApprovalSnapshotFields: ['calendar', 'title', 'start_ms', 'end_ms'] });
+          calendarApprovalSnapshotFields: ['calendar', 'title', 'start_ms', 'end_ms'], calendarApprovalOriginal: original });
       // Even an incorrect calendar stays model-supplied; enrichment must not redirect a write.
       expect(await calendarApprovalDetails('calendar_update_event', { event_uid: 'event-1', calendar: 'Quarterly review' }))
         .toEqual({ title: 'Quarterly review', start_ms: HOUR, end_ms: 2 * HOUR,
-          calendarApprovalSnapshotFields: ['title', 'start_ms', 'end_ms'] });
+          calendarApprovalSnapshotFields: ['title', 'start_ms', 'end_ms'], calendarApprovalOriginal: original });
     } finally {
       execute.mockRestore();
     }
@@ -253,5 +256,42 @@ describe('calendar write round trip (EventKit)', () => {
     );
     expect(await undoCalendarDelete('s', 'tc-ctl')).toMatchObject({ ok: true });
     expect(Buffer.byteLength(JSON.stringify(fake.state.calls.at(-1)?.body), 'utf8')).toBeLessThan(64 * 1024);
+  });
+
+  it('⑦ captures actual ToolExecutor calendar_delete_event approval request and verifies enriched preview overwrites initial host preview with zero UID/Event ID', async () => {
+    const { ToolExecutor } = await import('../../../../../src/host/tools/toolExecutor');
+    fake.state.items.push({ id: 'cal-id-8012:EV9', calendarId: 'cal-id-8012', calendar: '工作', title: '年度复盘', startMs: HOUR, endMs: 2 * HOUR, location: '三楼' });
+    const params = { calendar: '工作', event_uid: 'cal-id-8012:EV9' };
+
+    for (const loc of ['zh', 'en'] as const) {
+      vi.mocked(getHostUiLocale).mockReturnValue(loc);
+      const captured: Array<{ details?: Record<string, unknown> }> = [];
+      const executor = new ToolExecutor({
+        workingDirectory: process.cwd(),
+        forcePermissionHandler: true,
+        appToolDefinition: {
+          name: 'calendar_delete_event',
+          description: calendarDeleteEventModule.schema.description,
+          inputSchema: calendarDeleteEventModule.schema.inputSchema,
+          requiresPermission: true,
+          permissionLevel: 'write',
+        } as never,
+        dispatchTool: async () => ({ success: true, output: 'deleted' }),
+        requestPermission: (async (req: { details?: Record<string, unknown> }) => {
+          captured.push(req);
+          return false;
+        }) as never,
+      });
+      executor.setAuditEnabled(false);
+
+      await executor.execute('calendar_delete_event', params, {
+        sessionId: `cal-del-${loc}`,
+      });
+      expect(captured).toHaveLength(1);
+      const diff = (captured[0]?.details?.preview as { diff?: string } | undefined)?.diff ?? '';
+      expect(diff).toContain(loc === 'zh' ? '标题: 年度复盘' : 'Title: 年度复盘');
+      expect(diff).not.toContain('cal-id-8012:EV9');
+      expect(diff).not.toMatch(/UID:|Event ID:|日程编号:/);
+    }
   });
 });

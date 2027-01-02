@@ -36,7 +36,7 @@ import { validateToolInputSchema } from '../../src/host/tools/toolSchemaValidato
 import { convertToolsToClaude, convertToolsToOpenAI } from '../../src/host/model/providers/shared';
 import { jsonSchema } from 'ai';
 import { createTask, clearTasks } from '../../src/host/services/planning/taskStore';
-import { isHiddenParamEntry, getToolParamLabel } from '../../src/shared/i18n/toolParamLabels';
+import { isHiddenParamEntry, findToolParamLabel } from '../../src/shared/i18n/toolParamLabels';
 import {
   executeValidateHtmlInApp,
   validateHtmlInAppModule,
@@ -329,8 +329,8 @@ describe('P1-A Approval semantics, permission classification, and safety boundar
       expect(isHiddenParamEntry('taskId', '1')).toBe(true);
       expect(isHiddenParamEntry('parentTaskId', '2')).toBe(true);
       expect(isHiddenParamEntry('valid', 'yes')).toBe(false);
-      expect(getToolParamLabel('htmlPath', 'zh')).toBe('网页文件');
-      expect(getToolParamLabel('status', 'zh')).toBe('状态');
+      expect(findToolParamLabel('htmlPath', 'zh')).toBe('网页文件');
+      expect(findToolParamLabel('status', 'zh')).toBe('状态');
     });
 
     it('describes validate_html_in_app clearly, scopes run grant strictly inside workspace, and stops duplicate loops', async () => {

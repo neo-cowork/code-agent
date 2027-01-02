@@ -90,13 +90,10 @@ export interface ModelOnboardingModalProps {
 
 type StepStatus = 'idle' | 'probing' | 'saving' | 'error';
 
-function formatProviderError(
-  result: ProviderTestResult | DiscoverModelsResult | undefined,
-  fallback: string,
-  separator: string,
-): string {
-  if (!result?.error) return fallback;
-  return [result.error.message, result.error.suggestion].filter(Boolean).join(separator);
+function formatProviderError(result: ProviderTestResult, fallback: string) {
+  const { error } = result;
+  if (!error || (!error.message?.trim() && !error.suggestion?.trim())) return fallback;
+  return error;
 }
 
 function EngineIcon({ source }: { source: AgentEngineSourceDescriptor }) {
@@ -251,7 +248,8 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
   const [discoveredModels, setDiscoveredModels] = useState<OnboardingDiscoveredModel[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
   const [status, setStatus] = useState<StepStatus>('idle');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<string | NonNullable<ProviderTestResult['error']>>('');
+  const serviceDetails = useRef<HTMLDetailsElement>(null);
   // 连接器步点「去连接」只记意图；深链推迟到 onComplete 之后发（返工 10-12）
   const [pendingConnectorId, setPendingConnectorId] = useState<string | null>(null);
   const currentModelConfig = useAppStore((state) => state.modelConfig);
@@ -307,6 +305,15 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
   const visibleModels = route === 'subscription' ? subscriptionModels : discoveredModels;
   const isBusy = status === 'probing' || status === 'saving';
 
+  const serviceGuide: Record<string, string> = text.serviceGuide;
+  const compactWelcome = route === 'api';
+  const chooseCustom = (protocol: ModelProviderProtocol) => {
+    setSelectedProvider('custom');
+    setCustomProtocol(protocol);
+    setStatus('idle');
+    setMessage('');
+  };
+
   const chooseSubscriptionSource = (source: AgentEngineSourceDescriptor) => {
     if (!source.selectable || !source.kind) return;
     const models = sourceModels(source, engineCatalog);
@@ -349,7 +356,7 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
       );
       if (!testResult.success) {
         setStatus('error');
-        setMessage(formatProviderError(testResult, text.connectionFailedFallback, text.errorJoinSeparator));
+        setMessage(formatProviderError(testResult, text.connectionFailedFallback));
         return;
       }
 
@@ -493,7 +500,16 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
         <div className="flex w-full items-center justify-between gap-3">
           <div className={`text-xs ${status === 'error' ? 'text-badge-danger' : 'text-zinc-500'}`}>
             {isBusy ? <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" /> : null}
-            {message || (step === 'voiceHotkey'
+            {typeof message === 'object' ? (
+              <div role="alert" className="space-y-1 wrap-anywhere">
+                {message.message?.trim() && (
+                  <p><strong className="mr-2">{text.failureReason}</strong>{message.message}</p>
+                )}
+                {message.suggestion?.trim() && (
+                  <p><strong className="mr-2">{text.failureNextStep}</strong>{message.suggestion}</p>
+                )}
+              </div>
+            ) : message || (step === 'voiceHotkey'
               ? text.voiceHotkeyImmediateHint
               : step === 'connectors'
                 ? text.connectorsFootnote
@@ -587,18 +603,22 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
       <div className="min-h-[540px] space-y-5">
         {step === 'source' ? (
           <section
-            className="flex flex-col items-center gap-3 pt-2 text-center"
+            className={compactWelcome
+              ? 'flex flex-wrap items-center justify-center gap-3'
+              : 'flex flex-col items-center gap-3 pt-2 text-center'}
             data-testid="onboarding-welcome"
           >
             <PlanetSphere
               kind="earth"
-              size={76}
+              size={compactWelcome ? 44 : 76}
               spinSeconds={26}
               fx="none"
               glowColor="rgba(96,165,250,.18)"
             />
-            <h2 className="text-lg font-semibold text-zinc-100">{text.welcomeTitle}</h2>
-            <p className="max-w-md text-sm text-zinc-500">{text.welcomeSubtitle}</p>
+            <div className={compactWelcome ? 'min-w-0 flex-1' : 'max-w-md space-y-3'}>
+              <h2 className="text-lg font-semibold text-zinc-100">{text.welcomeTitle}</h2>
+              <p className="text-sm text-zinc-500">{text.welcomeSubtitle}</p>
+            </div>
           </section>
         ) : null}
         <div className="grid grid-cols-2 gap-2 text-xs text-zinc-400" data-testid="onboarding-stepper">
@@ -737,18 +757,19 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
               <section
                 id="onboarding-api-panel"
                 role="tabpanel"
-                className="space-y-4"
+                className="space-y-3"
                 data-testid="onboarding-api-source"
               >
                 <div>
-                  <h3 className="text-sm font-medium text-zinc-100">{text.apiHeading}</h3>
-                  <p className="mt-1 text-xs text-zinc-500">{text.apiHint}</p>
+                  <h3 className="text-sm font-medium text-zinc-100">{text.serviceHeading}</h3>
+                  <p className="mt-1 text-sm text-zinc-400">{text.serviceHint}</p>
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   {cards.map((card) => (
                     <button
                       key={card.id}
                       type="button"
+                      aria-pressed={selectedProvider === card.id}
                       onClick={() => {
                         setSelectedProvider(card.id);
                         setStatus('idle');
@@ -757,46 +778,34 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
                       className={`rounded-lg border px-3 py-2 text-left ${selectedProvider === card.id ? 'border-badge-info/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30'}`}
                     >
                       <span className="text-sm font-medium text-zinc-100">{card.name}</span>
-                      <span className="mt-0.5 block truncate text-xs text-zinc-500">{card.description}</span>
+                      <span className="mt-0.5 block text-xs text-zinc-400">{serviceGuide[card.id]}</span>
                     </button>
                   ))}
-                </div>
-                <div className="grid gap-2 sm:grid-cols-2">
                   {compatibilityOptions.map((option) => (
                     <button
                       key={option.id}
                       type="button"
                       data-api-compatibility={option.id}
-                      onClick={() => {
-                        setSelectedProvider('custom');
-                        setCustomProtocol(option.protocol);
-                        setStatus('idle');
-                        setMessage('');
-                      }}
-                      className={`rounded-lg border p-3 text-left ${isCustom && customProtocol === option.protocol ? 'border-badge-info/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30'}`}
+                      aria-pressed={isCustom && customProtocol === option.protocol}
+                      onClick={() => chooseCustom(option.protocol)}
+                      className={`rounded-lg border border-dashed px-3 py-2 text-left ${isCustom && customProtocol === option.protocol ? 'border-badge-info/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30'}`}
                     >
-                      <span className="text-sm font-medium text-zinc-100">{option.label}</span>
-                      <span className="mt-1 block text-xs text-zinc-500">{option.description}</span>
+                      <span className="text-sm font-medium text-zinc-100">{text.customGuide[option.id].title}</span>
+                      <span className="mt-0.5 block text-xs text-zinc-400">{text.customGuide[option.id].hint}</span>
                     </button>
                   ))}
                 </div>
-                <div className="grid gap-4 rounded-lg border border-zinc-800 bg-zinc-950/40 p-4 md:grid-cols-2">
+                <div className={`grid gap-4 ${isCustom ? 'md:grid-cols-2' : ''}`}>
+                  {isCustom && (
+                    <div>
+                      <label htmlFor="onboarding-address" className="mb-2 block text-sm text-zinc-200">{text.serviceAddress}</label>
+                      <Input id="onboarding-address" value={customBaseUrl} onChange={(event) => setCustomBaseUrl(event.target.value)} placeholder="https://example.com/v1" />
+                    </div>
+                  )}
                   <div>
-                    <h4 className="text-sm font-medium text-zinc-200">{selectedCard?.name || selectedProvider}</h4>
-                    <p className="mt-1 text-xs text-zinc-500">{selectedCard?.description}</p>
-                    {isCustom ? (
-                      <div className="mt-3">
-                        <label className="mb-2 block text-sm text-zinc-200">{text.baseUrlLabel}</label>
-                        <Input value={customBaseUrl} onChange={(event) => setCustomBaseUrl(event.target.value)} placeholder="https://example.com/v1" />
-                        <p className="mt-2 text-xs text-zinc-500">{text.baseUrlHint}</p>
-                      </div>
-                    ) : (
-                      <div className="mt-3 rounded border border-zinc-800 bg-zinc-900/50 px-3 py-2 font-mono text-[11px] text-zinc-500">{endpoint}</div>
-                    )}
-                  </div>
-                  <div>
-                    <label className="mb-2 block text-sm text-zinc-200">{text.keyFieldLabel}</label>
+                    <label htmlFor="onboarding-key" className="mb-2 block text-sm text-zinc-200">{text.keyFieldLabel}</label>
                     <Input
+                      id="onboarding-key"
                       type="password"
                       value={apiKey}
                       onChange={(event) => setApiKey(event.target.value)}
@@ -805,6 +814,49 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
                     />
                   </div>
                 </div>
+                <details ref={serviceDetails} className="rounded-lg border border-zinc-800 px-3 py-2 text-xs text-zinc-400">
+                  <summary className="cursor-pointer text-sm font-medium text-zinc-200">{text.serviceDetails}</summary>
+                  <div className="mt-3 space-y-3 wrap-anywhere">
+                    <div className="rounded-md bg-zinc-950/40 p-3">
+                      <h4 className="font-medium text-zinc-100">{selectedCard?.name}</h4>
+                      <p>{selectedCard?.description}</p>
+                      {endpoint && <p className="mt-1 font-mono">{endpoint}</p>}
+                      {isCustom && <p className="mt-1">{text.baseUrlHint}</p>}
+                    </div>
+                    <div>
+                      <h4 className="font-medium text-zinc-200">{text.apiHeading}</h4>
+                      <p>{text.apiHint}</p>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {compatibilityOptions.map((option) => (
+                        <div key={option.id}>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            aria-pressed={isCustom && customProtocol === option.protocol}
+                            onClick={() => {
+                              chooseCustom(option.protocol);
+                              if (serviceDetails.current) serviceDetails.current.open = true;
+                            }}
+                          >
+                            {option.label}
+                          </Button>
+                          <p className="mt-1">{option.description}</p>
+                        </div>
+                      ))}
+                    </div>
+                    <dl className="grid gap-3 sm:grid-cols-2">
+                      {cards.filter(card => card.id !== selectedProvider).map((card) => (
+                        <div key={card.id}>
+                          <dt className="font-medium text-zinc-200">{card.name}</dt>
+                          <dd>{card.description}</dd>
+                          <dd className="font-mono">{getProviderInfo(card.id)?.endpoint}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                </details>
               </section>
             )}
           </>
@@ -818,7 +870,9 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
                       source: selectedSource?.label || text.officialClientFallbackName,
                     })
                   : interpolate(text.apiModelVerifiedHint, {
-                      provider: selectedCard?.name || selectedProvider,
+                      provider: isCustom && selectedCompatibility
+                        ? text.customGuide[selectedCompatibility.id].title
+                        : selectedCard?.name || selectedProvider,
                     })}
               </p>
             </div>
@@ -843,13 +897,16 @@ export const ModelOnboardingModal: React.FC<ModelOnboardingModalProps> = ({ onCo
                     type="button"
                     onClick={() => setSelectedModel(model.id)}
                     data-onboarding-model={model.id}
-                    className={`rounded-lg border p-3 text-left ${selectedModel === model.id ? 'border-badge-info/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30'}`}
+                    aria-pressed={selectedModel === model.id}
+                    className={`rounded-lg border p-3 text-left wrap-anywhere ${selectedModel === model.id ? 'border-badge-info/60 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30'}`}
                   >
                     <span className="flex items-center gap-2 text-sm font-medium text-zinc-100">
                       {selectedModel === model.id ? <Check className="h-4 w-4 text-badge-info" /> : null}
                       {model.label}
                     </span>
-                    <span className="mt-1 block text-xs text-zinc-500">{model.id}</span>
+                    {model.label !== model.id && (
+                      <span className="mt-1 block text-xs text-zinc-400">{model.id}</span>
+                    )}
                   </button>
                 ))}
               </div>

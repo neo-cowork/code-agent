@@ -195,20 +195,30 @@ describe('LSP initialize that never answers (fault injection)', () => {
     h.warns.length = 0;
 
     const pending = initializeLSPManager(tempDir);
-    pending.catch(() => undefined);
+    const settled = pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => {
+        expect(snapshotLoopBreadcrumbs(0)).toMatchObject({ lsp_pending_requests: 1 });
+      });
+      await sleep(WINDOW_MS + 150);
+      h.warns.length = 0;
 
-    await sleep(WINDOW_MS * 4);
-    expect(getLSPManager()).not.toBeNull();
-    expect(h.warns).toEqual([]);
+      await sleep(WINDOW_MS * 4);
+      expect(getLSPManager()).not.toBeNull();
+      expect(h.warns).toEqual([]);
 
-    // 对照：同步阻塞 400ms，警告行里应带出 LSP 初始化中的工作区与挂起请求数
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
-    await sleep(WINDOW_MS * 2 + 100);
-    expect(h.warns).toHaveLength(1);
-    expect(h.warns[0].data).toMatchObject({ lsp_initializing_workspace: tempDir, lsp_pending_requests: 1 });
-    if (process.env.WATCHDOG_EVIDENCE_OUT) {
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync(process.env.WATCHDOG_EVIDENCE_OUT, `${JSON.stringify({ message: h.warns[0].message, ...h.warns[0].data })}\n`);
+      // 对照：同步阻塞 400ms，警告行里应带出 LSP 初始化中的工作区与挂起请求数
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+      await sleep(WINDOW_MS * 2 + 100);
+      expect(h.warns).toHaveLength(1);
+      expect(h.warns[0].data).toMatchObject({ lsp_initializing_workspace: tempDir, lsp_pending_requests: 1 });
+      if (process.env.WATCHDOG_EVIDENCE_OUT) {
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(process.env.WATCHDOG_EVIDENCE_OUT, `${JSON.stringify({ message: h.warns[0].message, ...h.warns[0].data })}\n`);
+      }
+    } finally {
+      await getLSPManager()?.shutdown();
+      await settled;
     }
   });
 });

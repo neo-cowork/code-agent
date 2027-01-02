@@ -1,0 +1,46 @@
+[
+  {
+    "paths": ["src/host/permissions", "src/host/security", "src/renderer/components/PermissionDialog"],
+    "flows": ["F01", "F02", "F03", "F05", "F06", "F07", "F14"]
+  },
+  {
+    "paths": ["src/host/tools/modules/connectors"],
+    "flows": ["F01", "F02", "F03", "F04"]
+  },
+  {
+    "paths": ["src/host/task", "src/host/services/commandCenter", "src/renderer/components/features/background"],
+    "flows": ["F08", "F10", "F09"]
+  },
+  {
+    "paths": ["src/host/loop", "src/host/session"],
+    "flows": ["F08", "F09", "F16"]
+  },
+  {
+    "paths": ["src/host/tools/vision", "src/renderer/components/workbench", "src/renderer/components/features/browser"],
+    "flows": ["F11", "F12"]
+  },
+  {
+    "paths": ["src/host/memory", "src/host/lightMemory", "src/host/tools/modules/lightMemory", "src/host/services/memory"],
+    "flows": ["F14", "F13"]
+  },
+  {
+    "paths": ["src/host/cron", "src/host/scheduler", "src/host/tools/modules/cron", "src/renderer/components/features/cron"],
+    "flows": ["F15"]
+  },
+  {
+    "paths": ["src/renderer/components/features/meetings"],
+    "flows": ["F13"]
+  },
+  {
+    "paths": ["src/renderer/components/onboarding"],
+    "flows": ["F18"]
+  },
+  {
+    "paths": ["src/renderer/i18n"],
+    "flows": ["F17", "F05", "F18"]
+  },
+  {
+    "paths": ["src/renderer/components/features/chat"],
+    "flows": ["F09", "F10", "F16", "F05"]
+  }
+]
