@@ -56,34 +56,34 @@ const logger = createLogger('SurfaceLiveStream');
 
 type LiveStreamStopReason = 'client_stop' | 'replaced' | 'watchdog_expiry';
 
-export interface ComputerWindowCaptureTarget {
+interface ComputerWindowCaptureTarget {
   pid?: number;
   windowId: number;
   appName?: string;
 }
 
-export interface ComputerWindowStreamFrame {
+interface ComputerWindowStreamFrame {
   base64: string;
   width: number;
   height: number;
   capturedAtMs: number;
 }
 
-export interface ComputerWindowStreamOptions {
+interface ComputerWindowStreamOptions {
   maxWidth: number;
   maxHeight: number;
   intervalMs: number;
 }
 
-export interface ComputerWindowStreamHandle {
+interface ComputerWindowStreamHandle {
   stop(): Promise<void>;
 }
 
 /**
  * Pluggable window-scoped desktop frame capture adapter.
- * Defaults to macOS `screencapture -l <windowId>` (with ScreenCaptureKit or test
- * doubles replaceable via `setComputerWindowStreamAdapter`) and returns null on
- * unsupported platforms such as Linux/CI.
+ * Defaults to macOS `screencapture -l <windowId>` (tests or native helpers
+ * inject custom implementations via the `SurfaceLiveStreamService` constructor)
+ * and returns null on unsupported platforms such as Linux/CI.
  */
 export interface ComputerWindowStreamAdapter {
   start(
@@ -143,7 +143,7 @@ function captureWindowJpegMacos(windowId: number, outputPath: string): Promise<B
   });
 }
 
-export function createMacosComputerWindowStreamAdapter(options: {
+function createMacosComputerWindowStreamAdapter(options: {
   platform?: NodeJS.Platform;
   capture?: (windowId: number, outputPath: string) => Promise<Buffer | null>;
   now?: () => number;
@@ -222,15 +222,7 @@ export function createMacosComputerWindowStreamAdapter(options: {
   };
 }
 
-let defaultComputerWindowStreamAdapter: ComputerWindowStreamAdapter = createMacosComputerWindowStreamAdapter();
-
-export function setComputerWindowStreamAdapter(adapter: ComputerWindowStreamAdapter): void {
-  defaultComputerWindowStreamAdapter = adapter;
-}
-
-export function resetComputerWindowStreamAdapterForTests(): void {
-  defaultComputerWindowStreamAdapter = createMacosComputerWindowStreamAdapter();
-}
+const defaultComputerWindowStreamAdapter: ComputerWindowStreamAdapter = createMacosComputerWindowStreamAdapter();
 
 interface ActiveBrowserStream {
   kind: 'browser';

@@ -51,7 +51,7 @@ export interface CuaPipSessionSnapshot {
   updatedAt: number;
 }
 
-export interface CuaPipStateMessage {
+interface CuaPipStateMessage {
   version: 1;
   kind: 'cua-pip-state';
   conversationId: string;
@@ -69,7 +69,7 @@ export interface CuaPipStateMessage {
   updatedAt: number;
 }
 
-export interface CuaPipCallInput {
+interface CuaPipCallInput {
   toolCallId: string;
   toolName: string;
   args: Record<string, unknown>;
@@ -78,19 +78,19 @@ export interface CuaPipCallInput {
   agentId?: string;
 }
 
-export interface CuaPipResultInput extends CuaPipCallInput {
+interface CuaPipResultInput extends CuaPipCallInput {
   output: string;
   structured?: unknown;
 }
 
-export interface CuaPipEndInput {
+interface CuaPipEndInput {
   conversationId: string;
   runId?: string;
   agentId?: string;
   state?: 'completed' | 'failed';
 }
 
-export interface CuaPipStreamController {
+interface CuaPipStreamController {
   start(request: {
     version: 1;
     conversationId: string;
@@ -186,7 +186,7 @@ function toStateMessage(snapshot: CuaPipSessionSnapshot): CuaPipStateMessage {
   };
 }
 
-export interface CuaPipBridge {
+interface CuaPipBridge {
   noteCall(input: CuaPipCallInput): void;
   recordResult(input: CuaPipResultInput): void;
   endSession(input: CuaPipEndInput): void;
@@ -194,7 +194,7 @@ export interface CuaPipBridge {
   reset(): void;
 }
 
-export function createCuaPipBridge(options: CuaPipBridgeOptions = {}): CuaPipBridge {
+function createCuaPipBridge(options: CuaPipBridgeOptions = {}): CuaPipBridge {
   const publish = options.publish ?? ((message: CuaPipStateMessage) => {
     broadcastToRenderer(IPC_CHANNELS.SURFACE_LIVE_FRAME, message);
   });

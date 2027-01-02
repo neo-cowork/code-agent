@@ -1,43 +1,42 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createCuaPipBridge,
-  type CuaPipStateMessage,
-  type CuaPipStreamController,
-} from '../../../../src/host/mcp/cuaPipBridge';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const published: Array<Record<string, unknown>> = [];
+const streamStart = vi.fn(async (_req: unknown) => ({ version: 1, surfaceSessionId: 's', streaming: true }));
+const streamStop = vi.fn(async (_id: string) => ({ version: 1, surfaceSessionId: 's', streaming: false }));
+
+vi.mock('../../../../src/host/platform/windowBridge', () => ({
+  broadcastToRenderer: (_channel: string, payload: Record<string, unknown>) => {
+    published.push(payload);
+  },
+}));
+
+vi.mock('../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService', () => ({
+  getSurfaceLiveStreamService: () => ({
+    start: streamStart,
+    stop: streamStop,
+  }),
+}));
 
 describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    published.length = 0;
+    streamStart.mockClear();
+    streamStop.mockClear();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  function setup(overrides: { idleTimeoutMs?: number } = {}) {
-    let clock = 1_700_000_000_000;
-    const published: CuaPipStateMessage[] = [];
-    const streamCalls: Array<{ op: 'start' | 'stop'; payload: unknown }> = [];
-    const controller: CuaPipStreamController = {
-      start: vi.fn(async (req) => {
-        streamCalls.push({ op: 'start', payload: req });
-      }),
-      stop: vi.fn(async (id) => {
-        streamCalls.push({ op: 'stop', payload: id });
-      }),
-    };
-    const bridge = createCuaPipBridge({
-      publish: (msg) => published.push(msg),
-      streamController: async () => controller,
-      now: () => {
-        clock += 10;
-        return clock;
-      },
-      idleTimeoutMs: overrides.idleTimeoutMs ?? 90_000,
-    });
-    return { bridge, published, streamCalls, controller };
+  async function loadBridge() {
+    return import('../../../../src/host/mcp/cuaPipBridge');
   }
 
   it('activates PiP on raw mcp__cua-driver__* calls without V2 surface session and starts window stream', async () => {
-    const { bridge, published, controller } = setup();
+    const bridge = await loadBridge();
 
-    bridge.recordResult({
+    bridge.recordCuaPipResult({
       toolCallId: 't1',
       toolName: 'list_apps',
       args: {},
@@ -50,7 +49,7 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
     // Discovery-only calls must NOT pop up PiP by themselves.
     expect(published).toHaveLength(0);
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't2',
       toolName: 'get_window_state',
       args: { pid: 412, window_id: 9001 },
@@ -60,7 +59,8 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
     });
 
     expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({
+    const first = published[0];
+    expect(first).toMatchObject({
       version: 1,
       kind: 'cua-pip-state',
       surface: 'computer',
@@ -73,21 +73,21 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
       bundleId: 'com.apple.Notes',
       state: 'running',
     });
-    expect(bridge.getActiveSession(published[0].surfaceSessionId)).toMatchObject({
+    const sessionId = String(first.surfaceSessionId);
+    expect(bridge.getActiveCuaPipSession(sessionId)).toMatchObject({
       pid: 412,
       windowId: 9001,
       appName: 'Notes',
     });
 
-    await Promise.resolve();
-    expect(controller.start).toHaveBeenCalledWith({
+    await vi.waitFor(() => expect(streamStart).toHaveBeenCalledWith({
       version: 1,
       conversationId: 'conv-1',
-      surfaceSessionId: published[0].surfaceSessionId,
-    });
+      surfaceSessionId: sessionId,
+    }));
 
     // Repeated call on the same window updates step summary without restarting stream.
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't3',
       toolName: 'type_text',
       args: { pid: 412, window_id: 9001, text: 'hello' },
@@ -95,15 +95,13 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
       runId: 'run-1',
     });
     await Promise.resolve();
-    expect(controller.start).toHaveBeenCalledTimes(1);
+    expect(streamStart).toHaveBeenCalledTimes(1);
     expect(published[1].stepSummary).toBeTruthy();
-
-    bridge.reset();
   });
 
-  it('skips PiP activation when conversationId is absent', () => {
-    const { bridge, published } = setup();
-    bridge.noteCall({
+  it('skips PiP activation when conversationId is absent', async () => {
+    const bridge = await loadBridge();
+    bridge.noteCuaPipCall({
       toolCallId: 't1',
       toolName: 'click',
       args: { pid: 100, window_id: 200, x: 10, y: 20 },
@@ -112,40 +110,37 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
   });
 
   it('retargets live stream when window_id changes and stops cleanly on end_session', async () => {
-    const { bridge, published, controller } = setup();
+    const bridge = await loadBridge();
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't1',
       toolName: 'get_window_state',
       args: { pid: 412, window_id: 101 },
       conversationId: 'conv-a',
       runId: 'run-a',
     });
-    await Promise.resolve();
-    const sessionId = published[0].surfaceSessionId;
-    expect(controller.start).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(streamStart).toHaveBeenCalledTimes(1));
+    const sessionId = String(published[0].surfaceSessionId);
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't2',
       toolName: 'get_window_state',
       args: { pid: 412, window_id: 202 },
       conversationId: 'conv-a',
       runId: 'run-a',
     });
-    await Promise.resolve();
-    expect(controller.start).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(streamStart).toHaveBeenCalledTimes(2));
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't3',
       toolName: 'end_session',
       args: {},
       conversationId: 'conv-a',
       runId: 'run-a',
     });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(streamStop).toHaveBeenCalledWith(sessionId));
 
-    expect(controller.stop).toHaveBeenCalledWith(sessionId);
-    expect(bridge.getActiveSession(sessionId)).toBeUndefined();
+    expect(bridge.getActiveCuaPipSession(sessionId)).toBeUndefined();
     expect(published.at(-1)).toMatchObject({
       surfaceSessionId: sessionId,
       state: 'completed',
@@ -153,9 +148,9 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
   });
 
   it('learns pid and window_id from launch_app structured result', async () => {
-    const { bridge, published, controller } = setup();
+    const bridge = await loadBridge();
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't1',
       toolName: 'launch_app',
       args: { name: 'Calculator' },
@@ -165,9 +160,9 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
     expect(published[0].appName).toBe('Calculator');
     expect(published[0].windowId).toBeUndefined();
     await Promise.resolve();
-    expect(controller.start).not.toHaveBeenCalled();
+    expect(streamStart).not.toHaveBeenCalled();
 
-    bridge.recordResult({
+    bridge.recordCuaPipResult({
       toolCallId: 't1',
       toolName: 'launch_app',
       args: { name: 'Calculator' },
@@ -176,62 +171,57 @@ describe('cuaPipBridge (default-path raw cua-driver PiP projection)', () => {
       conversationId: 'conv-calc',
       runId: 'run-calc',
     });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(streamStart).toHaveBeenCalledTimes(1));
     expect(published[1]).toMatchObject({
       appName: 'Calculator',
       pid: 777,
       windowId: 888,
     });
-    expect(controller.start).toHaveBeenCalledTimes(1);
-    bridge.reset();
   });
 
   it('auto-closes orphaned sessions after idle timeout', async () => {
     vi.useFakeTimers();
-    const { bridge, published, controller } = setup({ idleTimeoutMs: 5_000 });
+    const bridge = await loadBridge();
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't1',
       toolName: 'get_window_state',
       args: { pid: 55, window_id: 66 },
       conversationId: 'conv-idle',
       runId: 'run-idle',
     });
-    await Promise.resolve();
-    const sessionId = published[0].surfaceSessionId;
-    expect(bridge.getActiveSession(sessionId)).toBeDefined();
+    const sessionId = String(published[0].surfaceSessionId);
+    expect(bridge.getActiveCuaPipSession(sessionId)).toBeDefined();
 
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(bridge.getActiveSession(sessionId)).toBeUndefined();
-    expect(controller.stop).toHaveBeenCalledWith(sessionId);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(bridge.getActiveCuaPipSession(sessionId)).toBeUndefined();
+    expect(streamStop).toHaveBeenCalledWith(sessionId);
     expect(published.at(-1)?.state).toBe('completed');
   });
 
   it('closes previous run session when a new run starts in the same conversation', async () => {
-    const { bridge, published, controller } = setup();
+    const bridge = await loadBridge();
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't1',
       toolName: 'get_window_state',
       args: { pid: 10, window_id: 20 },
       conversationId: 'conv-1',
       runId: 'run-1',
     });
-    await Promise.resolve();
-    const firstId = published[0].surfaceSessionId;
+    await vi.waitFor(() => expect(streamStart).toHaveBeenCalledTimes(1));
+    const firstId = String(published[0].surfaceSessionId);
 
-    bridge.noteCall({
+    bridge.noteCuaPipCall({
       toolCallId: 't2',
       toolName: 'get_window_state',
       args: { pid: 10, window_id: 30 },
       conversationId: 'conv-1',
       runId: 'run-2',
     });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(streamStop).toHaveBeenCalledWith(firstId));
 
-    expect(controller.stop).toHaveBeenCalledWith(firstId);
-    expect(bridge.getActiveSession(firstId)).toBeUndefined();
+    expect(bridge.getActiveCuaPipSession(firstId)).toBeUndefined();
     expect(published.some((m) => m.surfaceSessionId === firstId && m.state === 'completed')).toBe(true);
-    bridge.reset();
   });
 });

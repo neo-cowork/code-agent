@@ -993,14 +993,7 @@ export class MCPClient extends EventEmitter {
         return refusedCuaCall({ toolCallId, serverName, toolName, error: overBudget, code: 'cua_budget_exceeded' });
       }
       noteCuaTakeoverCall({ toolCallId, toolName, args, lockScope: cuaSessionId, owner: typeof options === 'number' ? undefined : options.cuaTakeover });
-      noteCuaPipCall({
-        toolCallId,
-        toolName,
-        args,
-        conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId,
-        runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId,
-        agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId,
-      });
+      noteCuaPipCall({ toolCallId, toolName, args, conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId, runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId, agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId });
     }
 
     // 优先检查进程内服务器
@@ -1061,16 +1054,7 @@ export class MCPClient extends EventEmitter {
         recordCuaResult(toolName, args, result.output, result.metadata?.mcpStructuredContent);
       }
       if (serverName === CUA_DRIVER_SERVER_NAME && result.success) {
-        recordCuaPipResult({
-          toolCallId,
-          toolName,
-          args,
-          output: typeof result.output === 'string' ? result.output : '',
-          structured: result.metadata?.mcpStructuredContent,
-          conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId,
-          runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId,
-          agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId,
-        });
+        recordCuaPipResult({ toolCallId, toolName, args, output: typeof result.output === 'string' ? result.output : '', structured: result.metadata?.mcpStructuredContent, conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId, runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId, agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId });
       }
       // 失败侧对称采集：进灰度统计（分类见 cuaFailureStats）
       if (serverName === CUA_DRIVER_SERVER_NAME && !result.success && result.error) {

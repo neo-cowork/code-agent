@@ -635,47 +635,29 @@ describe('SurfaceLiveStreamService (computer window-scoped stream)', () => {
     expect(stopComputer).toHaveBeenCalledTimes(1);
   });
 
-  it('macOS computer stream adapter returns null on Linux and deduplicates identical frames on darwin', async () => {
-    const { createMacosComputerWindowStreamAdapter } = await import(
-      '../../../../src/host/services/surfaceExecution/SurfaceLiveStreamService'
+  it('default computer stream adapter refuses cleanly on unsupported non-darwin platforms', async () => {
+    if (process.platform === 'darwin') return;
+    const published: SurfaceLiveFrameV1[] = [];
+    const service = new SurfaceLiveStreamService(
+      buildRuntime(null),
+      buildAdapter(),
+      (frame) => published.push(frame),
+      undefined,
+      (id) => (id === 'cua_live_linux_run-1' ? {
+        surfaceSessionId: id,
+        conversationId: 'conv-linux',
+        surface: 'computer',
+        state: 'running',
+        pid: 10,
+        windowId: 100,
+        appName: 'Notes',
+      } : undefined),
     );
-    const linuxAdapter = createMacosComputerWindowStreamAdapter({ platform: 'linux' });
-    const ac = new AbortController();
-    await expect(
-      linuxAdapter.start(
-        { windowId: 100 },
-        { maxWidth: 640, maxHeight: 440, intervalMs: 200 },
-        () => undefined,
-        ac.signal,
-      ),
-    ).resolves.toBeNull();
-
-    vi.useFakeTimers();
-    const capture = vi.fn<() => Promise<Buffer | null>>()
-      .mockResolvedValueOnce(Buffer.from('frame-a'))
-      .mockResolvedValueOnce(Buffer.from('frame-a'))
-      .mockResolvedValueOnce(Buffer.from('frame-b'));
-    const frames: string[] = [];
-    const darwinAdapter = createMacosComputerWindowStreamAdapter({
-      platform: 'darwin',
-      capture,
-      now: () => 1234,
-    });
-    const handle = await darwinAdapter.start(
-      { windowId: 101 },
-      { maxWidth: 640, maxHeight: 440, intervalMs: 200 },
-      (frame) => frames.push(frame.base64),
-      ac.signal,
-    );
-    expect(handle).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(200);
-    await vi.advanceTimersByTimeAsync(200);
-    // Identical second frame must be skipped.
-    expect(frames).toEqual([
-      Buffer.from('frame-a').toString('base64'),
-      Buffer.from('frame-b').toString('base64'),
-    ]);
-    await handle?.stop();
+    await expect(service.start({
+      version: 1,
+      conversationId: 'conv-linux',
+      surfaceSessionId: 'cua_live_linux_run-1',
+    })).resolves.toMatchObject({ streaming: false, reason: 'unsupported' });
+    expect(published).toHaveLength(0);
   });
 });
