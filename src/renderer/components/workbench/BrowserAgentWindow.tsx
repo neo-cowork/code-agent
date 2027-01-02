@@ -2,10 +2,11 @@ import { DemoRecordingBar } from './DemoRecordingBar';
 import { useBrowserEndedFrame, useBrowserScene } from './browserEndedSession';
 import { BrowserPageOverflowHint } from './BrowserPageOverflowHint';
 import { resolveBrowserEmptyText } from './browserAgentWindowEmptyText';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Crosshair,
   ExternalLink,
   Loader2,
   MessageSquarePlus,
@@ -13,12 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
+import { useWorkbenchFocusStore } from '../../stores/workbenchFocusStore';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useI18n } from '../../hooks/useI18n';
 import { useLiveAgentPointer } from '../../hooks/useLiveAgentPointer';
 import { useSurfaceLiveFrames } from '../../hooks/useSurfaceLiveFrames';
 import { useSessionStore } from '../../stores/sessionStore';
-import { useAppshotsStore } from '../../stores/appshotsStore';
 import {
   isEndedSurfaceSessionV1,
   selectActiveBrowserSurfaceSessionV1,
@@ -33,6 +34,18 @@ import { Button, GhostButton, IconButton, Input } from '../primitives';
 import { ConfirmDialog } from '../composites/ConfirmDialog';
 import { AgentPointerOverlay } from './AgentPointerOverlay';
 import { BrowserAgentWindowOverflowMenu } from './BrowserAgentWindowOverflowMenu';
+import { BrowserTabStrip } from './BrowserTabStrip';
+import { BrowserDeviceViewportBar } from './BrowserDeviceViewportBar';
+import { BrowserStageSurface } from './BrowserStageSurface';
+import { BrowserAgentControlStrip } from './BrowserAgentControlStrip';
+import { BrowserElementInspectorOverlay } from './BrowserElementInspectorOverlay';
+import { BrowserAnnotateBanner, BrowserPinOverlay } from './BrowserAnnotateBannerAndPins';
+import { useBrowserAnnotateController } from './browserAnnotateController';
+import {
+  resolvePresetViewportPlan,
+  type BrowserViewportPresetId,
+} from './browserViewportPresets';
+import { controlUserBrowserTab } from './browserWorkbenchActions';
 import {
   closeUserBrowserLinkRun,
   controlUserBrowserHistory,
@@ -45,6 +58,7 @@ import { BrowserHumanTakeoverBar } from './BrowserHumanTakeoverBar';
 import { BrowserKeptResultBar } from './BrowserKeptResultBar';
 import { BrowserWindowRestrictionNotice } from './BrowserWindowRestrictionNotice';
 import { BROWSER_STAGE_VIEWPORT } from '@shared/constants';
+import type { ManagedBrowserTabSnapshot } from '@shared/contract/desktop';
 import { resolveStageFollowPlan } from '@shared/utils/browserStageViewportFollow';
 import { normalizeBrowserAddressInput } from '../../utils/browserAddressBar';
 import { formatAddressBarDisplay, extractBrowserHostname, isBrowserErrorPageState } from '../../utils/browserAddressDisplay';
@@ -56,12 +70,6 @@ import {
   type BrowserNavigationPending,
 } from '../../utils/browserNavigationPending';
 import { resolveBrowserToolbarState } from '../../utils/browserToolbarState';
-import {
-  buildBrowserAnnotationCapture,
-  buildBrowserAnnotationMessageText,
-  stampPinsOnScreenshot,
-  type BrowserAnnotationPin,
-} from '../../utils/browserAnnotation';
 import { openExternalLink } from '../../utils/platform';
 import { endedBrowserLabel } from '../features/surfaceExecution/surfaceExecutionPresentation';
 
@@ -163,18 +171,16 @@ export const BrowserAgentWindow: React.FC = () => {
   const agentSessionId = agentSurface?.session.sessionId ?? null;
   const agentSurfaceState = agentSurface?.session.state ?? null;
   const addressInputDisabled = !ownedByCurrentSession || !currentSessionId;
+  const workbenchFocused = useWorkbenchFocusStore((state) => state.workbenchFocused);
+  const setWorkbenchFocused = useWorkbenchFocusStore((state) => state.setWorkbenchFocused);
   const [addressDraft, setAddressDraft] = useState('');
   const [addressEditing, setAddressEditing] = useState(false);
   const [addressInvalid, setAddressInvalid] = useState(false);
   const [pendingInterruptUrl, setPendingInterruptUrl] = useState<string | null>(null);
   const [navigationPending, setNavigationPending] = useState<BrowserNavigationPending | null>(null);
   const [toolbarBusy, setToolbarBusy] = useState<'back' | 'forward' | 'reload' | null>(null);
-  const [annotateMode, setAnnotateMode] = useState(false);
-  const [pins, setPins] = useState<BrowserAnnotationPin[]>([]);
-  const [activePinId, setActivePinId] = useState<string | null>(null);
-  const [pinDraft, setPinDraft] = useState('');
-  const [annotateError, setAnnotateError] = useState<string | null>(null);
-  const [annotateSending, setAnnotateSending] = useState(false);
+  const [tabActionBusy, setTabActionBusy] = useState(false);
+  const [viewportPreset, setViewportPreset] = useState<BrowserViewportPresetId>('auto');
   const [cookieImportNotice, setCookieImportNotice] = useState<{
     message: string;
     kind: 'success' | 'error';
@@ -273,41 +279,53 @@ export const BrowserAgentWindow: React.FC = () => {
 
   // Publishing a viewport can create a user browser link. History must never open one.
   const canPushViewport = ownedByCurrentSession && !terminalSurfaceSession && selectedSurface?.source === 'live';
-  // R4：ResizeObserver 去抖上报 stage CSS → setViewport + 帧采集 max 尺寸
+
+  const applyViewportPlan = useCallback((
+    plan: {
+      viewport: { width: number; height: number };
+      capture: { maxWidth: number; maxHeight: number; quality: number };
+    } | null,
+    forcePush = false,
+  ) => {
+    if (!plan) return;
+    const planKey = `${plan.viewport.width}x${plan.viewport.height}@${plan.capture.maxWidth}x${plan.capture.maxHeight}`;
+    if (stageFollowPlanKeyRef.current !== planKey) {
+      stageFollowPlanKeyRef.current = planKey;
+      setStageFollow(plan);
+    }
+    // 会话可能晚于 stage 量测就绪：单独按「会话+视口」去重推送，避免 key 已锁死零上报
+    if (currentSessionId && browserSurfaceSessionId && (canPushViewport || forcePush)) {
+      const pushKey = `${currentSessionId}:${browserSurfaceSessionId}:${plan.viewport.width}x${plan.viewport.height}`;
+      if (forcePush || stageViewportPushedKeyRef.current !== pushKey) {
+        stageViewportPushedKeyRef.current = pushKey;
+        void setUserBrowserViewport({
+          conversationId: currentSessionId,
+          workspace: workingDirectory ?? '',
+          width: plan.viewport.width,
+          height: plan.viewport.height,
+        }).catch(() => undefined);
+      }
+    }
+  }, [browserSurfaceSessionId, canPushViewport, currentSessionId, workingDirectory]);
+
+  // R4 + Workbench 2.0: Auto preset follows ResizeObserver; fixed presets push explicit device dimensions.
   useEffect(() => {
+    const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+      ? window.devicePixelRatio
+      : 1;
+    if (viewportPreset !== 'auto') {
+      const presetPlan = resolvePresetViewportPlan(viewportPreset, null, dpr);
+      applyViewportPlan(presetPlan, true);
+      return undefined;
+    }
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const publish = (width: number, height: number) => {
-      const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
-        ? window.devicePixelRatio
-        : 1;
-      const plan = resolveStageFollowPlan({ width, height }, dpr);
-      if (!plan) return;
-      const planKey = `${plan.viewport.width}x${plan.viewport.height}@${plan.capture.maxWidth}x${plan.capture.maxHeight}`;
-      if (stageFollowPlanKeyRef.current !== planKey) {
-        stageFollowPlanKeyRef.current = planKey;
-        setStageFollow(plan);
-      }
-      // 会话可能晚于 stage 量测就绪：单独按「会话+视口」去重推送，避免 key 已锁死零上报
-      if (currentSessionId && browserSurfaceSessionId && canPushViewport) {
-        const pushKey = `${currentSessionId}:${browserSurfaceSessionId}:${plan.viewport.width}x${plan.viewport.height}`;
-        if (stageViewportPushedKeyRef.current !== pushKey) {
-          stageViewportPushedKeyRef.current = pushKey;
-          void setUserBrowserViewport({
-            conversationId: currentSessionId,
-            workspace: workingDirectory ?? '',
-            width: plan.viewport.width,
-            height: plan.viewport.height,
-          }).catch(() => undefined);
-        }
-      }
-    };
     const schedule = () => {
       const rect = el.getBoundingClientRect();
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        publish(rect.width, rect.height);
+        applyViewportPlan(resolveStageFollowPlan({ width: rect.width, height: rect.height }, dpr));
       }, BROWSER_STAGE_VIEWPORT.DEBOUNCE_MS);
     };
     const observer = new ResizeObserver(() => schedule());
@@ -318,10 +336,8 @@ export const BrowserAgentWindow: React.FC = () => {
       if (timer) clearTimeout(timer);
     };
   }, [
-    browserSurfaceSessionId,
-    currentSessionId,
-    canPushViewport,
-    workingDirectory,
+    applyViewportPlan,
+    viewportPreset,
     // 面板可见时再挂 observer；折叠时 stage 可能 0 尺寸
     activeWorkbenchTab,
     workbenchCollapsed,
@@ -339,6 +355,37 @@ export const BrowserAgentWindow: React.FC = () => {
     maxHeight: stageFollow?.capture.maxHeight ?? null,
   });
 
+  const resolvedViewport = useMemo(() => {
+    const width = stageFollow?.viewport.width
+      ?? liveStream.frame?.width
+      ?? managedSession.viewport?.width
+      ?? null;
+    const height = stageFollow?.viewport.height
+      ?? liveStream.frame?.height
+      ?? managedSession.viewport?.height
+      ?? null;
+    return width && height ? { width, height } : null;
+  }, [
+    liveStream.frame?.height,
+    liveStream.frame?.width,
+    managedSession.viewport?.height,
+    managedSession.viewport?.width,
+    stageFollow?.viewport.height,
+    stageFollow?.viewport.width,
+  ]);
+
+  const annotate = useBrowserAnnotateController({
+    conversationId: currentSessionId,
+    workspace: workingDirectory,
+    activeUrl,
+    activeTitle,
+    frameDataUrl: liveStream.frame?.dataUrl || terminalFrameDataUrl || null,
+    viewport: resolvedViewport,
+    language,
+    copy,
+  });
+  const { annotateMode, exitAnnotateMode } = annotate;
+
   const stageInput = useBrowserStageUserInput({
     conversationId: currentSessionId,
     workspace: workingDirectory,
@@ -346,17 +393,60 @@ export const BrowserAgentWindow: React.FC = () => {
     annotateMode,
     ready: Boolean(liveStream.frame && browserSurfaceSessionId && !terminalSurfaceSession),
     agentSurfaceBusy: agentSurfaceBusy && agentSurfaceState !== 'waiting_human',
-    contentWidth: stageFollow?.viewport.width
-      ?? liveStream.frame?.width
-      ?? managedSession.viewport?.width
-      ?? null,
-    contentHeight: stageFollow?.viewport.height
-      ?? liveStream.frame?.height
-      ?? managedSession.viewport?.height
-      ?? null,
+    contentWidth: resolvedViewport?.width ?? null,
+    contentHeight: resolvedViewport?.height ?? null,
     surfaceSessionId: agentSessionId,
     agentSurfaceState,
   });
+
+  const managedTabs = useMemo<ManagedBrowserTabSnapshot[]>(() => {
+    if (browserSession.managedTabIsOther) return [];
+    const baseTabs = browserSession.tabs && browserSession.tabs.length > 0
+      ? browserSession.tabs
+      : managedSession.tabs && managedSession.tabs.length > 0
+        ? managedSession.tabs
+        : managedSession.activeTab
+          ? [{ ...managedSession.activeTab, active: true }]
+          : [];
+    const agentTabRef = agentSurface?.session.activeTarget?.kind === 'browser'
+      ? agentSurface.session.activeTarget.tabRef
+      : null;
+    return baseTabs.map((tab) => {
+      const isActive = tab.active ?? (managedSession.activeTab?.id === tab.id);
+      const isAgentTab = Boolean(tab.agentControlled)
+        || (agentSurfaceBusy && (agentTabRef ? agentTabRef === tab.id : isActive));
+      return {
+        ...tab,
+        active: isActive,
+        agentControlled: isAgentTab,
+      };
+    });
+  }, [
+    agentSurface?.session.activeTarget,
+    agentSurfaceBusy,
+    browserSession.managedTabIsOther,
+    browserSession.tabs,
+    managedSession.activeTab,
+    managedSession.tabs,
+  ]);
+
+  const handleTabAction = useCallback(async (action: 'new' | 'switch' | 'close', tabId?: string) => {
+    if (!currentSessionId || !ownedByCurrentSession) return;
+    setTabActionBusy(true);
+    try {
+      await controlUserBrowserTab({
+        conversationId: currentSessionId,
+        workspace: workingDirectory ?? '',
+        action,
+        ...(tabId ? { tabId } : {}),
+      });
+      await browserSession.refresh();
+    } catch {
+      // Tab action failure keeps current view stable.
+    } finally {
+      setTabActionBusy(false);
+    }
+  }, [browserSession, currentSessionId, ownedByCurrentSession, workingDirectory]);
 
   const [primaryRepair, ...secondaryRepairs] = ownedByCurrentSession
     ? browserSession.repairActions
@@ -395,109 +485,6 @@ export const BrowserAgentWindow: React.FC = () => {
     openExternalLink(activeUrl);
   }, [activeUrl]);
 
-  const exitAnnotateMode = useCallback(() => {
-    setAnnotateMode(false);
-    setPins([]);
-    setActivePinId(null);
-    setPinDraft('');
-    setAnnotateError(null);
-    setAnnotateSending(false);
-  }, []);
-
-  const handleStageClickForAnnotate = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (!annotateMode) return;
-    const target = event.currentTarget;
-    const rect = target.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const xPercent = ((event.clientX - rect.left) / rect.width) * 100;
-    const yPercent = ((event.clientY - rect.top) / rect.height) * 100;
-    const nextIndex = pins.length === 0 ? 1 : Math.max(...pins.map((p) => p.index)) + 1;
-    const id = `pin-${Date.now().toString(36)}-${nextIndex}`;
-    const pin: BrowserAnnotationPin = {
-      id,
-      xPercent: Math.min(100, Math.max(0, xPercent)),
-      yPercent: Math.min(100, Math.max(0, yPercent)),
-      comment: '',
-      index: nextIndex,
-    };
-    setPins((prev) => [...prev, pin]);
-    setActivePinId(id);
-    setPinDraft('');
-    setAnnotateError(null);
-  }, [annotateMode, pins]);
-
-  const saveActivePinComment = useCallback(() => {
-    if (!activePinId) return;
-    setPins((prev) => prev.map((pin) => (
-      pin.id === activePinId ? { ...pin, comment: pinDraft.trim() } : pin
-    )));
-  }, [activePinId, pinDraft]);
-
-  const deleteActivePin = useCallback(() => {
-    if (!activePinId) return;
-    setPins((prev) => prev.filter((pin) => pin.id !== activePinId));
-    setActivePinId(null);
-    setPinDraft('');
-  }, [activePinId]);
-
-  const handleSendAnnotations = useCallback(async () => {
-    if (pins.length === 0) {
-      setAnnotateError(copy.annotateEmptyPins);
-      return;
-    }
-    const frameDataUrl = liveStream.frame?.dataUrl || terminalFrameDataUrl;
-    if (!frameDataUrl) {
-      setAnnotateError(copy.annotateNeedFrame);
-      return;
-    }
-    setAnnotateSending(true);
-    setAnnotateError(null);
-    try {
-      saveActivePinComment();
-      const pinsToSend = pins.map((pin) => (
-        pin.id === activePinId ? { ...pin, comment: pinDraft.trim() } : pin
-      ));
-      const stamped = await stampPinsOnScreenshot(frameDataUrl, pinsToSend);
-      const capture = buildBrowserAnnotationCapture({
-        pins: pinsToSend,
-        screenshotDataUrl: stamped,
-        pageUrl: activeUrl,
-        pageTitle: activeTitle,
-        language,
-      });
-      const messageText = buildBrowserAnnotationMessageText({
-        pins: pinsToSend,
-        pageUrl: activeUrl,
-        pageTitle: activeTitle,
-        language,
-      });
-      useAppshotsStore.getState().setPending(capture, currentSessionId);
-      // 注入 composer 文本并触发提交（ChatInput 监听 browser-annotation:submit，走 appshot 主路径）。
-      window.dispatchEvent(new CustomEvent('browser-annotation:submit', {
-        detail: { text: messageText },
-      }));
-      exitAnnotateMode();
-    } catch (error) {
-      setAnnotateError(error instanceof Error ? error.message : copy.navigationFailedGeneric);
-      setAnnotateSending(false);
-    }
-  }, [
-    activePinId,
-    activeTitle,
-    activeUrl,
-    copy.annotateEmptyPins,
-    copy.annotateNeedFrame,
-    copy.navigationFailedGeneric,
-    currentSessionId,
-    exitAnnotateMode,
-    language,
-    liveStream.frame?.dataUrl,
-    pinDraft,
-    pins,
-    saveActivePinComment,
-    terminalFrameDataUrl,
-  ]);
-
   const addressDisplayValue = formatAddressBarDisplay({
     raw: addressDraft,
     focused: addressEditing || Boolean(navigationPending),
@@ -523,37 +510,159 @@ export const BrowserAgentWindow: React.FC = () => {
     running,
     activeUrl,
   });
+  const stageFallbackContent = isNavPending && !liveStream.frame ? (
+    <div
+      data-testid="browser-agent-window-nav-pending"
+      className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-badge-info" />
+      <div className="text-xs text-zinc-300">{copy.navigatingStatus}</div>
+      <div className="max-w-[320px] truncate text-[11px] text-zinc-500" title={navigationPending?.url}>
+        {navigationPending?.url}
+      </div>
+    </div>
+  ) : isBrowserErrorPage ? (
+    <div
+      data-testid="browser-agent-window-connection-error"
+      className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
+    >
+      <div className="text-sm font-medium text-zinc-200">{copy.localConnectionFailedTitle}</div>
+      <div className="max-w-xs text-xs leading-5 text-zinc-400">{copy.localConnectionFailedHint}</div>
+      {toolbar.reloadEnabled && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          loading={toolbarBusy === 'reload'}
+          onClick={() => void runHistoryAction('reload')}
+          data-testid="browser-agent-window-connection-retry"
+        >
+          {copy.localConnectionRetry}
+        </Button>
+      )}
+    </div>
+  ) : terminalSurfaceSession && terminalFrameDataUrl ? (
+    // 终态留影：停流前移交进 store 的最后一帧，置灰 +「已结束」角标。
+    <div data-testid="browser-agent-window-terminal" className="relative h-full w-full">
+      <img
+        data-testid="browser-agent-window-terminal-frame"
+        src={terminalFrameDataUrl}
+        alt={surfaceCopy.terminal.frameAlt}
+        draggable={false}
+        onDragStart={(event) => event.preventDefault()}
+        className="h-full w-full object-contain select-none grayscale opacity-60"
+        style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
+      />
+      <span
+        data-testid="browser-agent-window-ended-badge"
+        className="absolute right-2 top-2 rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
+      >
+        {surfaceCopy.terminal.badge}
+      </span>
+    </div>
+  ) : terminalSurfaceSession ? (
+    // 终态无留影帧（如 reload 后）：摘要卡兜底，不回「还没有打开页面」空态谎言。
+    <div
+      data-testid="browser-agent-window-terminal-summary"
+      className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
+    >
+      <span
+        data-testid="browser-agent-window-ended-badge"
+        className="rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
+      >
+        {surfaceCopy.terminal.badge}
+        {endedOutcome && endedOutcome !== surfaceCopy.terminal.badge && ` · ${endedOutcome}`}
+      </span>
+      <div className="max-w-[320px] truncate text-xs text-zinc-300">
+        {terminalBrowserTarget?.title || surfaceCopy.terminal.untitled}
+      </div>
+      {terminalBrowserTarget?.origin && (
+        <div className="max-w-[320px] truncate text-[11px] text-zinc-500">
+          {terminalBrowserTarget.origin}
+        </div>
+      )}
+      <div className="text-[11px] text-zinc-600">
+        {formatSurfaceExecutionCopy(surfaceCopy.terminal.duration, {
+          time: formatTerminalDuration(
+            terminalSurfaceSession.session.startedAt,
+            terminalSurfaceSession.updatedAt,
+            surfaceCopy.terminal,
+          ),
+        })}
+      </div>
+    </div>
+  ) : (
+    <div
+      data-testid="browser-agent-window-empty"
+      className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+    >
+      <div className="text-xs text-zinc-400">{emptyText.title}</div>
+      <div className="max-w-[320px] text-[11px] leading-relaxed text-zinc-600">{emptyText.hint}</div>
+      {browserSession.actionError && (
+        <div className="text-[11px] leading-relaxed text-badge-danger">
+          {browserSession.actionError}
+        </div>
+      )}
+      {primaryRepair && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <Button
+            variant="primary"
+            size="sm"
+            loading={browserSession.busyActionKind === primaryRepair.kind}
+            onClick={() => void browserSession.runRepairAction(primaryRepair)}
+            data-testid={`browser-agent-window-repair-${primaryRepair.kind}`}
+          >
+            {primaryRepair.label}
+          </Button>
+          {secondaryRepairs.map((action) => (
+            <GhostButton
+              key={action.kind}
+              size="sm"
+              loading={browserSession.busyActionKind === action.kind}
+              onClick={() => void browserSession.runRepairAction(action)}
+              data-testid={`browser-agent-window-repair-${action.kind}`}
+            >
+              {action.label}
+            </GhostButton>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const stageVisible = activeWorkbenchTab === 'browser' && !workbenchCollapsed;
+  const activeStageFrame = !isNavPending && !isBrowserErrorPage && !terminalSurfaceSession
+    ? liveStream.frame
+    : null;
+
   return (
     <div
       data-testid="workbench-browser-view"
       className="flex h-full min-h-0 flex-col bg-zinc-950"
     >
       {annotateMode && (
-        <div
-          data-testid="browser-agent-window-annotate-banner"
-          className="flex shrink-0 items-center gap-2 border-b border-badge-info/20 bg-sky-500/10 px-2.5 py-1.5"
-        >
-          <span className="min-w-0 flex-1 truncate text-xs text-badge-info">
-            {formatSurfaceExecutionCopy(copy.annotateBanner, { host: annotateHostLabel })}
-          </span>
-          <Button
-            variant="primary"
-            size="sm"
-            loading={annotateSending}
-            disabled={pins.length === 0 || annotateSending}
-            onClick={() => void handleSendAnnotations()}
-            data-testid="browser-agent-window-annotate-send"
-          >
-            {formatSurfaceExecutionCopy(copy.annotateSend, { count: pins.length })}
-          </Button>
-          <GhostButton
-            size="sm"
-            onClick={exitAnnotateMode}
-            data-testid="browser-agent-window-annotate-exit"
-          >
-            {copy.annotateExit}
-          </GhostButton>
-        </div>
+        <BrowserAnnotateBanner
+          toolMode={annotate.toolMode}
+          hostLabel={annotateHostLabel}
+          pinCount={annotate.pins.length}
+          sending={annotate.annotateSending}
+          copy={copy}
+          onSwitchMode={annotate.switchToolMode}
+          onSendPins={() => void annotate.handleSendPins()}
+          onExit={exitAnnotateMode}
+        />
+      )}
+
+      {!terminalSurfaceSession && ownedByCurrentSession && (running || managedTabs.length > 0) && (
+        <BrowserTabStrip
+          tabs={managedTabs}
+          copy={copy}
+          disabled={!ownedByCurrentSession || !currentSessionId}
+          busyTabAction={tabActionBusy}
+          onNewTab={() => void handleTabAction('new')}
+          onSwitchTab={(tabId) => void handleTabAction('switch', tabId)}
+          onCloseTab={(tabId) => void handleTabAction('close', tabId)}
+        />
       )}
 
       <div
@@ -647,15 +756,21 @@ export const BrowserAgentWindow: React.FC = () => {
           )}
         </div>
         <IconButton
+          icon={<Crosshair className="h-3.5 w-3.5" />}
+          aria-label={copy.annotateModeElement}
+          variant="default"
+          size="sm"
+          disabled={!toolbar.annotateEnabled}
+          onClick={() => annotate.enterAnnotateMode('element')}
+          data-testid="browser-agent-window-inspect-element"
+        />
+        <IconButton
           icon={<MessageSquarePlus className="h-3.5 w-3.5" />}
           aria-label={copy.annotate}
           variant="default"
           size="sm"
           disabled={!toolbar.annotateEnabled || annotateMode}
-          onClick={() => {
-            setAnnotateMode(true);
-            setAnnotateError(null);
-          }}
+          onClick={() => annotate.enterAnnotateMode('pin')}
           data-testid="browser-agent-window-annotate"
         />
         <IconButton
@@ -674,6 +789,18 @@ export const BrowserAgentWindow: React.FC = () => {
           onImportNotice={(message, kind) => setCookieImportNotice({ message, kind })}
         />
       </div>
+
+      {!terminalSurfaceSession && (
+        <BrowserDeviceViewportBar
+          activePreset={viewportPreset}
+          onSelectPreset={setViewportPreset}
+          fullView={workbenchFocused}
+          onToggleFullView={() => setWorkbenchFocused(!workbenchFocused)}
+          disabled={!ownedByCurrentSession}
+          copy={copy}
+        />
+      )}
+
       {restriction && <BrowserWindowRestrictionNotice {...restriction} />}
       {currentSessionId && ownedByCurrentSession && <DemoRecordingBar key={currentSessionId} conversationId={currentSessionId} running={running} afterInputs={stageInput.afterInputs} />}
       {cookieImportNotice && (
@@ -708,10 +835,10 @@ export const BrowserAgentWindow: React.FC = () => {
         role={annotateMode ? 'button' : stageInput.interactive ? 'application' : undefined}
         tabIndex={annotateMode || stageInput.interactive ? 0 : undefined}
         aria-label={annotateMode ? copy.annotate : stageInput.interactive ? copy.liveInteract : undefined}
-        onClick={annotateMode ? handleStageClickForAnnotate : stageInput.onStageClick}
-        onPointerDown={annotateMode ? undefined : stageInput.onStagePointerDown}
-        onPointerMove={annotateMode ? undefined : stageInput.onStagePointerMove}
-        onPointerUp={annotateMode ? undefined : stageInput.onStagePointerUp}
+        onClick={annotateMode ? annotate.handleStageClick : stageInput.onStageClick}
+        onPointerDown={annotateMode ? annotate.handleStagePointerDown : stageInput.onStagePointerDown}
+        onPointerMove={annotateMode ? annotate.handleStagePointerMove : stageInput.onStagePointerMove}
+        onPointerUp={annotateMode ? annotate.handleStagePointerUp : stageInput.onStagePointerUp}
         onPointerCancel={annotateMode ? undefined : stageInput.onStagePointerCancel}
         onWheel={annotateMode ? undefined : stageInput.onStageWheel}
         onKeyDown={annotateMode
@@ -727,232 +854,89 @@ export const BrowserAgentWindow: React.FC = () => {
         }}
         onBlur={() => stageInput.setStageFocused(false)}
       >
-        {isNavPending && !liveStream.frame ? (
-          <div
-            data-testid="browser-agent-window-nav-pending"
-            className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
-          >
-            <Loader2 className="h-5 w-5 animate-spin text-badge-info" />
-            <div className="text-xs text-zinc-300">{copy.navigatingStatus}</div>
-            <div className="max-w-[320px] truncate text-[11px] text-zinc-500" title={navigationPending?.url}>
-              {navigationPending?.url}
-            </div>
-          </div>
-        ) : isBrowserErrorPage ? (
-          <div
-            data-testid="browser-agent-window-connection-error"
-            className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
-          >
-            <div className="text-sm font-medium text-zinc-200">{copy.localConnectionFailedTitle}</div>
-            <div className="max-w-xs text-xs leading-5 text-zinc-400">{copy.localConnectionFailedHint}</div>
-            {toolbar.reloadEnabled && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={toolbarBusy === 'reload'}
-                onClick={() => void runHistoryAction('reload')}
-                data-testid="browser-agent-window-connection-retry"
-              >
-                {copy.localConnectionRetry}
-              </Button>
-            )}
-          </div>
-        ) : liveStream.frame && !terminalSurfaceSession ? (
-          <img
-            data-testid="browser-agent-window-frame"
-            src={liveStream.frame.dataUrl}
-            alt={copy.livePicture}
-            draggable={false}
-            onDragStart={(event) => event.preventDefault()}
-            className="h-full w-full object-contain select-none"
-            style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
+        <BrowserStageSurface
+          backend="screencast"
+          stageRef={stageRef}
+          visible={stageVisible}
+          frame={activeStageFrame}
+          livePictureAlt={copy.livePicture}
+          fallbackContent={stageFallbackContent}
+        >
+          <BrowserKeptResultBar
+            conversationId={currentSessionId}
+            workspace={workingDirectory}
+            turnActive={agentSurfaceBusy}
+            pageRunning={managedSession.running}
           />
-        ) : terminalSurfaceSession && terminalFrameDataUrl ? (
-          // 终态留影：停流前移交进 store 的最后一帧，置灰 +「已结束」角标。
-          <div data-testid="browser-agent-window-terminal" className="relative h-full w-full">
-            <img
-              data-testid="browser-agent-window-terminal-frame"
-              src={terminalFrameDataUrl}
-              alt={surfaceCopy.terminal.frameAlt}
-              draggable={false}
-              onDragStart={(event) => event.preventDefault()}
-              className="h-full w-full object-contain select-none grayscale opacity-60"
-              style={{ userSelect: 'none', WebkitUserSelect: 'none' }}
-            />
-            <span
-              data-testid="browser-agent-window-ended-badge"
-              className="absolute right-2 top-2 rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
-            >
-              {surfaceCopy.terminal.badge}
-            </span>
-          </div>
-        ) : terminalSurfaceSession ? (
-          // 终态无留影帧（如 reload 后）：摘要卡兜底，不回「还没有打开页面」空态谎言。
-          <div
-            data-testid="browser-agent-window-terminal-summary"
-            className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
-          >
-            <span
-              data-testid="browser-agent-window-ended-badge"
-              className="rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
-            >
-              {surfaceCopy.terminal.badge}
-              {endedOutcome && endedOutcome !== surfaceCopy.terminal.badge && ` · ${endedOutcome}`}
-            </span>
-            <div className="max-w-[320px] truncate text-xs text-zinc-300">
-              {terminalBrowserTarget?.title || surfaceCopy.terminal.untitled}
-            </div>
-            {terminalBrowserTarget?.origin && (
-              <div className="max-w-[320px] truncate text-[11px] text-zinc-500">
-                {terminalBrowserTarget.origin}
-              </div>
-            )}
-            <div className="text-[11px] text-zinc-600">
-              {formatSurfaceExecutionCopy(surfaceCopy.terminal.duration, {
-                time: formatTerminalDuration(
-                  terminalSurfaceSession.session.startedAt,
-                  terminalSurfaceSession.updatedAt,
-                  surfaceCopy.terminal,
-                ),
-              })}
-            </div>
-          </div>
-        ) : (
-          <div
-            data-testid="browser-agent-window-empty"
-            className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
-          >
-            <div className="text-xs text-zinc-400">{emptyText.title}</div>
-            <div className="max-w-[320px] text-[11px] leading-relaxed text-zinc-600">{emptyText.hint}</div>
-            {browserSession.actionError && (
-              <div className="text-[11px] leading-relaxed text-badge-danger">
-                {browserSession.actionError}
-              </div>
-            )}
-            {primaryRepair && (
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={browserSession.busyActionKind === primaryRepair.kind}
-                  onClick={() => void browserSession.runRepairAction(primaryRepair)}
-                  data-testid={`browser-agent-window-repair-${primaryRepair.kind}`}
-                >
-                  {primaryRepair.label}
-                </Button>
-                {secondaryRepairs.map((action) => (
-                  <GhostButton
-                    key={action.kind}
-                    size="sm"
-                    loading={browserSession.busyActionKind === action.kind}
-                    onClick={() => void browserSession.runRepairAction(action)}
-                    data-testid={`browser-agent-window-repair-${action.kind}`}
-                  >
-                    {action.label}
-                  </GhostButton>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <BrowserKeptResultBar
-          conversationId={currentSessionId}
-          workspace={workingDirectory}
-          turnActive={agentSurfaceBusy}
-          pageRunning={managedSession.running}
-        />
-        {annotateMode && pins.map((pin) => (
-          <button
-            key={pin.id}
-            type="button"
-            data-testid={`browser-agent-window-pin-${pin.index}`}
-            className={`absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border text-[11px] font-semibold shadow ${
-              pin.id === activePinId
-                ? 'border-white bg-sky-500 text-white'
-                : 'border-white/80 bg-sky-600/90 text-white'
-            }`}
-            style={{ left: `${pin.xPercent}%`, top: `${pin.yPercent}%` }}
-            onClick={(event) => {
-              event.stopPropagation();
-              setActivePinId(pin.id);
-              setPinDraft(pin.comment);
-            }}
-          >
-            {pin.index}
-          </button>
-        ))}
-
-        {annotateMode && activePinId && (
-          <div
-            data-testid="browser-agent-window-pin-editor"
-            className="absolute bottom-3 left-1/2 z-30 w-[min(320px,90%)] -translate-x-1/2 rounded-lg border border-white/10 bg-zinc-900/95 p-2 shadow-xl"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-zinc-400">
-                pin{pins.find((p) => p.id === activePinId)?.index ?? ''}
-              </span>
-              <button
-                type="button"
-                className="rounded p-0.5 text-zinc-500 hover:text-zinc-200"
-                aria-label={copy.annotateExit}
-                onClick={() => {
-                  setActivePinId(null);
-                  setPinDraft('');
-                }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <Input
-              inputSize="sm"
-              value={pinDraft}
-              placeholder={copy.annotatePinPlaceholder}
-              onChange={(event) => setPinDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  saveActivePinComment();
-                  setActivePinId(null);
-                }
+          {annotateMode && annotate.toolMode === 'pin' && (
+            <BrowserPinOverlay
+              pins={annotate.pins}
+              activePinId={annotate.activePinId}
+              pinDraft={annotate.pinDraft}
+              copy={copy}
+              onSelectPin={(pin) => {
+                annotate.setActivePinId(pin.id);
+                annotate.setPinDraft(pin.comment);
               }}
-              data-testid="browser-agent-window-pin-comment"
+              onCloseEditor={() => {
+                annotate.setActivePinId(null);
+                annotate.setPinDraft('');
+              }}
+              onChangeDraft={annotate.setPinDraft}
+              onSaveDraft={() => {
+                annotate.saveActivePinComment();
+                annotate.setActivePinId(null);
+              }}
+              onDeletePin={annotate.deleteActivePin}
             />
-            <div className="mt-1.5 flex justify-end gap-1.5">
-              <GhostButton
-                size="sm"
-                onClick={deleteActivePin}
-                data-testid="browser-agent-window-pin-delete"
-              >
-                {copy.annotatePinDelete}
-              </GhostButton>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  saveActivePinComment();
-                  setActivePinId(null);
-                }}
-                data-testid="browser-agent-window-pin-save"
-              >
-                {copy.annotatePinSave}
-              </Button>
+          )}
+
+          {annotateMode && (annotate.toolMode === 'element' || annotate.toolMode === 'area') && (
+            <BrowserElementInspectorOverlay
+              mode={annotate.toolMode}
+              viewport={resolvedViewport}
+              hoveredElement={annotate.hoveredElement}
+              selectedElement={annotate.selectedElement}
+              areaDraftRect={annotate.areaDraftRect}
+              selectedArea={annotate.selectedArea}
+              styleDiffs={annotate.styleDiffs}
+              sending={annotate.annotateSending}
+              copy={copy}
+              onClearElement={() => annotate.setSelectedElement(null)}
+              onApplyStylePreview={annotate.handleApplyStylePreview}
+              onResetStylePreview={annotate.handleResetStylePreview}
+              onSendElement={annotate.handleSendElement}
+              onClearArea={() => {
+                annotate.setSelectedArea(null);
+                annotate.setAreaDraftRect(null);
+              }}
+              onSendArea={annotate.handleSendArea}
+            />
+          )}
+
+          {annotate.annotateError && (
+            <div className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-md border border-red-500/30 bg-red-950/90 px-2 py-1 text-[11px] text-badge-danger">
+              {annotate.annotateError}
             </div>
-          </div>
-        )}
+          )}
 
-        {annotateError && (
-          <div className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-md border border-red-500/30 bg-red-950/90 px-2 py-1 text-[11px] text-badge-danger">
-            {annotateError}
-          </div>
-        )}
-
-        {pointerEvent && !annotateMode && (
-          <AgentPointerOverlay event={pointerEvent} live={livePointer.isLive} />
-        )}
-        <BrowserHumanTakeoverBar />
+          {pointerEvent && !annotateMode && (
+            <AgentPointerOverlay event={pointerEvent} live={livePointer.isLive} />
+          )}
+          <BrowserAgentControlStrip
+            visible={
+              agentSurfaceBusy
+              && agentSurfaceState === 'running'
+              && ownedByCurrentSession
+              && !terminalSurfaceSession
+              && !annotateMode
+            }
+            conversationId={currentSessionId}
+            surfaceSessionId={agentSessionId}
+            copy={copy}
+          />
+          <BrowserHumanTakeoverBar />
+        </BrowserStageSurface>
       </div>
       <BrowserPageOverflowHint frame={liveStream.frame} surfaceSessionId={browserSurfaceSessionId} conversationId={currentSessionId} />
 

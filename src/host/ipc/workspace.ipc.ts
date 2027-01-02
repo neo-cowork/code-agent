@@ -1,5 +1,6 @@
 import { desktopDemoRoutes } from './workspaceDesktopDemo.ipc';
 import { demoRoutes } from './workspaceDemo.ipc';
+import { browserWorkbenchRoutes } from './workspaceBrowserWorkbench.ipc';
 // ============================================================================
 // Workspace IPC Handlers - workspace:* 通道
 // ============================================================================
@@ -762,14 +763,19 @@ async function handleExtractBrandFromImage(payload: { dataUrl?: string; imagePat
 // Public Registration
 // ----------------------------------------------------------------------------
 
+type WorkspaceUserBrowserLinks = Pick<
+  UserBrowserLinkService,
+  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
+> & Partial<Pick<
+  UserBrowserLinkService,
+  'controlTab' | 'inspectElement' | 'applyStylePreview'
+>>;
+
 interface WorkspaceRouteCtx {
   getMainWindow: () => AppWindow | null;
   getAppService: () => AgentApplicationService | null;
   getConfigService: () => ConfigService | null;
-  getUserBrowserLinks: () => Pick<
-    UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
-  >;
+  getUserBrowserLinks: () => WorkspaceUserBrowserLinks;
 }
 
 /**
@@ -999,6 +1005,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
       height: viewportPayload.height,
     });
   },
+  ...browserWorkbenchRoutes,
   closeLinkInRail: async ({ getUserBrowserLinks }, payload) => {
     const closePayload = payload as { conversationId: string; reason?: 'user' | 'session-switch' };
     return await getUserBrowserLinks().end(
@@ -1125,10 +1132,7 @@ export function registerWorkspaceHandlers(
   getMainWindow: () => AppWindow | null,
   getAppService: () => AgentApplicationService | null,
   getConfigService: () => ConfigService | null,
-  getUserBrowserLinks: () => Pick<
-    UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
-  > = getUserBrowserLinkService,
+  getUserBrowserLinks: () => WorkspaceUserBrowserLinks = getUserBrowserLinkService,
 ): void {
   installDomainRoutes(ipcMain, workspaceRoutes, { getMainWindow, getAppService, getConfigService, getUserBrowserLinks });
 }

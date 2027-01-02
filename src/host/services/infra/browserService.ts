@@ -13,6 +13,11 @@ import { app, broadcastToRenderer } from '../../platform';
 import type { Disposable } from '../serviceRegistry';
 import { getServiceRegistry } from '../serviceRegistry';
 import type {
+  BrowserAreaInspectionResult,
+  BrowserInspectedElement,
+  BrowserInspectedElementRect,
+  BrowserStylePreviewPatch,
+  BrowserStylePreviewResult,
   ManagedBrowserAccountStateSummary,
   ManagedBrowserMode,
   ManagedBrowserProfileMode,
@@ -74,6 +79,12 @@ import {
   getBrowserPageContent,
   getBrowserPageHtml,
 } from './browser/pageInspectionHelpers';
+import {
+  applyBrowserStylePreviewOnPage,
+  clearBrowserStylePreviewOnPage,
+  inspectBrowserElementAtPointOnPage,
+  inspectBrowserElementsInRectOnPage,
+} from './browser/browserDomInspector';
 import { BrowserTargetRefRegistry } from './browser/targetRefRegistry';
 import {
   probeBrowserSubmitAction,
@@ -445,7 +456,7 @@ export class BrowserService implements Disposable {
   // Tab Management
   // --------------------------------------------------------------------------
 
-  async newTab(url?: string): Promise<string> {
+  async newTab(url?: string, options?: { agentControlled?: boolean }): Promise<string> {
     if (url) {
       const allowed = this.validateUrl(url);
       if (!allowed.allowed) {
@@ -470,6 +481,7 @@ export class BrowserService implements Disposable {
       page,
       url: page.url(),
       title: await page.title(),
+      agentControlled: Boolean(options?.agentControlled),
     };
     this.tabs.set(tabId, tab);
     this.activeTabId = tabId;
@@ -645,6 +657,7 @@ export class BrowserService implements Disposable {
       running: this.isRunning(),
       tabCount: this.tabs.size,
       activeTab: this.getActiveTab(),
+      tabs: Array.from(this.tabs.values()),
       mode: this.mode,
       providerDiagnostics: this.providerDiagnostics,
       profileDir: this.profileDir,
@@ -887,6 +900,40 @@ export class BrowserService implements Disposable {
   async getAccessibilitySnapshot(tabId?: string): Promise<unknown> {
     const tab = this.getTab(tabId);
     return getBrowserAccessibilitySnapshot(tab, () => this.getDomSnapshot(tab.id));
+  }
+
+  async inspectElementAtPoint(
+    x: number,
+    y: number,
+    tabId?: string,
+  ): Promise<BrowserInspectedElement | null> {
+    const tab = this.getTab(tabId);
+    return inspectBrowserElementAtPointOnPage(tab.page, x, y);
+  }
+
+  async inspectElementsInRect(
+    rect: BrowserInspectedElementRect,
+    tabId?: string,
+  ): Promise<BrowserAreaInspectionResult> {
+    const tab = this.getTab(tabId);
+    return inspectBrowserElementsInRectOnPage(tab.page, rect);
+  }
+
+  async applyStylePreview(
+    selector: string,
+    patch: BrowserStylePreviewPatch,
+    tabId?: string,
+  ): Promise<BrowserStylePreviewResult> {
+    const tab = this.getTab(tabId);
+    return applyBrowserStylePreviewOnPage(tab.page, selector, patch);
+  }
+
+  async clearStylePreview(
+    selector?: string,
+    tabId?: string,
+  ): Promise<{ cleared: boolean }> {
+    const tab = this.getTab(tabId);
+    return clearBrowserStylePreviewOnPage(tab.page, selector);
   }
 
   // --------------------------------------------------------------------------

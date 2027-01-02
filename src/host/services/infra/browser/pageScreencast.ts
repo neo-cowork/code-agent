@@ -19,8 +19,14 @@ interface PageScreencastOptions {
   maxHeight: number;
   quality: number;
   everyNthFrame: number;
-  /** 推给 renderer 的最小间隔，独立于 everyNthFrame——前者省浏览器编码，这条省 IPC 带宽 */
+  /** Minimum emit interval during active rendering (~30fps = 33ms). */
   minIntervalMs: number;
+  /** Minimum emit interval once continuous passive frames exceed the active burst window. */
+  idleMinIntervalMs?: number;
+  /** Quiet gap (ms) after which a resumed repaint re-enters the active ~30fps burst window. */
+  idleBackoffAfterMs?: number;
+  /** Duration (ms) of active high-FPS burst following interaction, navigation, or motion resume. */
+  activeBurstWindowMs?: number;
 }
 
 interface PageScreencastFrame {
@@ -35,16 +41,32 @@ export interface PageScreencastHandle {
   initialFrame?: PageScreencastFrame;
   /** One new picture of a page that has nothing to repaint; a frame Chrome paints meanwhile wins. */
   refresh(): Promise<void>;
+  /** Boost pacing back into the active ~30fps window on user/agent activity. */
+  notifyActivity?: () => void;
   stop(): Promise<void>;
 }
+
+const SCREENCAST_QUALITY_MIN = 50;
+const SCREENCAST_QUALITY_MAX = 92;
+const RETINA_WIDTH_THRESHOLD = 1600;
+const RETINA_HEIGHT_THRESHOLD = 1000;
+const RETINA_QUALITY_FLOOR = 80;
+const RETINA_QUALITY_CAP = 88;
+const DEFAULT_ACTIVE_MIN_INTERVAL_MS = 33;
+const DEFAULT_IDLE_MIN_INTERVAL_MS = 120;
+const DEFAULT_IDLE_BACKOFF_AFTER_MS = 1500;
+const DEFAULT_ACTIVE_BURST_WINDOW_MS = 1500;
 
 export const DEFAULT_PAGE_SCREENCAST_OPTIONS: PageScreencastOptions = {
   maxWidth: 1024,
   maxHeight: 640,
-  // R4：面板跟随后仍可能在 Retina 上放大；默认质量上调减轻糊感。
+  // R4 + Workbench 2.0: crisp Retina text with adaptive ~30fps active / idle backoff.
   quality: BROWSER_STAGE_VIEWPORT.JPEG_QUALITY,
-  everyNthFrame: 2,
-  minIntervalMs: 100,
+  everyNthFrame: 1,
+  minIntervalMs: DEFAULT_ACTIVE_MIN_INTERVAL_MS,
+  idleMinIntervalMs: DEFAULT_IDLE_MIN_INTERVAL_MS,
+  idleBackoffAfterMs: DEFAULT_IDLE_BACKOFF_AFTER_MS,
+  activeBurstWindowMs: DEFAULT_ACTIVE_BURST_WINDOW_MS,
 };
 
 export function clampScreencastBounds(
@@ -72,6 +94,59 @@ export function clampScreencastBounds(
   };
 }
 
+/**
+ * Clamp JPEG quality for CDP screencast; high-DPR Retina bounds get a crisp
+ * floor (80) and tight upper cap (88) to avoid bloated IPC base64 payloads.
+ */
+function clampScreencastQuality(
+  quality: number | undefined,
+  maxWidth: number,
+  maxHeight: number,
+): number {
+  const raw = Number.isFinite(quality) && quality
+    ? Math.round(quality)
+    : DEFAULT_PAGE_SCREENCAST_OPTIONS.quality;
+  const bounded = Math.min(SCREENCAST_QUALITY_MAX, Math.max(SCREENCAST_QUALITY_MIN, raw));
+  const isRetina = maxWidth >= RETINA_WIDTH_THRESHOLD || maxHeight >= RETINA_HEIGHT_THRESHOLD;
+  if (!isRetina) return bounded;
+  return Math.min(RETINA_QUALITY_CAP, Math.max(RETINA_QUALITY_FLOOR, bounded));
+}
+
+interface AdaptiveScreencastPacingState {
+  nowMs: number;
+  lastIncomingAtMs: number;
+  activeUntilMs: number;
+}
+
+/**
+ * Pure pacing resolver: active ~30fps during bursts (startup, navigation,
+ * explicit activity, or motion resuming after a quiet gap), backing off to
+ * idleMinIntervalMs during sustained passive animation. Static pages emit zero
+ * CDP frames and incur zero CPU regardless of this interval.
+ */
+function resolveAdaptiveScreencastIntervalMs(
+  state: AdaptiveScreencastPacingState,
+  options: Pick<
+    PageScreencastOptions,
+    'minIntervalMs' | 'idleMinIntervalMs' | 'idleBackoffAfterMs' | 'activeBurstWindowMs'
+  >,
+): { intervalMs: number; nextActiveUntilMs: number } {
+  const activeInterval = Math.max(16, Math.round(options.minIntervalMs));
+  const idleInterval = Math.max(
+    activeInterval,
+    Math.round(options.idleMinIntervalMs ?? Math.max(activeInterval, DEFAULT_IDLE_MIN_INTERVAL_MS)),
+  );
+  const idleGapMs = Math.max(200, Math.round(options.idleBackoffAfterMs ?? DEFAULT_IDLE_BACKOFF_AFTER_MS));
+  const burstWindowMs = Math.max(200, Math.round(options.activeBurstWindowMs ?? DEFAULT_ACTIVE_BURST_WINDOW_MS));
+
+  let nextActiveUntilMs = state.activeUntilMs;
+  if (state.lastIncomingAtMs === 0 || state.nowMs - state.lastIncomingAtMs >= idleGapMs) {
+    nextActiveUntilMs = Math.max(nextActiveUntilMs, state.nowMs + burstWindowMs);
+  }
+  const intervalMs = state.nowMs <= nextActiveUntilMs ? activeInterval : idleInterval;
+  return { intervalMs, nextActiveUntilMs };
+}
+
 export async function startPageScreencast(
   page: Page,
   options: PageScreencastOptions,
@@ -79,7 +154,11 @@ export async function startPageScreencast(
   signal?: AbortSignal,
 ): Promise<PageScreencastHandle> {
   const cdp = await page.context().newCDPSession(page);
+  const effectiveQuality = clampScreencastQuality(options.quality, options.maxWidth, options.maxHeight);
+  const burstWindowMs = Math.max(200, Math.round(options.activeBurstWindowMs ?? DEFAULT_ACTIVE_BURST_WINDOW_MS));
   let lastEmittedAtMs = 0;
+  let lastIncomingAtMs = 0;
+  let activeUntilMs = Date.now() + burstWindowMs;
   let stopped = false;
   const cancel = () => {
     if (stopped) return;
@@ -92,6 +171,10 @@ export async function startPageScreencast(
   }
   signal?.addEventListener('abort', cancel, { once: true });
 
+  const markActive = () => {
+    activeUntilMs = Math.max(activeUntilMs, Date.now() + burstWindowMs);
+  };
+
   cdp.on('Page.screencastFrame', (payload: {
     data: string;
     sessionId: number;
@@ -101,7 +184,13 @@ export async function startPageScreencast(
     void cdp.send('Page.screencastFrameAck', { sessionId: payload.sessionId }).catch(() => undefined);
     if (stopped) return;
     const now = Date.now();
-    if (now - lastEmittedAtMs < options.minIntervalMs) return;
+    const { intervalMs, nextActiveUntilMs } = resolveAdaptiveScreencastIntervalMs(
+      { nowMs: now, lastIncomingAtMs, activeUntilMs },
+      options,
+    );
+    lastIncomingAtMs = now;
+    activeUntilMs = nextActiveUntilMs;
+    if (lastEmittedAtMs > 0 && now - lastEmittedAtMs < intervalMs) return;
     lastEmittedAtMs = now;
     onFrame({
       base64: payload.data,
@@ -115,14 +204,14 @@ export async function startPageScreencast(
   try {
     await cdp.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: options.quality,
+      quality: effectiveQuality,
       maxWidth: options.maxWidth,
       maxHeight: options.maxHeight,
       everyNthFrame: Math.max(1, options.everyNthFrame),
     });
     signal?.throwIfAborted();
     // 首帧踢一下——静态页不重绘就永远不发帧，用户会看到空白面板。
-    initialCapture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+    initialCapture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: effectiveQuality })
       .catch(() => undefined);
     signal?.throwIfAborted();
   } catch (error) {
@@ -140,7 +229,7 @@ export async function startPageScreencast(
   const captureIfQuiet = async (previousFrame: number) => {
     if (stopped || previousFrame !== lastEmittedAtMs) return;
     const generation = loadGeneration;
-    const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+    const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: effectiveQuality })
       .catch(() => {
         if (!stopped) createLogger('PageScreencast').warn('Quiet page frame capture failed');
         return undefined;
@@ -153,6 +242,7 @@ export async function startPageScreencast(
   };
   const onLoad = () => {
     loadGeneration++;
+    markActive();
     const previousFrame = lastEmittedAtMs;
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => void captureIfQuiet(previousFrame), options.minIntervalMs);
@@ -167,6 +257,7 @@ export async function startPageScreencast(
       capturedAtMs: Date.now(),
     } } : {}),
     refresh: () => captureIfQuiet(lastEmittedAtMs),
+    notifyActivity: markActive,
     async stop() {
       stopped = true;
       page.off('load', onLoad);

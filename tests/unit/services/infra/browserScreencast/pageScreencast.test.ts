@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PAGE_SCREENCAST_OPTIONS, startPageScreencast } from '../../../../../src/host/services/infra/browser/pageScreencast';
+import {
+  DEFAULT_PAGE_SCREENCAST_OPTIONS,
+  startPageScreencast,
+} from '../../../../../src/host/services/infra/browser/pageScreencast';
 
 describe('startPageScreencast startup capture', () => {
   it('detaches during a blocked screenshot and discards its late result', async () => {
@@ -100,5 +103,107 @@ describe('startPageScreencast startup capture', () => {
     await handle.stop();
     await handle.refresh();
     expect(emit).toHaveBeenCalledTimes(frames);
+  });
+});
+
+describe('pageScreencast adaptive pacing and Retina quality clamping', () => {
+  it('defaults to smooth ~30fps active cadence with everyNthFrame=1 and idle backoff', () => {
+    expect(DEFAULT_PAGE_SCREENCAST_OPTIONS.everyNthFrame).toBe(1);
+    expect(DEFAULT_PAGE_SCREENCAST_OPTIONS.minIntervalMs).toBe(33);
+    expect(DEFAULT_PAGE_SCREENCAST_OPTIONS.idleMinIntervalMs).toBeGreaterThan(DEFAULT_PAGE_SCREENCAST_OPTIONS.minIntervalMs);
+  });
+
+  it.each([
+    ['Retina floor', 72, 1920, 1080, 80],
+    ['Retina cap', 95, 2560, 1440, 88],
+    ['Retina mid', 84, 1600, 900, 84],
+    ['Standard floor', 30, 1024, 640, 50],
+    ['Standard cap', 99, 1024, 640, 92],
+    ['Standard pass-through', 72, 1024, 640, 72],
+  ] as const)('clamps CDP quality (%s)', async (_label, quality, maxWidth, maxHeight, expectedQuality) => {
+    const send = vi.fn(async () => ({}));
+    const page = Object.assign(new EventEmitter(), {
+      context: () => ({ newCDPSession: async () => ({ on: vi.fn(), send, detach: async () => undefined }) }),
+      viewportSize: () => ({ width: 1024, height: 640 }),
+    });
+    const handle = await startPageScreencast(
+      page as never,
+      { ...DEFAULT_PAGE_SCREENCAST_OPTIONS, quality, maxWidth, maxHeight },
+      vi.fn(),
+    );
+    expect(send).toHaveBeenCalledWith('Page.startScreencast', expect.objectContaining({ quality: expectedQuality }));
+    await handle.stop();
+  });
+
+  it('uses active 33ms burst, backs off to idle interval, re-boosts on quiet gap or notifyActivity()', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    try {
+      let emitFrame: (payload: { data: string; sessionId: number }) => void = () => undefined;
+      const send = vi.fn(async (method: string) => (
+        method === 'Page.captureScreenshot' ? { data: 'INIT' } : {}
+      ));
+      const page = Object.assign(new EventEmitter(), {
+        context: () => ({
+          newCDPSession: async () => ({
+            on: (_event: string, cb: typeof emitFrame) => { emitFrame = cb; },
+            send,
+            detach: async () => undefined,
+          }),
+        }),
+        viewportSize: () => ({ width: 1280, height: 720 }),
+      });
+
+      const frames: string[] = [];
+      const handle = await startPageScreencast(
+        page as never,
+        {
+          ...DEFAULT_PAGE_SCREENCAST_OPTIONS,
+          maxWidth: 2560,
+          maxHeight: 1440,
+          quality: 72,
+          minIntervalMs: 33,
+          idleMinIntervalMs: 120,
+          idleBackoffAfterMs: 1500,
+          activeBurstWindowMs: 500,
+        },
+        (frame) => frames.push(frame.base64),
+      );
+
+      expect(send).toHaveBeenCalledWith('Page.startScreencast', expect.objectContaining({
+        everyNthFrame: 1,
+        quality: 80,
+      }));
+
+      // Active burst: 35ms apart emits both frames
+      emitFrame({ data: 'F1', sessionId: 1 });
+      vi.advanceTimersByTime(35);
+      emitFrame({ data: 'F2', sessionId: 2 });
+      expect(frames).toEqual(['F1', 'F2']);
+
+      // Advance past burst window with continuous ticks -> 40ms gap throttled under 120ms backoff
+      vi.advanceTimersByTime(600);
+      emitFrame({ data: 'F3', sessionId: 3 });
+      vi.advanceTimersByTime(40);
+      emitFrame({ data: 'F4_DROPPED', sessionId: 4 });
+      expect(frames).toEqual(['F1', 'F2', 'F3']);
+
+      // Explicit activity boost -> 40ms gap emits immediately
+      handle.notifyActivity?.();
+      vi.advanceTimersByTime(40);
+      emitFrame({ data: 'F5_BOOSTED', sessionId: 5 });
+      expect(frames).toEqual(['F1', 'F2', 'F3', 'F5_BOOSTED']);
+
+      // After quiet gap >= idleBackoffAfterMs -> re-enters active 33ms burst automatically
+      vi.advanceTimersByTime(1600);
+      emitFrame({ data: 'F6_RESUMED', sessionId: 6 });
+      vi.advanceTimersByTime(35);
+      emitFrame({ data: 'F7_ACTIVE', sessionId: 7 });
+      expect(frames).toEqual(['F1', 'F2', 'F3', 'F5_BOOSTED', 'F6_RESUMED', 'F7_ACTIVE']);
+
+      await handle.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -9,6 +9,7 @@ import type {
   ManagedBrowserProviderPreference,
   ManagedBrowserExternalBridgeState,
   ManagedBrowserSessionState,
+  ManagedBrowserTabSnapshot,
 } from '@shared/contract/desktop';
 import { IPC_CHANNELS, IPC_DOMAINS, type ManagedBrowserSessionChangedEvent } from '@shared/ipc';
 import { defaultLanguage, type Language } from '../i18n';
@@ -51,6 +52,7 @@ const EMPTY_MANAGED_BROWSER_SESSION: ManagedBrowserSessionState = {
   running: false,
   tabCount: 0,
   activeTab: null,
+  tabs: [],
 };
 
 /** One host answer, and which conversation's browser it was asked about (null = whichever one is running). */
@@ -156,6 +158,8 @@ export interface BrowserWorkbenchState {
   browserSurfaceOrigin: string | null;
   /** True when managedSession is about another window of this conversation, so its tab must not label this one. */
   managedTabIsOther: boolean;
+  /** Full list of open managed browser tabs for the multi-tab workbench strip. */
+  tabs?: ManagedBrowserTabSnapshot[];
 }
 
 function getPermissionStatus(
@@ -848,10 +852,29 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   const managedReadAnswered = managedReadSettled && managedSession !== EMPTY_MANAGED_BROWSER_SESSION;
   const browserRunning = managedReadAnswered ? managedSession.running : recordedBrowserRunning;
 
+  const tabs = useMemo<ManagedBrowserTabSnapshot[]>(() => {
+    if (Array.isArray(managedSession.tabs) && managedSession.tabs.length > 0) {
+      return managedSession.tabs.map((tab) => ({
+        ...tab,
+        active: tab.active ?? (managedSession.activeTab?.id === tab.id),
+        agentControlled: Boolean(tab.agentControlled),
+      }));
+    }
+    if (managedSession.activeTab) {
+      return [{
+        ...managedSession.activeTab,
+        active: true,
+        agentControlled: Boolean(managedSession.activeTab.agentControlled),
+      }];
+    }
+    return [];
+  }, [managedSession.activeTab, managedSession.tabs]);
+
   return {
     mode,
     computerSurface,
     managedSession,
+    tabs,
     preview,
     readinessItems,
     blocked: Boolean(blockedState),
