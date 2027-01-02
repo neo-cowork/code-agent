@@ -6,7 +6,9 @@
 // 真实失败输出注回让模型继续修。
 // ============================================================================
 
-import { HostReasonCode, type Message, type ToolCall } from '../../../shared/contract';
+import { win32 } from 'node:path';
+import { goalFileReady } from '../../../shared/i18n/goalFileReady';
+import { createHostReason, HostReasonCode, type Message, type ToolCall } from '../../../shared/contract';
 import type { GoalGateVerdict } from '../../../shared/contract/agent';
 import { isToolResultEcho } from '../../../shared/toolResultEcho';
 import type { ModelResponse } from '../loopTypes';
@@ -175,7 +177,7 @@ export async function handleGoalCompletionGate(
   contextAssembly: ContextAssembly,
   toolCalls: ToolCall[],
   iterations: number,
-  response?: Pick<ModelResponse, 'content'>,
+  response?: Pick<ModelResponse, 'content' | 'runtimeDiagnostics'>,
 ): Promise<'continue' | 'break' | null> {
   if (!ctx.goalMode?.isPending()) return null;
   const completionCall = toolCalls.find((tc) => tc.name === 'attempt_completion');
@@ -325,6 +327,7 @@ export async function handleGoalCompletionGate(
           turns: iterations,
           tokensUsed: goalTokensUsedWithSwarm(ctx),
           degraded: true,
+          reason: createHostReason(HostReasonCode.GoalReleasedCheckUnavailable, releaseReason),
           degradedReason: releaseReason,
         },
       });
@@ -381,6 +384,7 @@ export async function handleGoalCompletionGate(
           turns: iterations,
           tokensUsed: goalTokensUsedWithSwarm(ctx),
           degraded: true,
+          reason: createHostReason(HostReasonCode.GoalReleasedCheckFailed, releaseReason),
           degradedReason: releaseReason,
         },
       });
@@ -487,6 +491,7 @@ export async function handleGoalCompletionGate(
           turns: iterations,
           tokensUsed: goalTokensUsedWithSwarm(ctx),
           degraded: true,
+          reason: createHostReason(HostReasonCode.GoalReleasedReviewUnavailable, releaseReason),
           degradedReason: releaseReason,
         },
       });
@@ -569,6 +574,7 @@ export async function handleGoalCompletionGate(
           turns: iterations,
           tokensUsed: goalTokensUsedWithSwarm(ctx),
           degraded: true,
+          reason: createHostReason(HostReasonCode.GoalReleasedReviewFailed, releaseReason),
           degradedReason: releaseReason,
         },
       });
@@ -607,9 +613,19 @@ export async function handleGoalCompletionGate(
       type: 'message_delta',
       data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: ctx.turn.nextMessageDeltaSeq() },
     });
-    const finalContent = evidenceVerdict.visibleReply
+    let finalContent = evidenceVerdict.visibleReply
       ? (repeatsReply ? '' : visibleTurnText)
-      : rawTurnText || (lastMessage?.role !== 'assistant' ? summary.trim() : '');
+      : rawTurnText;
+    if (!evidenceVerdict.visibleReply && !finalContent && lastMessage?.role !== 'assistant') {
+      const target = response.runtimeDiagnostics?.artifactValidationAttemptCompletion?.targetFile;
+      if (target) {
+        const { resolveVisionNoticeLocale } = await import('./contextAssembly/visionPreflight');
+        const locale = resolveVisionNoticeLocale(ctx.turn?.runUserPrompt ?? '', ctx.messages);
+        finalContent = goalFileReady(win32.basename(target), locale);
+      } else {
+        finalContent = summary.trim();
+      }
+    }
     if (finalContent) {
       const finalAssistantMessage: Message = {
         id: typeof contextAssembly.generateId === 'function' ? contextAssembly.generateId() : `goal-final-${Date.now()}`,

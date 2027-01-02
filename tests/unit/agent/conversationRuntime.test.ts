@@ -2595,6 +2595,7 @@ describe('ConversationRuntime', () => {
         data: expect.objectContaining({
           status: 'met',
           degraded: true,
+          reason: expect.objectContaining({ code: HostReasonCode.GoalReleasedFileUnfixed }),
           degradedReason: expect.stringContaining('修复与重写均未收敛'),
         }),
       }));

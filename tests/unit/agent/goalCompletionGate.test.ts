@@ -4,6 +4,7 @@
 // 降级标记（完成但验证未全过），绝不无限阻塞；每次裁决落 turnTrace + 执行账本。
 // ============================================================================
 
+import { HostReasonCode } from '../../../src/shared/contract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGoalContract, GoalModeController } from '../../../src/host/agent/goalModeController';
@@ -161,7 +162,9 @@ describe('分支3 exhausted_release — 到限放行，绝不无限阻塞', () =
     // 终态事件在闸内立即发出（codex audit M1）：final 推理失败也不留"永远 running"
     const completeEvents = h.events.filter((e) => e.type === 'goal_complete');
     expect(completeEvents).toHaveLength(1);
-    expect(completeEvents[0].data).toMatchObject({ status: 'met', degraded: true });
+    expect(completeEvents[0].data).toMatchObject({
+      status: 'met', degraded: true, reason: { code: HostReasonCode.GoalReleasedCheckFailed },
+    });
   });
 
   it('放行后 goal 不再 pending，不会继续拦截下一轮 attempt_completion', async () => {
@@ -182,6 +185,9 @@ describe('闸2 软评审有独立修复预算', () => {
     }
     expect(h.ctx.goalMode.getStatus()).toBe('met');
     expect(h.ctx.goalMode.isVerificationDegraded()).toBe(true);
+    expect(h.events.find(e => e.type === 'goal_complete')?.data).toMatchObject({
+      reason: { code: HostReasonCode.GoalReleasedReviewFailed }, degradedReason: expect.stringContaining('文案不达标'),
+    });
   });
 
   it('每闸独立预算：闸1 失败 1 次修好后闸2 首败不放行，闸2 仍有完整修复机会（skeptic M2）', async () => {

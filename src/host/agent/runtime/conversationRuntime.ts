@@ -1,7 +1,7 @@
 import type { RunCancelReason } from '../../runtime/runContext';
 import { networkHandoff } from './foregroundNetworkTurn';
 // ConversationRuntime — main loop, step execution, cancellation and steering.
-import { HostReasonCode, type MessageAttachment, type MessageMetadata } from '../../../shared/contract';
+import { createHostReason, HostReasonCode, type MessageAttachment, type MessageMetadata } from '../../../shared/contract';
 import { type StructuredOutputConfig, type StructuredOutputResult, generateFormatCorrectionPrompt } from '../../agent/structuredOutput';
 import type { PlanningService } from '../../planning';
 import { getLangfuseService, getBudgetService } from '../../services';
@@ -448,6 +448,7 @@ export class ConversationRuntime {
                 turns: iterations,
                 tokensUsed: tokensUsedWithSwarm,
                 degraded: true,
+                reason: createHostReason(HostReasonCode.GoalReleasedFileUnfixed, repairReleaseReason),
                 degradedReason: repairReleaseReason,
               },
             });

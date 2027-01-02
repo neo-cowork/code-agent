@@ -9,6 +9,8 @@ import React, { useCallback } from 'react';
 import { Target, CheckCircle2, AlertTriangle, MessageSquarePlus, RotateCcw, Shield, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { Translations } from '../../../../i18n';
+import { HostReasonCode } from '@shared/contract';
+import { useComposerStore } from '../../../../stores/composerStore';
 import { parseGoalNoticeMessageId } from '@shared/contract/message';
 import type { GoalNoticePayload } from '../goalNotice';
 import { resolveHostReasonCopy } from '../../../../utils/hostReasonPresentation';
@@ -75,24 +77,53 @@ function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
   );
 }
 
-/** 到限放行的安静降级标识：小字徽标，不抢完成卡的主视觉 */
-function DegradedBadge({ notice }: { notice: GoalNoticePayload }) {
+function releaseCopy(code: GoalNoticePayload['reasonCode'], t: Translations) {
+  const { goalFollowUp, hostReasons } = t.agentError;
+  switch (code) {
+    case HostReasonCode.GoalReleasedCheckUnavailable:
+      return { action: goalFollowUp.check };
+    case HostReasonCode.GoalReleasedCheckFailed:
+      return { action: goalFollowUp.fix };
+    case HostReasonCode.GoalReleasedReviewUnavailable:
+      return { action: goalFollowUp.check, reason: hostReasons[code] };
+    case HostReasonCode.GoalReleasedReviewFailed:
+    case HostReasonCode.GoalReleasedFileUnfixed:
+      return { action: goalFollowUp.fix, reason: hostReasons[code] };
+  }
+}
+
+function VerificationDetails({ notice, isRunning }: { notice: GoalNoticePayload; isRunning: boolean }) {
   const { t } = useI18n();
-  if (!notice.degraded) return null;
-  // A reason that carries commands or process output is not stored (goalNoticeJournal). A failed
-  // check never shows one.
-  const commandFailure = notice.verificationCard?.status === 'failed';
+  if (!notice.degraded) return <VerificationCardLine notice={notice} />;
+  const copy = releaseCopy(notice.reasonCode, t);
   return (
-    <div className="pl-6 flex flex-col gap-0.5">
-      <span className="inline-flex w-fit items-center rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning/80">
-        {t.goalNotice.degradedBadge}
-      </span>
-      {!commandFailure && notice.degradedReason && (
-        <span className="text-[11px] text-zinc-500">
-          {t.goalNotice.degradedReasonPrefix}{notice.degradedReason}
+    <>
+      <div className="pl-6 flex flex-col gap-0.5">
+        <span className="inline-flex w-fit items-center rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning/80">
+          {t.goalNotice.degradedBadge}
         </span>
+        {copy?.reason && (
+          <>
+            <span className="text-xs text-zinc-300">{copy.reason.summary}</span>
+            <span className="text-[11px] text-zinc-400">{copy.reason.detail}</span>
+          </>
+        )}
+      </div>
+      <VerificationCardLine notice={notice} />
+      {copy && (
+        <div className="mt-1.5 pl-6">
+          <button /* ds-allow:button: compact goal receipt action */
+            type="button"
+            className={ACTION_BUTTON_CLASS}
+            disabled={isRunning}
+            onClick={() => useComposerStore.getState().setPendingComposerPrefill({ text: copy.action.prompt })}
+          >
+            <MessageSquarePlus className="h-3 w-3" />
+            {copy.action.label}
+          </button>
+        </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -134,8 +165,7 @@ export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ notice, me
         <div className="pl-6">
           <MetaLine notice={notice} />
         </div>
-        <DegradedBadge notice={notice} />
-        <VerificationCardLine notice={notice} />
+        <VerificationDetails notice={notice} isRunning={isRunning} />
       </div>
     );
   }

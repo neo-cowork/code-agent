@@ -92,8 +92,6 @@ export class GoalNoticeJournal {
     this.receiptWritten = true;
     const completedAt = Date.now();
     const card = this.latestVerificationCard;
-    // 校验命令没过或没跑起来时，降级原因里带着命令和进程输出：这一种原因不落库。
-    const commandFailure = card?.status === 'failed' || (card?.status === 'not_run' && Boolean(card.commands?.length));
     const receipt: Message = {
       id: goalNoticeMessageId('end', this.opening.userMessageId),
       role: 'system',
@@ -107,7 +105,7 @@ export class GoalNoticeJournal {
           tokensUsed: data.tokensUsed,
           durationMs: Math.max(0, completedAt - this.opening.startedAt),
           degraded: data.degraded,
-          degradedReason: data.degraded && !commandFailure ? data.degradedReason : undefined,
+          reasonCode: data.degraded && isHostReasonPayload(data.reason) ? data.reason.code : undefined,
           // 只存校验状态：摘要、命令、evidence id 留在事件里，不进会话库。
           verificationCard: card ? { status: card.status } : undefined,
         } : {
