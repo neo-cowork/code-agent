@@ -177,6 +177,7 @@ export const GOLDEN_MODELS: readonly string[] = [
   'xiaomi/mimo-v2.6-pro',
   'xiaomi/mimo-v2.6-pro-ultraspeed',
   'xiaomi/neohorse-1.5-flash-preview',
+  'xiaomi/neohorse-1.6-flash',
   'zhipu/codegeex-4',
   'zhipu/cogvideox-flash',
   'zhipu/cogview-3-flash',

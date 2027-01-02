@@ -413,7 +413,8 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     } as PermissionRequest['details'] };
     render(<PermissionCard />);
     expect(screen.getByTestId('writeback-view-start_ms').textContent).toContain('16:00');
-    expect(screen.queryByTestId('writeback-view-end_ms')).toBeNull();
+    expect(screen.getByTestId('writeback-view-end_ms-old').textContent).toContain('09:30');
+    expect(screen.getByTestId('writeback-view-end_ms').textContent).toContain('16:30');
     expect(screen.getByTestId('permission-card').textContent).not.toMatch(/Event ID|事件 ID|event-uid-1/);
     fireEvent.click(screen.getByRole('button', { name: language === 'zh' ? /修改后更新/ : /Edit, then update/ }));
     expect((screen.getByTestId('writeback-edit-end_ms-date') as HTMLInputElement).value).toBe('');
@@ -455,7 +456,9 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     state.request = { ...calendarUpdateRequest, details: { ...proposed, ...snapshot } as PermissionRequest['details'] };
     render(<PermissionCard />);
     expect(screen.getByTestId('writeback-view-title').textContent).toBe('季度评审会');
-    expect(screen.queryByTestId('writeback-view-end_ms')).toBeNull();
+    // The end moves with the start: the snapshot end appears only as the old value.
+    expect(screen.getByTestId('writeback-view-end_ms-old').textContent).toContain('09:30');
+    expect(screen.getByTestId('writeback-view-end_ms').textContent).toContain(`${pad(hour)}:30`);
     enterEdit();
     expect((screen.getByTestId('writeback-edit-title') as HTMLInputElement).value).toBe('季度评审会');
     expect((screen.getByTestId('writeback-edit-end_ms-date') as HTMLInputElement).value)
@@ -840,8 +843,10 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     expect(screen.getByTestId('writeback-view-calendar').textContent).toBe(calendarName);
     expect(screen.getByTestId('writeback-view-title').textContent).toBe(eventTitle);
     expect(screen.getByTestId('writeback-view-location').textContent).toBe(newLocation);
+    // The changed field now reads old → new; untouched times still stay off the card.
+    expect(screen.getByTestId('writeback-view-location-old').textContent).toBe('3F-01');
     const viewText = screen.getByTestId('writeback-fields-view').textContent ?? '';
-    expect(viewText).not.toMatch(/09:00|09:30|3F-01/);
+    expect(viewText).not.toMatch(/09:00|09:30/);
     expect(viewText).not.toContain(language === 'zh' ? '开始' : 'Start');
     expect(viewText).not.toContain(language === 'zh' ? '结束' : 'End');
     releaseApprovalResponse(id);
@@ -885,7 +890,10 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     expect(screen.getByTestId('writeback-view-start_ms').textContent).toContain('14:00');
     expect(screen.getByTestId('writeback-view-end_ms').textContent).toContain('15:30');
     expect(screen.queryByTestId('writeback-view-location')).toBeNull();
-    expect(screen.getByTestId('writeback-fields-view').textContent).not.toMatch(/09:00|09:30|3F-01/);
+    // Proposed times read old → new; the unchanged location stays off the card.
+    expect(screen.getByTestId('writeback-view-start_ms-old').textContent).toContain('09:00');
+    expect(screen.getByTestId('writeback-view-end_ms-old').textContent).toContain('09:30');
+    expect(screen.getByTestId('writeback-fields-view').textContent).not.toContain('3F-01');
     releaseApprovalResponse(id);
   });
 

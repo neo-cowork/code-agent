@@ -300,7 +300,11 @@ function scanFirstWakeFences(
   text: string,
   options: { includeGenericJson: boolean },
 ): FirstWakeSuggestionsExtraction {
-  const lines = text.split(/\r?\n/);
+  // Only lines containing at least three backticks can start a fence, even inline.
+  // Keep the first candidate line intact so its prefix and indentation still count.
+  const firstFence = text.indexOf('```');
+  const start = firstFence < 0 ? text.length : text.lastIndexOf('\n', firstFence) + 1;
+  const lines = text.slice(start).split(/\r?\n/);
   const explicitBlocks: ScannedFence[] = [];
   const genericBlocks: ScannedFence[] = [];
   let endsInsideUnclosedOtherFence = false;
@@ -447,7 +451,7 @@ function scanFirstWakeFences(
     }
     return {
       rawJson,
-      strippedText: kept.join('\n').trim(),
+      strippedText: (text.slice(0, start).replace(/\r\n/g, '\n') + kept.join('\n')).trim(),
     };
   }
 
