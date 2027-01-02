@@ -1,0 +1,416 @@
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts
+2027-01-01T04:03:45.809Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:03:45.813Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:03:45.814Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:03:45.816Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:03:45.817Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T04:03:45.817Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:03:45.817Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:03:45.817Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-oaEkMQ/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:03:45.824Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts
+2027-01-01T04:03:55.773Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:03:55.773Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts
+2027-01-01T04:04:00.485Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts
+[LogCollector] Persistence enabled: /tmp/mock-electron-userData/logs/app-2027-01-01.log
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:05.998Z DEBUG [ToolExecutor] Executing tool {
+  toolName: 'Write',
+  normalizedToolName: 'Write',
+  params: '{"file_path":"/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-0BBsmg/minutes.md","content":"minutes"}'
+}
+2027-01-01T04:04:06.001Z DEBUG [ToolExecutor] Tool found { toolName: 'Write', requestedToolName: 'Write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:06.008Z DEBUG [ToolExecutor] Skipping file ownership claim without parallel agent identity { toolName: 'Write', sessionId: 'forced-write' }
+2027-01-01T04:04:06.008Z DEBUG [ToolExecutor] Skipping file mutation locks without agent identity {
+  toolName: 'Write',
+  sessionId: 'forced-write',
+  targets: [
+    '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-0BBsmg/minutes.md'
+  ]
+}
+2027-01-01T04:04:06.009Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'write', tool: 'Write', action: 'prompt' }
+2027-01-01T04:04:06.011Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'write',
+  tool: 'Write',
+  action: 'prompt',
+  rule: undefined,
+  mode: 'default'
+}
+2027-01-01T04:04:06.016Z DEBUG [PolicyLoader] No policy files found, using defaults
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:06.042Z DEBUG [ServiceRegistry] Service registered: DatabaseService
+2027-01-01T04:04:06.043Z WARN [DatabaseService] Database not initialized — DB operations will be skipped. Auto-retry in progress (0/3).
+2027-01-01T04:04:06.058Z WARN [ApprovalUserRequest] Approval user request quote unavailable {
+  sessionId: 'forced-write',
+  err: {
+    name: 'Error',
+    message: 'Database not initialized',
+    stack: 'Error: Database not initialized\n' +
+      '    at DatabaseService.ensureDb (/workspace/code-agent/src/host/services/core/databaseService.ts:1369:13)\n' +
+      '    at DatabaseService.getSession (/workspace/code-agent/src/host/services/core/databaseService.ts:1428:10)\n' +
+      '    at withUserRequestQuote (/workspace/code-agent/src/host/permissions/approvalUserRequest.ts:60:23)\n' +
+      '    at OrchestratorPermissionIsland.requestPermission (/workspace/code-agent/src/host/agent/orchestratorPermissions.ts:551:21)\n' +
+      '    at Object.requestPermission (/workspace/code-agent/tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:81:23)\n' +
+      '    at requestPermissionWithTelemetry (/workspace/code-agent/src/host/tools/toolExecutionTelemetry.ts:176:52)\n' +
+      '    at ask (/workspace/code-agent/src/host/tools/toolExecutor.ts:2876:20)\n' +
+      '    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n' +
+      '    at DenialRegistry.observeApproval (/workspace/code-agent/src/host/security/denialRegistry.ts:237:41)\n' +
+      '    at ToolExecutor.executeInCorrelationContext (/workspace/code-agent/src/host/tools/toolExecutor.ts:2873:45)'
+  }
+}
+2027-01-01T04:04:06.059Z DEBUG [AgentOrchestrator] Permission request received {
+  type: 'file_write',
+  tool: 'Write',
+  forceConfirm: true,
+  topology: 'async_agent',
+  path: '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-0BBsmg/minutes.md'
+}
+2027-01-01T04:04:06.060Z INFO [AgentOrchestrator] Approval request raised {
+  requestId: 'perm-11658de9-8576-4fc4-bdbf-47400d424751',
+  sessionId: 'forced-write',
+  tool: 'Write',
+  type: 'file_write',
+  forceConfirm: true,
+  forceConfirmBoundaryOnly: false,
+  reasonCode: 'file_write_outside_home',
+  commandSummary: '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-0BBsmg/minutes.md',
+  decisionRuleIds: [
+    'policy_enforcer:file_write_outside_home',
+    'permission_classifier:file_write_outside_home'
+  ],
+  skillBoundary: null,
+  ledgerOrigin: 'desktop',
+  unattended: false,
+  voice: false,
+  approvalTerminal: false
+}
+2027-01-01T04:04:06.068Z INFO [SecureStorage] Generated fresh persistent encryption key { keyFile: '/tmp/mock-electron-userData/.secure-key' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:06.096Z INFO [AgentOrchestrator] Drained 1 pending permission(s) { response: 'deny' }
+
+ × tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes 1190ms
+   → expected { sessionId: 'forced-write', …(9) } to match object { sessionId: 'forced-write', …(3) }
+(7 matching properties omitted from actual)
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:07.640Z DEBUG [ToolExecutor] Executing tool {
+  toolName: 'Write',
+  normalizedToolName: 'Write',
+  params: '{"file_path":"/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-YLdq7t/minutes.md","content":"minutes"}'
+}
+2027-01-01T04:04:07.641Z DEBUG [ToolExecutor] Tool found { toolName: 'Write', requestedToolName: 'Write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:07.644Z DEBUG [ToolExecutor] Skipping file ownership claim without parallel agent identity { toolName: 'Write', sessionId: 'forced-write' }
+2027-01-01T04:04:07.644Z DEBUG [ToolExecutor] Skipping file mutation locks without agent identity {
+  toolName: 'Write',
+  sessionId: 'forced-write',
+  targets: [
+    '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-YLdq7t/minutes.md'
+  ]
+}
+2027-01-01T04:04:07.645Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'write', tool: 'Write', action: 'prompt' }
+2027-01-01T04:04:07.645Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'write',
+  tool: 'Write',
+  action: 'prompt',
+  rule: undefined,
+  mode: 'default'
+}
+2027-01-01T04:04:07.646Z DEBUG [PolicyLoader] No policy files found, using defaults
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:07.659Z WARN [ApprovalUserRequest] Approval user request quote unavailable {
+  sessionId: 'forced-write',
+  err: {
+    name: 'Error',
+    message: 'Database not initialized',
+    stack: 'Error: Database not initialized\n' +
+      '    at DatabaseService.ensureDb (/workspace/code-agent/src/host/services/core/databaseService.ts:1369:13)\n' +
+      '    at DatabaseService.getSession (/workspace/code-agent/src/host/services/core/databaseService.ts:1428:10)\n' +
+      '    at withUserRequestQuote (/workspace/code-agent/src/host/permissions/approvalUserRequest.ts:60:23)\n' +
+      '    at OrchestratorPermissionIsland.requestPermission (/workspace/code-agent/src/host/agent/orchestratorPermissions.ts:551:21)\n' +
+      '    at Object.requestPermission (/workspace/code-agent/tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:81:23)\n' +
+      '    at requestPermissionWithTelemetry (/workspace/code-agent/src/host/tools/toolExecutionTelemetry.ts:176:52)\n' +
+      '    at ask (/workspace/code-agent/src/host/tools/toolExecutor.ts:2876:20)\n' +
+      '    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n' +
+      '    at DenialRegistry.observeApproval (/workspace/code-agent/src/host/security/denialRegistry.ts:237:41)\n' +
+      '    at ToolExecutor.executeInCorrelationContext (/workspace/code-agent/src/host/tools/toolExecutor.ts:2873:45)'
+  }
+}
+2027-01-01T04:04:07.660Z DEBUG [AgentOrchestrator] Permission request received {
+  type: 'file_write',
+  tool: 'Write',
+  forceConfirm: true,
+  topology: 'async_agent',
+  path: '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-YLdq7t/minutes.md'
+}
+2027-01-01T04:04:07.661Z INFO [AgentOrchestrator] Approval request raised {
+  requestId: 'perm-67e22005-7877-4e79-80b9-040019213f3b',
+  sessionId: 'forced-write',
+  tool: 'Write',
+  type: 'file_write',
+  forceConfirm: true,
+  forceConfirmBoundaryOnly: false,
+  reasonCode: 'file_write_outside_home',
+  commandSummary: '/tmp/code-agent-vitest-run-oaEkMQ/neo-forced-write-YLdq7t/minutes.md',
+  decisionRuleIds: [
+    'policy_enforcer:file_write_outside_home',
+    'permission_classifier:file_write_outside_home'
+  ],
+  skillBoundary: null,
+  ledgerOrigin: 'desktop',
+  unattended: false,
+  voice: false,
+  approvalTerminal: false
+}
+2027-01-01T04:04:07.667Z INFO [AgentOrchestrator] Attended approval mirrored to ledger {
+  requestId: 'perm-67e22005-7877-4e79-80b9-040019213f3b',
+  sessionId: 'forced-write',
+  tool: 'Write'
+}
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes
+2027-01-01T04:04:07.703Z INFO [AgentOrchestrator] Drained 1 pending permission(s) { response: 'deny' }
+
+ × tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes 1601ms
+   → expected { sessionId: 'forced-write', …(9) } to match object { sessionId: 'forced-write', …(3) }
+(7 matching properties omitted from actual)
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes
+2027-01-01T04:04:09.126Z DEBUG [ToolExecutor] Executing tool {
+  toolName: 'Write',
+  normalizedToolName: 'Write',
+  params: '{"file_path":"~/.neo-forced-write-qFghLy/.git/config","content":"minutes"}'
+}
+2027-01-01T04:04:09.128Z DEBUG [ToolExecutor] Tool found { toolName: 'Write', requestedToolName: 'Write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes
+2027-01-01T04:04:09.132Z DEBUG [ToolExecutor] Skipping file ownership claim without parallel agent identity { toolName: 'Write', sessionId: 'forced-write' }
+2027-01-01T04:04:09.133Z DEBUG [ToolExecutor] Skipping file mutation locks without agent identity {
+  toolName: 'Write',
+  sessionId: 'forced-write',
+  targets: [ '~/.neo-forced-write-qFghLy/.git/config' ]
+}
+2027-01-01T04:04:09.134Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'write', tool: 'Write', action: 'prompt' }
+2027-01-01T04:04:09.134Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'write',
+  tool: 'Write',
+  action: 'prompt',
+  rule: undefined,
+  mode: 'default'
+}
+2027-01-01T04:04:09.135Z DEBUG [PolicyLoader] No policy files found, using defaults
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes
+2027-01-01T04:04:09.154Z WARN [ApprovalUserRequest] Approval user request quote unavailable {
+  sessionId: 'forced-write',
+  err: {
+    name: 'Error',
+    message: 'Database not initialized',
+    stack: 'Error: Database not initialized\n' +
+      '    at DatabaseService.ensureDb (/workspace/code-agent/src/host/services/core/databaseService.ts:1369:13)\n' +
+      '    at DatabaseService.getSession (/workspace/code-agent/src/host/services/core/databaseService.ts:1428:10)\n' +
+      '    at withUserRequestQuote (/workspace/code-agent/src/host/permissions/approvalUserRequest.ts:60:23)\n' +
+      '    at OrchestratorPermissionIsland.requestPermission (/workspace/code-agent/src/host/agent/orchestratorPermissions.ts:551:21)\n' +
+      '    at Object.requestPermission (/workspace/code-agent/tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:81:23)\n' +
+      '    at requestPermissionWithTelemetry (/workspace/code-agent/src/host/tools/toolExecutionTelemetry.ts:176:52)\n' +
+      '    at ask (/workspace/code-agent/src/host/tools/toolExecutor.ts:2876:20)\n' +
+      '    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n' +
+      '    at DenialRegistry.observeApproval (/workspace/code-agent/src/host/security/denialRegistry.ts:237:41)\n' +
+      '    at ToolExecutor.executeInCorrelationContext (/workspace/code-agent/src/host/tools/toolExecutor.ts:2873:45)'
+  }
+}
+2027-01-01T04:04:09.155Z DEBUG [AgentOrchestrator] Permission request received {
+  type: 'file_write',
+  tool: 'Write',
+  forceConfirm: true,
+  topology: 'async_agent',
+  path: '~/.neo-forced-write-qFghLy/.git/config'
+}
+2027-01-01T04:04:09.155Z INFO [AgentOrchestrator] Approval request raised {
+  requestId: 'perm-cda82acf-7fe1-4482-bc6a-9e8ac72cd215',
+  sessionId: 'forced-write',
+  tool: 'Write',
+  type: 'file_write',
+  forceConfirm: true,
+  forceConfirmBoundaryOnly: false,
+  reasonCode: null,
+  commandSummary: '~/.neo-forced-write-qFghLy/.git/config',
+  decisionRuleIds: [
+    'policy_enforcer:protected_write_path',
+    'permission_classifier:permission_mode_auto_approve'
+  ],
+  skillBoundary: null,
+  ledgerOrigin: 'desktop',
+  unattended: true,
+  voice: false,
+  approvalTerminal: false
+}
+2027-01-01T04:04:09.156Z INFO [CronWriteGrant] Schedule write grant declined (independent confirmation required) { sessionId: 'forced-write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes
+2027-01-01T04:04:09.174Z INFO [AgentOrchestrator] Drained 1 pending permission(s) { response: 'deny' }
+
+ × tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes 1500ms
+   → expected { type: 'file_write', …(12) } to match object { forceConfirm: true, …(1) }
+(22 matching properties omitted from actual)
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.277Z DEBUG [ToolExecutor] Executing tool {
+  toolName: 'Write',
+  normalizedToolName: 'Write',
+  params: '{"file_path":"~/.neo-forced-write-oM7XEG/minutes.md","content":"minutes"}'
+}
+2027-01-01T04:04:10.277Z DEBUG [ToolExecutor] Tool found { toolName: 'Write', requestedToolName: 'Write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.278Z DEBUG [ToolExecutor] Skipping file ownership claim without parallel agent identity { toolName: 'Write', sessionId: 'forced-write' }
+2027-01-01T04:04:10.278Z DEBUG [ToolExecutor] Skipping file mutation locks without agent identity {
+  toolName: 'Write',
+  sessionId: 'forced-write',
+  targets: [ '~/.neo-forced-write-oM7XEG/minutes.md' ]
+}
+2027-01-01T04:04:10.279Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'write', tool: 'Write', action: 'prompt' }
+2027-01-01T04:04:10.279Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'write',
+  tool: 'Write',
+  action: 'prompt',
+  rule: undefined,
+  mode: 'default'
+}
+2027-01-01T04:04:10.279Z DEBUG [PolicyLoader] No policy files found, using defaults
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.286Z INFO [ToolExecutor] Auto-approved by classifier { tool: 'Write', reason: '写入项目目录内', confidence: 0.95, cached: false }
+2027-01-01T04:04:10.286Z INFO [ToolExecutor] Permission auto-approved { tool: 'Write', rule: 'workspace_write', sessionId: 'forced-write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.296Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 47, matchCount: 0, types: [] }
+2027-01-01T04:04:10.297Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 7, matchCount: 0, types: [] }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.300Z DEBUG [ToolExecutor] Dispatching to protocol resolver { toolName: 'Write', requestedToolName: 'Write' }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.368Z DEBUG [ResourceLockManager] Lock acquired by forced-write:primary for ~/.neo-forced-write-oM7XEG/minutes.md (exclusive)
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.372Z DEBUG [AtomicWrite] Atomic write completed: ~/.neo-forced-write-oM7XEG/minutes.md
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.373Z DEBUG [FileReadTracker] Recorded file read {
+  filePath: '~/.neo-forced-write-oM7XEG/minutes.md',
+  mtime: 1798776250366.5173,
+  size: 7,
+  digest: '90e63d85fa1ab2c8'
+}
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.374Z INFO [ToolProtocol] Write done {
+  filePath: '~/.neo-forced-write-oM7XEG/minutes.md',
+  bytes: 7,
+  existed: false
+}
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.380Z DEBUG [ResourceLockManager] Lock released by forced-write:primary for ~/.neo-forced-write-oM7XEG/minutes.md
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.384Z DEBUG [ToolExecutor] Tool result { toolName: 'Write', success: true, error: undefined }
+2027-01-01T04:04:10.384Z INFO [ToolExecutor] Tool execution completed { toolName: 'Write', success: true, durationMs: 91 }
+
+stderr | tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row
+2027-01-01T04:04:10.385Z WARN [ToolCache] DB cache unavailable, using memory-only cache: Database not initialized
+
+ ✓ tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > (d) detached inside home writes without a request or row 1183ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > detached file_write_outside_home refuses after 30 minutes
+AssertionError: expected { sessionId: 'forced-write', …(9) } to match object { sessionId: 'forced-write', …(3) }
+(7 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+    "forceConfirm": true,
+-   "reasonCode": "file_write_outside_home",
+    "sessionId": "forced-write",
+    "tool": "Write",
+  }
+
+ ❯ tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:120:60
+    118|     expect(requests).toBe(1);
+    119|     expect(rows()).toEqual([{ id, status: 'pending' }]);
+    120|     expect(JSON.parse(approvals.getById(id)!.payloadJson)).toMatchObje…
+       |                                                            ^
+    121|       sessionId, tool: 'Write', forceConfirm: true, reasonCode,
+    122|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > after card file_write_outside_home refuses after 30 minutes
+AssertionError: expected { sessionId: 'forced-write', …(9) } to match object { sessionId: 'forced-write', …(3) }
+(7 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+    "forceConfirm": true,
+-   "reasonCode": "file_write_outside_home",
+    "sessionId": "forced-write",
+    "tool": "Write",
+  }
+
+ ❯ tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:120:60
+    118|     expect(requests).toBe(1);
+    119|     expect(rows()).toEqual([{ id, status: 'pending' }]);
+    120|     expect(JSON.parse(approvals.getById(id)!.payloadJson)).toMatchObje…
+       |                                                            ^
+    121|       sessionId, tool: 'Write', forceConfirm: true, reasonCode,
+    122|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts > Full access forced Write (real SQLite) > scheduled protected_settings_write refuses after 30 minutes
+AssertionError: expected { type: 'file_write', …(12) } to match object { forceConfirm: true, …(1) }
+(22 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+    "forceConfirm": true,
+-   "reasonCode": "protected_settings_write",
++   "reasonCode": undefined,
+  }
+
+ ❯ tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts:111:21
+    109|     const { id } = request;
+    110|     expect(request.parentToolUseId).toBeUndefined();
+    111|     expect(request).toMatchObject({ forceConfirm: true, reasonCode });
+       |                     ^
+    112|     expect(rows()).toEqual([{ id, status: 'pending' }]);
+    113|     if (!detached && !scheduled) {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 1 passed (4)
+   Start at  04:03:38
+   Duration  32.05s (transform 69%, tests 18%, import 13%)

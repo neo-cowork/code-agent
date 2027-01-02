@@ -85,6 +85,7 @@ export function buildApprovalLedgerRow(
     type: fullRequest.type,
     permissionLevel,
     ...(fullRequest.forceConfirm === true ? { forceConfirm: true } : {}),
+    ...(fullRequest.reasonCode ? { reasonCode: fullRequest.reasonCode } : {}),
     ...(fullRequest.outsideAgentTurn === true ? { outsideAgentTurn: true as const } : {}),
     ...(fullRequest.backgroundLane === true || hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
     ...(nativeRunId ? { nativeRunId } : {}),

@@ -1,0 +1,20 @@
+npx eslint tests/unit/permissions/fullAccessForcedApprovalTimeout.realSqlite.test.ts src/host/agent/approvalLedgerRow.ts src/shared/contract/pendingApproval.ts
+exit=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit=0
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit=0
+npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit=0

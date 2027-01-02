@@ -94,6 +94,7 @@ export interface ToolApprovalPayload {
   outsideAgentTurn?: true;
   /** Must-confirm requests offer only one-time approval. */
   forceConfirm?: boolean;
+  reasonCode?: import('./permission').PermissionRequestReason;
   /** Host-owned origin of the request (copied from permission details): scheduled-task flag/name or the user's own quote. */
   startedByAutomation?: boolean;
   startedByFirstWake?: boolean;

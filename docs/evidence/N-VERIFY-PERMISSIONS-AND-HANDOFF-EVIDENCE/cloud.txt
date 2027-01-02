@@ -1,0 +1,27 @@
+Cloud availability (observed before verification, private probe transcribed once)
+resolveAnswerSideRoot: MISSING
+NOT_RUN gates:fast / private-inputs / mini
+missing ~/work/fleet-console/mini/bin/neo-realrun.mjs
+missing ~/work/fleet-console/mini/bin/mq-focus.py
+missing ~/.ship/grab/realrun-dev-model
+missing ~/Neo-dev/rr50-t1
+missing ~/work/code-agent-private-archive
+npm run build:renderer
+✓ built in 14.26s
+Building 1 target(s)...
+Generated src/host/agent/runtime/game/generatedSkillContent.ts is up to date (3 skill(s))
+  ✓ Control plane public keys → dist/web/control-plane-public-keys.json (2 key(s))
+✓ no dev fault injection in release resources/artifacts
+  ✓ Web Server → dist/web/webServer.bundle.cjs (6525ms)
+Done.
+Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)
+ps -eo pid,ppid,stat,comm (Chromium, Playwright and webServer)
+   2193       1 Z    chrome_crashpad
+   2196       1 Z    chrome_crashpad
+   2197       1 Z    chromium
+   2199       1 Z    chromium
+   2840       1 Z    chrome_crashpad
+   2842       1 Z    chrome_crashpad
+   2844       1 Z    chromium
+   2845       1 Z    chromium
+local settings server stopped
