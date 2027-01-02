@@ -399,7 +399,7 @@ interface Segment {
 const ASIDE_RE = /（[^（）()「」『』“”"\n]*(?:）|$)|\([^（）()「」『』“”"\n]*(?:\)|$)|「[^（）()「」『』“”"\n]*」|『[^（）()「」『』“”"\n]*』|“[^（）()「」『』“”"\n]*”|"[^（）()「」『』“”"\n]*"/gu;
 /** 「把「两个页面」改成深色」：引号里只是那几页的叫法，要求在外面。 */
 const ONLY_NAMES_PAGES_RE = new RegExp(String.raw`^\s*(?:${SOURCE_PAGES}|${DEFINITE_PAGES})(?:文件)?\s*$`, 'iu');
-const CLOSES: Record<string, string> = { '（': '）', '(': ')', '「': '」', '『': '』', '“': '”', '"': '"', '【': '】', '〔': '〕', '［': '］', '[': ']', '‘': '’' };
+const CLOSES: Record<string, string> = { '（': '）', '(': ')', '「': '」', '『': '』', '“': '”', '"': '"', '【': '】', '〔': '〕', '［': '］', '[': ']', '‘': '’', '〈': '〉' };
 const CLOSERS = new Set(Object.values(CLOSES));
 const ASIDE_DEPTH = 6;
 /** 一句里换了一件事说、又没有标点的地方。 */
@@ -412,7 +412,7 @@ const BANS_WHAT_FOLLOWS_RE = new RegExp(String.raw`${NEGATOR}(?:[^，,。；;：
 function segmentsOf(line: string): Segment[] {
   const mark = ITEM_MARK_RE.exec(line)?.[0].length ?? 0;
   // 并列文件名之间的逗号不是换了一件事说；引号里只是那几页的叫法时当作没加引号。
-  const text = line.replace(NAMES_JOINED_BY_COMMA_RE, (joined) => joined.replace(/[，,]/u, '、'))
+  const text = line.replace(/(?<![\w-])--(?![\w-])/gu, '——').replace(NAMES_JOINED_BY_COMMA_RE, (joined) => joined.replace(/[，,]/u, '、'))
     .replace(ASIDE_RE, (aside) => (ONLY_NAMES_PAGES_RE.test(aside.slice(1).replace(/[）)」』”"]$/u, '')) ? aside.replace(/^.|[）)」』”"]$/gu, ' ') : aside));
   const done: Segment[] = [];
   const open = (aside: boolean, previous: Segment | undefined, before: string, joint: string, opensItem = false): Segment => ({ text: '', at: [], aside, before, previous, opensItem, joint });
@@ -541,7 +541,7 @@ function itemsOf(lines: readonly string[]): number[][] {
 /** 「也加」「同样处理」：没说加什么、怎么处理，只能接着上一条说。「也写两句」自己说全了，不算。 */
 const ELLIPTIC_RE = /^(?:都|要|得|需要?|请|一样|同样)*(?:加|放|改|换|做|用|套用?|有|来|弄|调|照做|处理|更新|写)?(?:上|好|掉|一下|一[个份遍]|进去)*[\s*`）)」”"]*$/u;
 /** 「前面传的都换掉」「上传的那些文件更新一遍」：要改的是一样现成的东西，没说是新报告里的什么。「产品的修复/发布」是名词，不算。 */
-const CHANGES_THINGS_RE = new RegExp(String.raw`^[\s*>•-]*(?:同时|另外|而且|并且?|还有|把|将|给|请|再)*\s*([^，,。；;：:]{1,20}?的)(?:那[些边]|那?${COUNT}|文件|东西|稿子)*\s*(?:(?:[也都全均再请得]|要(?![点闻素义求])|全部|全都|统统|通通|一律|一概|统一|一起|一并|一同|分别|各自|重新|需要|逐个|逐一|挨个|整个|同样|照样)+\s*([^\s，,。；;：:][^，,。；;：:]*)|(?:换|改|重[做写]|(?:${CHANGE_RE.source}))(?:[成为掉上]|一[下遍个份改])|重[做写])`, 'iu');
+const CHANGES_THINGS_RE = new RegExp(String.raw`^[\s*>•-]*(?:同时|另外|而且|并且?|还有|把|将|给|请|再)*\s*([^，,。；;：:]{1,20}?的)(?:那[些边]|那?${COUNT}|文件|东西|稿子)*\s*(?:(?:[也都全均再请得]|要(?![点闻素义求])|全部|全都|统统|通通|一律|一概|统一|一起|一并|一同|分别|各自|重新|需要|[逐挨每各][个一份页条项张篇]|一[个份页张篇]一?[个份页张篇]地?|个个|全数|悉数|尽数|整个|同样|照样)+\s*([^\s，,。；;：:][^，,。；;：:]*)|(?:换|改|重[做写]|(?:${CHANGE_RE.source}))(?:[成为掉上]|一[下遍个份改])|重[做写])`, 'iu');
 /** 「没有的都补上」「超标的换成红色」：说的是报告里的某几项数据。 */
 const SOME_FIGURES_RE = /没|缺|不足|重复|空|未|无|超|增|涨|降|下滑|异常|重要|关键|逾期|达标|最[多少高低大小重要]|[多少高低大小差]的$/u;
 /** 「a 和 b」「交上来的那些」「甲乙两份」「上次给你的」：指的是现成的东西。 */
@@ -603,9 +603,12 @@ function reachesElsewhere(parts: readonly Part[], earlier: readonly Part[], name
   const sameItem = parts.some(isLayout);
   if (parts.some((part) => saysOfPages(part, parts, names))) return true;
   const changesThings = parts.some((part) => {
-    const [, who, what] = (saysWhere(part) ? null : CHANGES_THINGS_RE.exec(part.text)) ?? [];
-    // 「部门交的」「目录里的」不是报告里的部门小节、目录。「页面里的都列出来」是取材。
-    return who !== undefined && !ON_NEW_REPORT_RE.test(who.replace(/(?:部门|目录)(?!的$)/gu, ' ')) && !SOME_FIGURES_RE.test(who) && !(what && READ_OR_REPORTED_RE.test(what));
+    // 顿号后面、两边带空格的斜杠和加号后面也可以另起一件事：「页面右上角放搜索框、之前交的全部返工」。版式那半句不算。
+    return part.text.split(/、|\s[/+&|]\s/u).some((said) => {
+      const [, who, what] = (PAGE_SPOT_FIRST_RE.test(said) ? null : CHANGES_THINGS_RE.exec(said)) ?? [];
+      // 「部门交的」「目录里的」不是报告里的部门小节、目录。「页面里的都列出来」是取材。
+      return who !== undefined && !ON_NEW_REPORT_RE.test(who.replace(/(?:部门|目录)(?!的$)/gu, ' ')) && !SOME_FIGURES_RE.test(who) && !(what && READ_OR_REPORTED_RE.test(what));
+    });
   });
   if (changesThings) return true;
   const nextItem = !sameItem && earlier.some(isLayout);
@@ -834,16 +837,21 @@ export function findReadOnlyListedInputs(input: {
   const none = new Set<string>();
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
-  const existingNames = new RegExp(existing.map((name) => escapeRegExp(basename(name))).join('|'), 'iu');
+  // 请求里点了名、本轮没写、解析器也没算欠交的文件：「把 a.html 的标题改成……」里的 a.html 就是这样，
+  // 可这句话点到的还是清单里的页，名字得认得，不然整句读成在说新报告，另外两页跟着被放过。
+  const wasWritten = (name: string) => input.produced.some((file) => `/${file.replace(/\\/g, '/')}`.normalize('NFC').endsWith(`/${name.normalize('NFC').replace(/^(?:~\/|\.\/|\/)+/u, '')}`));
+  const alsoNamed = input.requestFiles.filter((name) => !input.missing.includes(name) && !wasWritten(name));
+  const known = [...existing, ...alsoNamed].map((name) => escapeRegExp(basename(name)));
+  const existingNames = new RegExp(known.join('|'), 'iu');
   const covered = coverRequest(unquoteNames(input.request.replace(/[\uE000-\uE002]/gu, ' ')).split('\n'), existingNames);
   if (!covered) return none;
   const lines = covered.map((line) => line.replace(/^(\s{0,8})\s*/u, '$1').replace(/(?<=\S)\s{2,}/gu, ' '));
   const filled = lines.filter((line) => line.trim());
   const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
-  const isListed = (token: string) => existing.some((name) => endsWithName(token, name));
+  const isListed = (token: string) => [...existing, ...alsoNamed].some((name) => endsWithName(token, name));
   const labels = filled.filter((line) => LISTING_LINE_RE.test(line) && (line.match(FILE_NAME_RE) ?? []).some(isListed))
     .flatMap((line) => withoutNames(line).match(PAGE_LABEL_RE) ?? []);
-  const pointers = [...existing.map((name) => escapeRegExp(basename(name))), ...labels];
+  const pointers = [...known, ...labels];
   const { names: outputs, asked, fromProduceList, bareList } = namedOutputs(lines, new RegExp(pointers.join('|'), 'iu'));
   const separate = outputs.filter((output) => !isListed(output));
   if (!separate.some((output) => /\.html?$/iu.test(output))) pointers.push(BARE_PAGES);

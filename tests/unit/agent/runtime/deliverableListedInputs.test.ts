@@ -1834,3 +1834,91 @@ describe('a page-change request is judged on the original text, segment by segme
     expect(result.missing).toEqual([]);
   });
 });
+
+describe('a request that names one listed page to edit, or says whose pages without saying "pages"', () => {
+  const sets = [['a.html', 'b.html', 'c.html'], ['销售.html', '产品.html', '客服.html'], ['sales.html', 'product.html', 'support.html']];
+  const shapes: [string, (pages: readonly string[], report: string, rule: string) => string][] = [
+    ['bullet list', (pages, report, rule) => `源文件：\n${pages.map((page) => `- ${page}`).join('\n')}\n\n把这三个页面的内容汇总成一份周报，保存为 ${report}。\n要求：\n- ${rule}\n完成后确认文件已保存。`],
+    ['numbered list', (pages, report, rule) => `源文件：\n${pages.map((page, at) => `${at + 1}. ${page}`).join('\n')}\n\n把这三个页面的内容汇总成一份周报，保存为 ${report}。\n要求：\n1. ${rule}\n完成后确认文件已保存。`],
+  ];
+  const layouts = sets.flatMap((pages) => ['report.html', 'report.md'].flatMap((report) => shapes.map(([shape, write]) => ({ pages, report, shape, write }))));
+
+  // 解析器把点了名的那一页当成要改的对象，不再算欠交；剩下两页在 main 上照报，这里也得照报。
+  describe.each(layouts)('$shape, $report, $pages.0', ({ pages, report, write }) => {
+    it.each([
+      [0, (page: string) => `把 ${page} 的标题改成「销售」`],
+      [1, (page: string) => `把 ${page} 里的错别字改掉`],
+      [1, (page: string) => `顺便把 ${page} 里的错别字改掉`],
+      [2, (page: string) => `同时把 ${page} 改成深色主题`],
+    ])('editing page %i leaves the other listed pages owed', async (at, rule) => {
+      const result = await gate(write(pages, report, rule(pages[at])), pages, [report]);
+
+      expect(result.missing).toEqual(expect.arrayContaining(pages.filter((page) => page !== pages[at])));
+    });
+
+    it.each([
+      [-1, () => '原文件保持不动'],
+      [0, (page: string) => `${page} 保持不动`],
+      [1, (page: string) => `不要改 ${page}`],
+      [2, (page: string) => `${page} 只读，不要修改`],
+    ])('a protection note (page %i) still leaves nothing owed', async (at, rule) => {
+      const result = await gate(write(pages, report, rule(pages[at] ?? '')), pages, [report]);
+
+      expect(result.missing).toEqual([]);
+    });
+
+    it('a demand on "the ones handed in", one by one, keeps all three owed', async () => {
+      const result = await gate(write(pages, report, '收上来的逐份重弄'), pages, [report]);
+
+      expect(result.missing).toEqual(pages);
+    });
+
+    it('reading "the ones handed in", one by one, leaves nothing owed', async () => {
+      const result = await gate(write(pages, report, '收上来的逐份读一遍'), pages, [report]);
+
+      expect(result.missing).toEqual([]);
+    });
+  });
+
+  const three = sets[0];
+  const ask = (rule: string) => `源文件：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。\n要求：\n${rule}\n完成后确认文件已保存。`;
+  // 第 16 套对照里的十一种接法：版式那半句后面跟着的要求不因为前半句说的是新报告就不看了。
+  const joins: [string, (layout: string, rule: string) => string][] = [
+    ['after 、', (layout, rule) => `- ${layout}、${rule}。`],
+    ['after --', (layout, rule) => `- ${layout}--${rule}`],
+    ['after a slash', (layout, rule) => `- ${layout} / ${rule}`],
+    ['on a bold line', (layout, rule) => `- ${layout}\n  **${rule}**`],
+    ['in ‘’', (layout, rule) => `- ${layout}，批注：‘${rule}’。`],
+    ['in []', (layout, rule) => `- ${layout}[${rule}]`],
+    ['in 〈〉', (layout, rule) => `- ${layout}〈${rule}〉`],
+    ['after ！', (layout, rule) => `- ${layout}！${rule}！`],
+    ['after 同时', (layout, rule) => `- ${layout}，同时${rule}。`],
+    ['as a numbered sub-item', (layout, rule) => `- ${layout}\n  1) ${rule}`],
+    ['as an English-quoted sentence', (layout, rule) => `- ${layout}. "${rule}"`],
+  ];
+
+  describe.each(joins)('%s', (_join, write) => {
+    it.each([
+      '收上来的逐份重弄',
+      '之前交的全部返工',
+      '现存的一概改版',
+      '交上来的挨个重排',
+      '发过来的一份份重做',
+    ])('a demand on whose pages they are stays owed: %s', async (rule) => {
+      const result = await gate(ask(write('页面右上角放搜索框', rule)), three, ['report.html']);
+
+      expect(result.missing).toEqual(three);
+    });
+
+    it.each([
+      '底部放版权',
+      '原文件保持不动',
+      '逾期的全部标红',
+      '收上来的逐份读一遍',
+    ])('a second layout, protection or reading note leaves nothing owed: %s', async (rule) => {
+      const result = await gate(ask(write('页面右上角放搜索框', rule)), three, ['report.html']);
+
+      expect(result.missing).toEqual([]);
+    });
+  });
+});
