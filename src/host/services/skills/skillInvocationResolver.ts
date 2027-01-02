@@ -10,8 +10,47 @@ import { hasOfficialSkillSections } from '../../security/skillOfficialSectionGua
 import { renderSkillContent } from './skillRenderer';
 import { hasSkillExecutor, runRegisteredSkillExecutor } from './skillExecutorRegistry';
 import { createLogger } from '../infra/logger';
+import { isBashToolName } from '../../tools/toolNames';
 
 const logger = createLogger('SkillInvocationResolver');
+
+const BUILTIN_BASH_SCRATCH_GUIDANCE =
+  '\n\nScratch files: put helper scripts and intermediate files in `./.work/` under the working folder, never in `/tmp` or `$TMPDIR`; save only the requested file outside `./.work/`, at the path the request gives: a bare file name means directly in the working folder. '
+  + 'A folder the skill names for its own working files (for example `slide-deck/<topic>/`) holds intermediate files only. '
+  + 'If you hand the work to another agent, pass these rules on and check the requested file at that path yourself before reporting completion.';
+
+// 真实跑出来的英文会话：正文是英文，文件链接写成“打开 region-summary.xlsx”，步骤清单是中文还夹着工具名。
+// 技能正文是中文，这一句用英文写在最后。
+const BUILTIN_USER_LANGUAGE_GUIDANCE =
+  '\n\nLanguage: write the closing reply, the label of a file link and every step title in the language of the user\'s request '
+  + '(for an English request `[Open report.xlsx](!open:report.xlsx)`), and leave tool names and script output out of them.';
+
+// 真实跑出来的中文 /research-brief-and-split 会话：回复写“三处已修正后保存”，实际只保存过一次，文件里三处都没有改。
+const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
+  '\n\nClosing reply: describe the file as it is saved now. If you find something to correct, save the correction with a tool before you reply; '
+  + 'never write that something was corrected when no tool call saved that change. '
+  // 同一个技能的另一次会话：brief 引了“旧表还有失败就往后推”，回复却写后推的条件“两份材料都没有”。
+  + 'Before you write that something is missing or undecided, look it up in the saved file and its sources: '
+  + 'state any condition, date or owner they give, and call only the detail that is really absent missing. '
+  + 'When the file lists several open items, name them all or say how many there are; never present one of them as the only one.';
+
+// 具体哪句话容易看错，由主机按原文算好、跟在读到的材料后面（sourceReadingNotes.ts），收尾前再拿它核一遍成品。
+// 这里只留通用的几条，不再往上堆例子：以前每轮加一段规则，模型照样会漏。
+const BUILTIN_SOURCE_TIMING_GUIDANCE =
+  '\n\nWorking from source files: a file you read may come back with a <source-notes> list, worked out from that file line by line. '
+  + 'The notes are correct. Before you save, check every sentence, table cell and slide that touches one of them, then do the same for the reply. Never copy or mention the list itself. '
+  + 'The same rules hold for anything the notes do not cover:\n'
+  + '- A date, condition, agreement or owner belongs only to the event or task the source gives it to. Do not carry it over to a related one, and do not say that one step waits for or decides another unless the source does. '
+  + 'When two sources use different names and do not say whether they mean the same event, say just that; it is not a conflict.\n'
+  + '- Proposed is not decided, and not done yet is not failed. Someone who proposes, discusses or takes a task is not the decision maker or follow-up owner of a related issue; where the source names nobody, write "not assigned".\n'
+  + '- Timing tied to an event ("after the check passes") is stated timing: write it in the source\'s words, never as missing. When the source gives a day and an event together, keep both.\n'
+  + '- Keep the qualifier of every date (before, by, on, not until, tentatively), in short forms too: "before the 8th" is not "by the 8th" and not "the 8th". Add none the source lacks: a task put on Friday is "on Friday", not "by Friday".\n'
+  + '- A condition gets a completion date only if the source gives that condition one; a related task\'s date is not it.\n'
+  + '- What the sources really leave out is pending: an owner, a deadline, a task with no time, something postponed with no new date. List each in the file and name each in the reply.\n'
+  + '- Report a date conflict only when two statements about the same work fit no common date, or a source contradicts itself. Count weekdays from the date on the source first. Quote both.';
+
+/** 技能的 allowed-tools 里两种写法都有。 */
+const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
 
 const NAME_PATTERN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 const DIRECT_SLASH_PATTERN = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?\s*$/i;
@@ -429,6 +468,13 @@ export async function buildSkillInvocationContext(
     promptContent += `
 
 日程简报的职责已经明确。首次起草时跳过访谈，本轮直接调用 propose_role，不要询问唤醒时间、清单范围或格式。按用户所说只读日历、列出当天安排。未明确几点就省略 dailyBriefTime，不要声称已设置定时任务。创建仍按上述确认规则处理。后续修改或退出按用户最新要求处理。`;
+  }
+
+  if (skill.source === 'builtin' && allowedTools.some(isBashToolName)) {
+    promptContent += BUILTIN_BASH_SCRATCH_GUIDANCE;
+  }
+  if (skill.source === 'builtin' && allowedTools.some((name) => isBashToolName(name) || FILE_WRITE_TOOLS.has(name))) {
+    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE + BUILTIN_TRUTHFUL_REPLY_GUIDANCE + BUILTIN_SOURCE_TIMING_GUIDANCE;
   }
 
   const contextModifier: SkillContextModifier = {};

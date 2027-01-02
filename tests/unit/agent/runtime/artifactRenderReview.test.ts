@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
@@ -41,13 +41,14 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
-import { applyDeliverableCloseGates, type ArtifactRenderReviewDeps } from '../../../../src/host/agent/runtime/artifactRenderReview';
+import { applyDeliverableCloseGates, deliveryRepairReminder, type ArtifactRenderReviewDeps } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { ArtifactState, type ArtifactRenderReviewStamp } from '../../../../src/host/agent/runtime/artifactState';
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
 import { readbackFileEvidence } from '../../../../src/host/agent/runtime/fileEvidenceReadback';
 import { rasterizePdfToImages } from '../../../../src/host/tools/media/officeRaster';
 import { ARTIFACT_RENDER_REVIEW, TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message } from '../../../../src/shared/contract';
+import { openpyxlWorkbook } from '../../../helpers/openpyxlWorkbook';
 import { writeCleanDocx, writeMarkdownResidueDocx, writeOverflowDocx } from './artifactRenderReview.fixtures';
 
 const workRoot = path.join(os.tmpdir(), `artifact-render-review-${process.pid}-${Date.now()}`);
@@ -455,6 +456,33 @@ describe('xlsx structure check', () => {
     );
     zip.file('xl/drawings/drawing1.xml', '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>');
     writeFileSync(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+    const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
+    expect(stamp?.issues).toEqual([]);
+    expect(result.action).toBe('pass');
+  });
+
+  it.each([
+    ['批注', { cellNote: true, chart: false }],
+    ['图表', { cellNote: false, chart: true }],
+    ['批注和图表', { cellNote: true, chart: true }],
+  ] as const)('模型用 openpyxl 写的表格（带%s）不报「xlsx 无法打开」', async (_title, visual) => {
+    mkdirSync(workRoot, { recursive: true });
+    const filePath = path.join(workRoot, 'openpyxl-summary.xlsx');
+    writeFileSync(filePath, await openpyxlWorkbook({
+      sheetName: '区域汇总',
+      cells: { A1: '区域', B1: '销售额', A2: '华东', B2: '169000', A3: '合计', B3: '400000' },
+      ...visual,
+    }));
+    const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
+    expect(stamp?.issues).toEqual([]);
+    expect(stamp?.status).toBe('passed');
+    expect(result.action).toBe('pass');
+  });
+
+  it('openpyxl 写的图表页（没有单元格）不报空表', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const filePath = path.join(workRoot, 'openpyxl-chart-only.xlsx');
+    writeFileSync(filePath, await openpyxlWorkbook({ sheetName: '图', cells: {}, chart: true }));
     const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
     expect(stamp?.issues).toEqual([]);
     expect(result.action).toBe('pass');
@@ -1268,5 +1296,42 @@ describe('I6 combined-delivery aggregation: never false-pass when any required f
       { file: htmlPath, status: 'passed' },
       { file: mp4Path, status: 'skipped', reason: 'skipped_render_failed' },
     ]);
+  });
+});
+
+// 退回要求挂在请求末尾：点名的文件还没全部重新保存时照旧，全部保存过以后不再重复旧问题。
+describe('deliveryRepairReminder', () => {
+  const root = path.join(os.tmpdir(), `delivery-repair-reminder-${process.pid}-${Date.now()}`);
+  beforeEach(() => mkdirSync(root, { recursive: true }));
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('repeats the findings until every named file was saved again, a missing file counts once it exists', async () => {
+    const saved = path.join(root, 'report.md');
+    writeFileSync(saved, '# 报告\n\n负责人：[待填写]\n');
+    const gate = await applyDeliverableCloseGates({
+      workingDirectory: root,
+      messages: [message(), message({
+        id: 'wrote-1', role: 'assistant', content: '',
+        toolCalls: [{ id: 'write-1', name: 'Write', arguments: { file_path: saved } }],
+        toolResults: [{ toolCallId: 'write-1', success: true, output: 'ok', metadata: { outputPath: saved } }],
+      })],
+      finalText: '已生成 `report.md` 和 `appendix.docx`。',
+      diskRepairsUsed: 0,
+      visualRepairsUsed: 0,
+    });
+    if (gate.action !== 'repair') throw new Error('expected a repair round');
+    expect(gate.files).toEqual(expect.arrayContaining([saved, path.join(root, 'appendix.docx')]));
+
+    const reminder = deliveryRepairReminder(gate)!;
+    expect(reminder()).toContain(gate.prompt);
+
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(saved, later, later);
+    expect(reminder()).toContain(gate.prompt);
+
+    writeFileSync(path.join(root, 'appendix.docx'), 'x');
+    expect(reminder()).not.toContain(gate.prompt);
+    expect(reminder()).toContain('重新保存过');
+    expect(reminder()).toContain('系统会重新检查');
   });
 });

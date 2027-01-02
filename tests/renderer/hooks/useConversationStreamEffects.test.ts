@@ -6,6 +6,7 @@ import {
   removeUncommittedAssistantDraft,
 } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { buildArtifactOwnershipItems } from '../../../src/renderer/utils/artifactOwnership';
 import { parseModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 
 describe('removeUncommittedAssistantDraft', () => {
@@ -283,6 +284,44 @@ describe('applyConversationStreamEvent host-owned user message', () => {
     );
 
     expect(messagesRef.current).toEqual([existing]);
+  });
+
+  // 真跑 zh/r14-xlsx-1：宿主把回复里链接的成品挂在最终消息上，界面收这条消息时丢掉了它，
+  // 现场看不到产物卡，重新打开会话才出现。
+  it('keeps the files the host attached to the final reply, so the live page lists them as outputs', () => {
+    const messagesRef = { current: [{ id: 'turn-1', role: 'assistant', content: '', timestamp: 300 } as Message] };
+    const path = '/Users/me/skill-work/region-summary.xlsx';
+    const actions = {
+      ...makeActions(messagesRef),
+      updateMessage: (id: string, updates: Partial<Message>) => {
+        messagesRef.current = messagesRef.current.map((m) => (m.id === id ? { ...m, ...updates } : m));
+      },
+    };
+
+    applyConversationStreamEvent(
+      {
+        type: 'message',
+        data: {
+          id: 'final-1', role: 'assistant', content: '[打开 region-summary.xlsx](!open:region-summary.xlsx)',
+          metadata: {
+            correlation: { turnId: 'turn-1' },
+            replyFileArtifacts: [
+              { artifactId: 'artifact_1', kind: 'spreadsheet', role: 'deliverable', sourceTool: 'assistant', name: 'region-summary.xlsx', path, createdAt: '2026-12-30T06:34:59.658Z' },
+              { kind: 'spreadsheet', name: 'no-path.xlsx' },
+            ],
+          },
+        },
+      },
+      { currentTurnMessageId: 'turn-1', committedAssistantMessageIds: new Set<string>(), lastDeltaSeqByTurn: new Map<string, number>(),
+      segmentRedirectByTurn: new Map<string, { segmentId: string; splitAtAttempt: number }>() },
+      actions,
+    );
+
+    const { turns } = projectTurns(
+      [{ id: 'user-1', role: 'user', content: '/xlsx 汇总', timestamp: 200 }, ...messagesRef.current], 'session-1', false,
+    );
+    const items = turns.flatMap((turn) => buildArtifactOwnershipItems(turn, undefined, '/Users/me/skill-work'));
+    expect(items).toMatchObject([{ kind: 'file', role: 'deliverable', label: 'region-summary.xlsx', path }]);
   });
 
   it('still merges assistant commits into the streaming draft', () => {

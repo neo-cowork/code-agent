@@ -214,6 +214,12 @@ export const TURN_OUTCOME = {
    */
   INPUT_MATERIALS_DIR_NAMES: inputMaterialsNames.zh.INPUT_MATERIALS_DIR_NAMES,
   /**
+   * 内置技能的临时目录名（工作目录下，辅助脚本和中间文件放这里，见带 Bash 的内置技能的指引行）：
+   * 路径里带这些段的文件是过程文件，不是交付物——不进产物列表，也不按「请求的文件已写出」算；
+   * 用户点名的文件除外。
+   */
+  SKILL_SCRATCH_DIR_NAMES: ['.work'] as readonly string[],
+  /**
    * 单次落盘核对处理的声称路径上限。declare_deliverables 没有数量上限，
    * 超出的声称不核对、不参与 verified 提升——收尾同步 IO 必须有界（ai-review #2007）。
    */
@@ -245,6 +251,15 @@ export const ARTIFACT_RENDER_REVIEW = {
   MAX_REPAIR_ROUNDS: 3,
   /** 会走渲染审查的交付物扩展名（PPT 仍走 visualReview，不在此列） */
   RENDERABLE_EXTENSIONS: ['docx', 'pdf', 'xlsx'] as const,
+  /** 表格每张表都不超过这些行列数时，收尾渲染按整表一页出图；更大的表仍按打印分页 */
+  SINGLE_PAGE_SHEET_MAX_ROWS: 60,
+  SINGLE_PAGE_SHEET_MAX_COLUMNS: 20,
+  /** 整表一页的页图长边不到这个像素数时按更高分辨率重出（小表裁边后只有七八百像素宽，字看不清） */
+  SHEET_PAGE_MIN_LONG_SIDE_PX: 1400,
+  /** 重出的分辨率至多是首轮（150 DPI）的这个倍数 */
+  SHEET_PAGE_MAX_RENDER_SCALE: 3,
+  /** 整表一页的页图四周留白占长边的比例（裁边的图里内容贴着图边，读起来像被截断） */
+  SHEET_PAGE_PADDING_RATIO: 0.03,
 } as const;
 
 /** System prompt 预算配置（GAP-023 动态化） */
@@ -264,6 +279,30 @@ export const WORKFLOW_ANTI_LOOP = {
 } as const;
 
 /** Generator-Critic 交付前自动验证配置（GAP-013） */
+/** 收尾前拿原材料要点核对成品和回复（sourceFactReview.ts） */
+export const SOURCE_FACT_REVIEW = {
+  /** 对不上时最多退回修几轮；用完照常交付并留日志 */
+  MAX_REPAIR_ROUNDS: 2,
+  /** 一次收尾最多核多少条要点（每条问快模型 2 次，答得不一样再加 1 次） */
+  MAX_FACTS: 24,
+  CONCURRENCY: 4,
+  /** 整个核对的总时限，到点就用已经核完的结果 */
+  TIMEOUT_MS: 60_000,
+  MAX_OUTPUT_TOKENS: 1_200,
+  /** 成品加回复超过这个长度就不核，避免把长文档整份反复发出去 */
+  MAX_OUTPUT_CHARS: 40_000,
+  MAX_FILES: 3,
+  MAX_REPORTED: 8,
+  /** 照抄原文的行，除原文外最多还能带这么多字（文件名、时间戳、说话人） */
+  MAX_QUOTE_MARGIN_CHARS: 40,
+  /** 单次提问的上限：一次没回来就当弃权，不拖住整轮 */
+  CALL_TIMEOUT_MS: 10_000,
+  /** 单次提问没答上来时一共试几次 */
+  CALL_ATTEMPTS: 2,
+  /** 原文里相邻两字有这么大比例出现在这一行里，就算照抄 */
+  QUOTE_SIMILARITY: 0.85,
+} as const;
+
 export const DELIVERY_CRITIC = {
   /** 触发 critic 的最小修改文件数（修改 ≥N 个文件的 run 才值得花一次子代理审查） */
   FILE_THRESHOLD: 3,

@@ -16,6 +16,9 @@ import { CONVERT_TIMEOUTS, PDF_RENDER } from './ppt/constants';
 import { ensureLibreOffice } from '../../runtime/libreOffice/ensure';
 import { LibreOfficeNotReadyError } from '../../runtime/libreOffice/errors';
 import { findLibreOfficePath, getLibreOfficeCandidates } from '../../runtime/libreOffice/lookup';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('OfficeRaster');
 
 function execFileAsync(
   file: string,
@@ -117,33 +120,98 @@ export function resolvePdftoppm(): string | null {
   return whichSync('pdftoppm');
 }
 
-export async function convertOfficeToPdf(inputPath: string, pdfDir: string, signal?: AbortSignal): Promise<string> {
-  signal?.throwIfAborted?.();
-  if (!fs.existsSync(pdfDir)) {
-    fs.mkdirSync(pdfDir, { recursive: true });
-  }
-  const soffice = getLibreOfficePath();
+export interface OfficeToPdfOptions {
+  /**
+   * 工作表的每一张表整表出一页，不按打印分页切开。审阅用：按分页出图时，一张放在表右侧的图表会被页边
+   * 切成两半，逐页看图的一方读到的是「图表被裁切」，而表格本身没有问题。LibreOffice 7.2 起支持。
+   */
+  singlePageSheets?: boolean;
+}
+
+/** calc_pdf_Export 的 SinglePageSheets 过滤选项（LibreOffice 7.2 起）。 */
+const SINGLE_PAGE_SHEETS_PDF = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}';
+
+async function runLibreOfficeConversion(
+  soffice: string,
+  inputPath: string,
+  target: string,
+  outputDir: string,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<void> {
   const fontConfig = resolveOfficeFontConfig(process.env);
   // A running GUI instance would handle the conversion with its own font environment.
   const profile = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-office-'));
   try {
     await execFileAsync(
       soffice,
-      [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--convert-to', 'pdf', '--outdir', pdfDir, inputPath],
+      [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--convert-to', target, '--outdir', outputDir, inputPath],
       {
-        timeout: CONVERT_TIMEOUTS.PDF_CONVERT, encoding: 'utf8', signal,
+        timeout, encoding: 'utf8', signal,
         env: fontConfig ? { ...process.env, FONTCONFIG_FILE: fontConfig } : process.env,
       },
     );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`LibreOffice conversion failed: ${message}`, { cause: err });
   } finally {
     await fs.promises.rm(profile, { recursive: true, force: true });
   }
+}
 
+/**
+ * 把工作簿的一份副本交给 LibreOffice 重新保存，返回带有公式结果的 xlsx 内容。
+ * 全程在临时目录里做，用户的文件不动；没有 LibreOffice 时抛 LibreOfficeNotReadyError。
+ */
+export async function recalculateWorkbookCopy(workbook: Buffer): Promise<Buffer> {
+  const soffice = getLibreOfficePath();
+  const dir = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-recalc-'));
+  try {
+    const input = path.join(dir, 'workbook.xlsx');
+    const outputDir = path.join(dir, 'out');
+    await fs.promises.mkdir(outputDir);
+    await fs.promises.writeFile(input, workbook);
+    await runLibreOfficeConversion(soffice, input, 'xlsx', outputDir, CONVERT_TIMEOUTS.WORKBOOK_RECALC);
+    return await fs.promises.readFile(path.join(outputDir, 'workbook.xlsx'));
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function convertOfficeToPdf(
+  inputPath: string,
+  pdfDir: string,
+  signal?: AbortSignal,
+  options: OfficeToPdfOptions = {},
+): Promise<string> {
+  signal?.throwIfAborted?.();
+  if (!fs.existsSync(pdfDir)) {
+    fs.mkdirSync(pdfDir, { recursive: true });
+  }
+  const soffice = getLibreOfficePath();
   const baseName = path.basename(inputPath, path.extname(inputPath));
   const pdfPath = path.join(pdfDir, `${baseName}.pdf`);
+  const convert = (target: string): Promise<void> => (
+    runLibreOfficeConversion(soffice, inputPath, target, pdfDir, CONVERT_TIMEOUTS.PDF_CONVERT, signal)
+  );
+
+  if (options.singlePageSheets) {
+    try {
+      await convert(SINGLE_PAGE_SHEETS_PDF);
+      if (fs.existsSync(pdfPath)) return pdfPath;
+      logger.warn('whole-sheet spreadsheet rendering produced no PDF, falling back to paged rendering', { file: baseName });
+    } catch (err: unknown) {
+      // 取消不是失败：不重试，把原因原样交给调用方。
+      if (signal?.aborted) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn('whole-sheet spreadsheet rendering failed, falling back to paged rendering', { file: baseName, reason: message });
+    }
+  }
+
+  try {
+    await convert('pdf');
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`LibreOffice conversion failed: ${message}`, { cause: err });
+  }
+
   if (!fs.existsSync(pdfPath)) {
     throw new Error(`PDF not generated: ${pdfPath}`);
   }

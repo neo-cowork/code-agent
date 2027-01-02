@@ -111,6 +111,15 @@ describe('tool-output hits in cross-session search', () => {
     expect(snippet.trimEnd()).toMatch(/14 November$/);
   });
 
+  it('leaves the notes added for the model out of the snippet', async () => {
+    seedMessage('s1-notes', 's1', 'tool', JSON.stringify([
+      { toolCallId: 'call-3', success: true, output: 'Read version digest: adc64d59c70fe897\n     1\tVendor code: NOTES-TOKEN-88\n\n<source-notes>\nheader\n- vendor.md:1 not done yet\n</source-notes>\n\n<document-evidence>{"path":"/tmp/ws/vendor.md"}</document-evidence>' },
+    ]), 1004);
+    const snippet = (await performCrossSessionSearch('NOTES-TOKEN-88', {})).results[0].snippet;
+    expect(snippet.trimEnd()).toMatch(/NOTES-TOKEN-88\**$/);
+    expect(snippet).not.toContain('source-notes');
+  });
+
   it('does not return tool rows when the caller filters role=user', async () => {
     const r = await performCrossSessionSearch(TOKEN, { role: 'user' });
     expect(r.results).toEqual([]);

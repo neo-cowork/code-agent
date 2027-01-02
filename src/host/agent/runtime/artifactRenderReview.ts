@@ -15,13 +15,17 @@ import JSZip from 'jszip';
 import { ARTIFACT_RENDER_REVIEW } from '../../../shared/constants/agent';
 import type { Message } from '../../../shared/contract';
 import type { ContextInjectionSource } from '../../../shared/contract/contextView';
+import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
 import { createLogger } from '../../services/infra/logger';
+import { runSourceFactReview } from './sourceFactReview';
 import {
   isLibreOfficeAvailable,
   convertOfficeToPdf,
   rasterizePdfToImages,
 } from '../../tools/media/officeRaster';
 import { inspectPptxQuality } from '../../tools/media/ppt/ooxmlInspector';
+import { frameSheetPages } from '../../tools/media/sheetPageFrame';
+import { withRoomForSpilledText } from '../../tools/media/sheetSpillPage';
 import { inspectHtmlQuality, type HtmlQualityCheckResult } from '../../tools/media/htmlQualityCheck';
 import {
   inspectVideoQuality,
@@ -33,6 +37,10 @@ import {
   type ImageQualityCheckOptions,
   type ImageQualityCheckResult,
 } from '../../tools/media/imageQualityCheck';
+import {
+  loadXlsxCellView,
+  workbookWithinSheetLimits,
+} from '../../tools/modules/network/xlsxCellView';
 import {
   collectDeliverableClaims,
   normalizeDeliverablePath,
@@ -184,6 +192,28 @@ severity: high（影响阅读或主体破损）| medium（明显难看）| low�
 {"passed": false, "issues": [{"kind": "overlap", "description": "用你看见的具体内容写", "severity": "high"}]}
 kind 只能是 overflow | overlap | cramped | low_contrast | template_residue
 severity: high（严重影响观看）| medium（明显缺陷）| low（微调）`;
+  }
+  if (kind === 'xlsx') {
+    return `你是表格版面审查员。请看这张「${kind}」第 ${pageNumber} 张工作表的渲染图。按这个顺序检查，只报告让人读不到或读错内容的问题：
+1. overflow：单元格里的字缺了一截、数字显示成 ####、长句被右边的单元格挡住后半句
+2. overlap：图表、图片或形状盖住了单元格里的文字或数字。一句话写到图表边上就断了，后半句看不到，也算被盖住
+3. cramped：行高太小，字的上下被切掉
+4. low_contrast：文字与底色对比过低、难以阅读
+5. template_residue：占位框/示例水印/中文缺字方块(□)残留
+
+下面这些是表格的正常样子，passed 应为 true，不要写进 issues：
+- 右对齐的数字或日期紧挨着下一列左对齐的文字，而每个字都完整
+- 没有网格线、网格线很淡，或两列之间没有竖线
+- 表格或图表旁边有空白
+
+报告 overflow 或 overlap 前，先确认字在哪里断掉或被盖住。每个字、每句话都完整，就不要报告。
+
+只返回 JSON，不要其他文字：
+{"passed": true, "issues": []}
+或
+{"passed": false, "issues": [{"kind": "overlap", "description": "写出哪句话或哪个数字在哪里断掉，不要照抄本说明", "severity": "high"}]}
+kind 只能是 overflow | overlap | cramped | low_contrast | template_residue
+severity: high（内容读不到）| medium（明显难看）| low（微调）`;
   }
   return `你是文档版面审查员。请看这张「${kind}」第 ${pageNumber} 页的渲染图。按这个顺序检查，只报告看得到的问题：
 1. overflow：文字溢出或被截断、表格出页被裁切
@@ -373,8 +403,13 @@ async function sheetHasDrawingOrChart(filePath: string, worksheet: ExcelJS.Works
 
 async function checkXlsxStructure(filePath: string): Promise<ArtifactRenderIssue[]> {
   try {
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(filePath);
+    // openpyxl 写的批注、图表内置读取器读不了：这里只看单元格，空表豁免另读原文件里的关系。
+    const { workbook, withoutVisualParts, firstError } = await loadXlsxCellView(filePath);
+    if (withoutVisualParts) {
+      logger.warn('xlsx read without its drawings, charts, pictures and cell notes; the sheet check covers cells only', {
+        reason: firstError,
+      });
+    }
     if (workbook.worksheets.length === 0) {
       return [{ file: filePath, page: 1, kind: 'overflow', description: '工作簿没有工作表', severity: 'high' }];
     }
@@ -411,13 +446,32 @@ async function rasterizeDeliverable(
   const canonicalInput = fs.realpathSync(filePath);
   const ext = extensionOf(canonicalInput);
   const baseName = path.basename(canonicalInput, path.extname(canonicalInput));
+  // 表格按打印分页出图时，放在表右侧的图表会被页边切成两半，逐页看图读到的是「图表被裁切」；
+  // 行列都不多的工作簿改成每张表整表一页，看图的一方看到的就是表格应用里那张表。
+  const singlePageSheets = ext === 'xlsx'
+    && await workbookWithinSheetLimits(canonicalInput, {
+      rows: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_ROWS,
+      columns: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_COLUMNS,
+    });
+  // 整表一页按已用列裁边：伸到右边空白列上的长句会被页边切掉，先在临时副本里撑开页宽。
+  const printable = singlePageSheets
+    ? await withRoomForSpilledText(canonicalInput, path.join(screenshotDir, '_sheet'))
+    : canonicalInput;
   const pdfPath = ext === 'pdf'
     ? canonicalInput
-    : await convertOfficeToPdf(canonicalInput, path.join(screenshotDir, '_pdf'), signal);
-  return rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
+    : await convertOfficeToPdf(printable, path.join(screenshotDir, '_pdf'), signal, { singlePageSheets });
+  const pages = await rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
     maxPages: ARTIFACT_RENDER_REVIEW.MAX_PAGES,
     signal,
   });
+  // 整表一页按内容裁边：补上白边、把太小的页重出清楚，看图的一方不会再把贴着图边的数字读成被截断。
+  if (!singlePageSheets || pages.length === 0) return pages;
+  return [...await frameSheetPages({
+    pages, pdfPath, outputDir: screenshotDir, baseName, signal,
+    minLongSide: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_MIN_LONG_SIDE_PX,
+    maxRenderScale: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_MAX_RENDER_SCALE,
+    paddingRatio: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_PADDING_RATIO,
+  })];
 }
 
 export type ArtifactRenderReviewDeps = {
@@ -752,6 +806,7 @@ function buildVisualRepairPrompt(issues: readonly ArtifactRenderIssue[]): string
     '交付物视觉审查未通过。请按页修复下面的版面问题，然后重新收尾：',
     ...lines,
     '优先处理溢出/截断，再处理重叠、挤压、低对比、模板残留。',
+    '先用工具改动文件本身并重新保存，再收尾。只重写回复、没有改文件，不算修复。',
     '修完后不要在问题仍在的情况下再次声称已交付。',
     '</artifact-render-review>',
   ].join('\n');
@@ -865,13 +920,40 @@ export type DeliverableCloseGateResult =
   | { action: 'pass'; content: string; replaced?: true; exhaustedContentFindings?: DeliverableMissing[]; otherMissing?: DeliverableMissing[] }
   | {
     action: 'repair';
-    kind: 'disk' | 'visual';
+    kind: 'disk' | 'visual' | 'source';
     prompt: string;
     tag: ContextInjectionSource;
     logMessage: string;
+    /** 被点名的文件（绝对路径）。 */
+    files: string[];
     missing?: string[];
     items?: readonly DeliverableRepairLogItem[];
   };
+
+function savedVersion(file: string): string {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  return stat ? `${stat.mtimeMs}:${stat.size}` : 'absent';
+}
+
+/**
+ * 退回时放在历史末尾的提醒，每次请求重新取；通过时撤下。
+ * 被点名的文件都重新保存过以后，检查结果说的就是旧文件：再原样重复，模型会以为没有修好，反复改同一处。
+ */
+export function deliveryRepairReminder(gate: DeliverableCloseGateResult): (() => string) | undefined {
+  if (gate.action !== 'repair') return undefined;
+  const { prompt } = gate;
+  const checked = gate.files.map((file) => ({ file, version: savedVersion(file) }));
+  return () => {
+    if (gate.kind === 'source' && checked.length === 0) {
+      return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。`;
+    }
+    if (checked.length > 0 && checked.every(({ file, version }) => savedVersion(file) !== version)) {
+      const names = checked.map(({ file }) => `\`${path.basename(file)}\``).join('、');
+      return `上一次收尾时的检查结果说的是当时的文件。${names} 在那之后已经重新保存过，那份结果没有跟着更新，不能用来判断现在的文件。提到的几条都改过了，就现在重新写完整的交付说明（做了什么、关键结果、文件在哪）收尾，系统会重新检查；还有没改的，先改完再收尾。那次回复已经撤下，用户没有看到，不要只写修了什么。`;
+    }
+    return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。文件还没改就先动手改。改好并保存以后重新写完整的交付说明（做了什么、关键结果、文件在哪），不要只写修了什么；系统会重新检查。`;
+  };
+}
 
 /** 落盘核对之后接渲染审查。messageProcessor 只调这一处，避免两套补轮分叉。 */
 export async function applyDeliverableCloseGates(input: {
@@ -882,6 +964,9 @@ export async function applyDeliverableCloseGates(input: {
   finalText: string;
   diskRepairsUsed: number;
   visualRepairsUsed: number;
+  sourceRepairsUsed?: number;
+  /** 当前内置技能的边界：只有它写的成品才拿原材料核对 */
+  skillToolBoundary?: SkillToolBoundary;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[]; getUserApprovedFiles?(): readonly string[] };
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
@@ -924,6 +1009,7 @@ export async function applyDeliverableCloseGates(input: {
       prompt: disk.prompt,
       tag: 'deliverable-disk-check',
       logMessage: `[DeliverableDiskCheck] deliverables ${hasMissingFile ? 'not on disk' : 'need repair'}, bounded repair round fed back`,
+      files: uniquePaths(disk.missing.map((item) => item.claim.resolved)),
       missing: disk.missing.map((item) => item.requestedFormat ?? item.claim.resolved),
       items,
     };
@@ -949,6 +1035,18 @@ export async function applyDeliverableCloseGates(input: {
       prompt: visual.prompt,
       tag: 'artifact-render-review',
       logMessage: '[ArtifactRenderReview] visual issues, bounded repair round fed back',
+      files: uniquePaths(visual.stamp.issues.filter((issue) => needsRevision([issue])).map((issue) => issue.file)),
+    };
+  }
+  const sourceReview = disk.exhaustedContentFindings?.length ? undefined : await runSourceFactReview({
+    messages: input.messages, workingDirectory: input.workingDirectory, boundary: input.skillToolBoundary,
+    deliverables: collectDeliverableClaims(input).map((claim) => claim.resolved),
+    finalText: visual.content, repairsUsed: input.sourceRepairsUsed ?? 0, abortSignal: input.abortSignal,
+  });
+  if (sourceReview) {
+    return {
+      action: 'repair', kind: 'source', prompt: sourceReview.prompt, tag: 'source-fact-check', files: sourceReview.files,
+      logMessage: '[SourceFactReview] output contradicts its sources, bounded repair round fed back',
     };
   }
   const exhausted = disk.exhaustedContentFindings;

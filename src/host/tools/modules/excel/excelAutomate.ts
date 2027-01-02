@@ -35,6 +35,8 @@ import { buildLegacyCtxFromProtocol, adaptLegacyResult } from '../_helpers/legac
 import { excelAutomateSchema as schema } from './excelAutomate.schema';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { materializeExcelGenerateOutput, resolveExcelWriteTargets } from './resolveExcelWriteTargets';
+import { describeWorkbookCharts } from './workbookCharts';
+import { describeEmptyHeaders } from './workbookHeaders';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { getResourceLockManager } from '../../../services/infra/resourceLockManager';
 import { getFileMutationActorId } from '../file/fileMutationIdentity';
@@ -61,11 +63,39 @@ interface FormulaErrorRow {
   formula: string;
 }
 
+interface FormulaValueRow {
+  sheet: string;
+  cell: string;
+  formula: string;
+  value: unknown;
+  /** 这一行公式左侧的文字（如“华北”），模型据此把数值和名称对上。 */
+  row_label?: string | null;
+}
+
 interface FormulaValidateResult {
   total_formulas?: number;
   total_errors?: number;
   status?: string;
   error_summary?: FormulaErrorRow[];
+  recalc_requested?: boolean;
+  recalculated?: boolean;
+  recalc_skipped_reason?: string | null;
+  formula_values?: FormulaValueRow[];
+  omitted_formula_values?: number;
+}
+
+const MAX_DISPLAYED_FORMULA_VALUES = 50;
+const MAX_DISPLAYED_RANGES = 6;
+
+/** 公式里行号写死的多行区域（`销售明细!$F$2:$F$13`）；整列引用 `F:F` 和单行区域不算。 */
+function fixedRowRanges(values: readonly FormulaValueRow[]): string[] {
+  const ranges = new Set<string>();
+  for (const { formula } of values) {
+    for (const match of String(formula).matchAll(/(?:(?:'[^']+'|[^\s'"(),;:=+\-*/&<>^]+)!)?\$?[A-Z]{1,3}\$?(\d+):\$?[A-Z]{1,3}\$?(\d+)/g)) {
+      if (match[1] !== match[2]) ranges.add(match[0].replaceAll('$', ''));
+    }
+  }
+  return [...ranges];
 }
 
 const allowAllChild: CanUseToolFn = async () => ({ allow: true });
@@ -325,6 +355,11 @@ export async function executeExcelAutomate(
           code: 'INVALID_ARGS',
         };
       }
+      const workbookPath = resolveInputPath(String(args.file_path), ctx.workingDir);
+      const chartFacts = async (): Promise<string> => {
+        const charts = await describeWorkbookCharts(workbookPath);
+        return charts && `\n\n${charts}`;
+      };
       const xlResult = await executeXlwingsExecute(
         { operation: 'list_sheets', file_path: args.file_path },
         ctx,
@@ -333,7 +368,7 @@ export async function executeExcelAutomate(
       if (xlResult.ok) {
         onProgress?.({ stage: 'completing', percent: 100 });
         ctx.logger.debug('ExcelAutomate done', { action, ok: true });
-        return xlResult;
+        return { ...xlResult, output: `${xlResult.output}${await chartFacts()}` };
       }
       // Fallback: use read_xlsx to derive sheet names from metadata
       const readResult = await executeReadXlsx(
@@ -347,7 +382,7 @@ export async function executeExcelAutomate(
         ctx.logger.debug('ExcelAutomate done', { action, ok: true });
         return {
           ok: true,
-          output: `📋 工作表列表 (${sheets.length}):\n${sheets.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`,
+          output: `📋 工作表列表 (${sheets.length}):\n${sheets.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}${await chartFacts()}`,
           meta: { sheets },
         };
       }
@@ -409,10 +444,53 @@ export async function executeExcelAutomate(
       }
 
       const errors = result.error_summary || [];
+      const recalcRequested = Boolean(args.recalc) || result.recalc_requested === true;
+      const recalcNotRun = recalcRequested && (result.recalculated !== true || result.status === 'not_recalculated');
+      const hasErrors = errors.length > 0 || (result.total_errors ?? 0) > 0 || (result.status !== 'clean' && !recalcNotRun);
+
       let output = `📊 公式验证完成\n\n`;
       output += `公式总数: ${result.total_formulas}\n`;
       output += `错误数量: ${result.total_errors}\n`;
-      output += `状态: ${result.status === 'clean' ? '✅ 无错误' : '⚠️ 发现错误'}\n`;
+      if (hasErrors) {
+        output += `状态: ⚠️ 发现错误\n`;
+      } else if (recalcNotRun) {
+        output += `状态: ⚠️ 未重算（未执行公式重算，未确认计算结果）\n`;
+      } else {
+        output += `状态: ✅ 无错误\n`;
+      }
+
+      if (recalcNotRun) {
+        const reason = result.recalc_skipped_reason
+          || 'No recalculation was performed (LibreOffice unavailable or recalculation failed).';
+        output += `重算说明: ${reason}\n`;
+      }
+
+      const allValues = Array.isArray(result.formula_values) ? result.formula_values : [];
+      if (allValues.length > 0) {
+        const shownValues = allValues.slice(0, MAX_DISPLAYED_FORMULA_VALUES);
+        const omittedCount = (result.omitted_formula_values ?? 0) + Math.max(0, allValues.length - shownValues.length);
+        output += `\n公式计算值:\n`;
+        for (const item of shownValues) {
+          const displayVal = item.value === null || item.value === undefined
+            ? '(not calculated yet)'
+            : String(item.value);
+          const label = item.row_label ? ` [本行: ${item.row_label}]` : '';
+          output += `  - ${item.sheet}!${item.cell}: ${displayVal} (${item.formula})${label}\n`;
+        }
+        if (omittedCount > 0) {
+          output += `  ... (${omittedCount} more omitted)\n`;
+        }
+        const ranges = fixedRowRanges(allValues);
+        if (ranges.length > 0) {
+          const more = ranges.length > MAX_DISPLAYED_RANGES ? ` 等 ${ranges.length} 处` : '';
+          output += `\n公式引用的行是固定的: ${ranges.slice(0, MAX_DISPLAYED_RANGES).join('、')}${more}。改动这些行里的数会更新结果，在最后一行下面新增的行不会计入。回复和工作表里的说明都要这样写；工作表里已经写了“新增会自动更新”或别的范围的，改掉再保存。\n`;
+        }
+      }
+
+      const charts = await describeWorkbookCharts(filePath);
+      if (charts) output += `\n${charts}\n`;
+      const emptyHeaders = await describeEmptyHeaders(filePath);
+      if (emptyHeaders) output += `\n${emptyHeaders}\n`;
 
       if (errors.length > 0) {
         output += `\n错误详情:\n`;

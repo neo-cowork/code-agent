@@ -49,6 +49,7 @@ import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { canRecordParkedCallApproval, consumeRestartApprovalNote, isParkedWriteConfirmationRequired, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
+import { tryRedirectSkillTempWrite } from './skillTempWriteRedirect';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
@@ -1989,6 +1990,26 @@ export class ToolExecutor {
       workspaceRoot: this.writeWorkspaceRoot,
       toolDefinition: toolDef,
     }, bashWorkingDirectory === this.executionCwd ? writeTargets.targets : undefined);
+    const tempWriteRedirect = await tryRedirectSkillTempWrite({
+      executorToken: this,
+      toolName: executionToolName,
+      policyToolName,
+      params,
+      toolDefinition: toolDef,
+      permissionMode: sessionPermissionMode,
+      fullAccessReason,
+      skillToolBoundary: options.skillToolBoundary,
+      workingDirectory: bashWorkingDirectory,
+      workspaceRoot: this.writeWorkspaceRoot,
+      userPrompt: options.spawnNamingUserPrompt ?? options.foregroundUserPrompt,
+      sessionId: effectiveSessionId,
+      runId: effectiveRunId,
+      sourceMessageId: options.sourceMessageId,
+      commandAnalysisFailed: Boolean(commandAnalysisFailedReason),
+      permStartTime,
+      ledgerOrigin: this.ledgerOrigin,
+    });
+    if (tempWriteRedirect) return tempWriteRedirect;
     escalations.actionForcesConfirmation = Boolean(fullAccessReason) || (
       sessionPermissionMode !== 'bypassPermissions'
       && writeTargets.targets.some((target) => isProtectedWritePath(target, {

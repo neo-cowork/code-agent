@@ -24,13 +24,17 @@ export interface ModelFacingUserMessage {
  * 这些注记内容随轮变化，只进 transient 动态尾巴，不进持久历史——否则
  * buildAiSdkPrompt 会把它们提升进请求最前的 instructions，system+历史前缀
  * 缓存被整体打掉（N-EDIT-CACHEKEY）。
+ *
+ * delivery-repair 是收尾检查退回的修复要求：只写进历史会被提升到请求最前面，模型看到的最后一条
+ * 仍是工具结果，多半只把回复重写一遍，文件没有动。放在尾巴里，它才是模型接下来要处理的事。
  */
-export type AdvisoryTailKey = 'current-plan' | 'goal-checkpoint' | 'adaptive-thinking';
+export type AdvisoryTailKey = 'current-plan' | 'goal-checkpoint' | 'adaptive-thinking' | 'delivery-repair';
 
 const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
   'current-plan',
   'goal-checkpoint',
   'adaptive-thinking',
+  'delivery-repair',
 ];
 
 /**
@@ -106,7 +110,7 @@ export class TurnState {
   private _skillToolBoundary?: SkillToolBoundary;
 
   // --- 逐轮 advisory 注记槽（latest-wins；由 messageBuild 渲染进 transient 尾巴） ---
-  private _advisoryTailBlocks = new Map<AdvisoryTailKey, string>();
+  private _advisoryTailBlocks = new Map<AdvisoryTailKey, string | (() => string)>();
 
   constructor(seed?: { searchEnabled?: boolean; thinkingEnabled?: boolean; effortLevel?: EffortLevel }) {
     if (seed?.searchEnabled !== undefined) this._searchEnabled = seed.searchEnabled;
@@ -144,6 +148,7 @@ export class TurnState {
   get advisoryTailBlocks(): string[] {
     return ADVISORY_TAIL_ORDER
       .map((key) => this._advisoryTailBlocks.get(key))
+      .map((block) => (typeof block === 'function' ? block() : block))
       .filter((block): block is string => block !== undefined);
   }
 
@@ -170,8 +175,10 @@ export class TurnState {
     return this._browserBusyResults >= BROWSER_CAPACITY_GUARD.MAX_BUSY_RESULTS;
   }
 
-  setAdvisoryTailBlock(key: AdvisoryTailKey, content: string): void {
-    this._advisoryTailBlocks.set(key, content);
+  /** content 为 undefined 时撤下这一条；传函数则每次请求重新取内容。 */
+  setAdvisoryTailBlock(key: AdvisoryTailKey, content: string | (() => string) | undefined): void {
+    if (content === undefined) this._advisoryTailBlocks.delete(key);
+    else this._advisoryTailBlocks.set(key, content);
   }
 
   /** iteration 开始：新 turn id + delta 序号归零 + iteration span（原 streamHandler#setupIteration 前段） */

@@ -562,9 +562,9 @@ function generateActiveForm(subject: string): string {
   // "Add feature" -> "Adding feature"
 
   const words = subject.split(' ');
-  if (words.length === 0) return subject;
-
   const firstWord = words[0];
+  // “用 skill 脚本合成 PPTX” 这样的标题没有英文动词可变，加上 ing 会在界面上显示成“用ing”。
+  if (!/^[A-Za-z]+$/.test(firstWord)) return subject;
   let ingForm: string;
 
   // Handle common verb patterns

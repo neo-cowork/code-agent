@@ -33,18 +33,19 @@ user-invocable: true
 ## 硬规则
 
 1. **禁止回退到 `ppt_generate`**。除非用户明确要求调试 legacy 实现，否则不要调用它。
-2. 默认输出目录：`slide-deck/<topic-slug>/`
-3. 默认产物：
+2. **成品位置以请求为准**。请求点名了成品文件名或保存位置（例如「保存为 progress.pptx」）时，PPTX 就用那个名字写到那个位置：相对路径按工作目录算，合成命令带 `--output <该路径>`。`slide-deck/<topic-slug>/` 只放中间文件，不是成品位置。请求没有点名时才用默认：输出目录 `slide-deck/<topic-slug>/`，成品是它下面的 `<topic-slug>.pptx`。
+3. 产物（中间文件都在 `slide-deck/<topic-slug>/`）：
    - `source-<topic-slug>.md`
    - `outline.md`
    - `slides.json`（结构化文字数据，混合合成用）
    - `prompts/*.md`（仅在背景图可用时）
    - `NN-slide-*.png`（纯视觉背景，不含文字；背景被跳过时不生成）
-   - `<topic-slug>.pptx`
-   - `<topic-slug>.pdf`（仅在有背景图时）
+   - PPTX：请求点名的位置（硬规则 2）；请求没有点名时是 `slide-deck/<topic-slug>/<topic-slug>.pptx`
+   - `<topic-slug>.pdf`（仅在有背景图时；请求点名了位置时同样写到那里）
 4. 素材不足时，最多只做 **1 轮澄清**（第 3.5 步的风格选择是独立的一问，不计入）；如果用户目标已经足够明确，就直接继续，不要反复确认。
 5. **图片 prompt 绝对不要包含任何文字内容**。AI 生成的图片只作为视觉背景/装饰。所有标题、要点等文字由 pptxgenjs 在合成阶段叠加。
-6. **`image_generate` 不可用或失败时禁止重试。** 立刻用 `--text-only` 出纯文字 deck，最终回复必须包含 `backgrounds were skipped`。不要换提示词、不要对同一页或后续页再调图片。
+6. **`image_generate` 不可用或失败时禁止重试。** 立刻用 `--text-only` 出纯文字 deck，最终回复用用户的语言写明这是纯文字版、没有背景图（中文如「纯文字版，没有背景图」，英文如 "text-only, no background images"）。不要换提示词、不要对同一页或后续页再调图片。
+7. **把 deck 交给另一个 agent 做**（子任务、后台任务）时，任务说明里写明成品的文件名和位置，并要求它按硬规则 2 交付；汇报完成前自己核对那个位置上的 PPTX 存在且非空。
 
 ## 参数理解
 
@@ -87,7 +88,7 @@ user-invocable: true
 - visual direction
 - key bullets
 
-标题要写成结论句，不要只写“市场分析”“方案介绍”这种栏目名。页数必须与用户要求一致。
+标题要写成结论句，不要只写“市场分析”“方案介绍”这种栏目名。标题里写日期，就把来源的限定词（暂定、某日前、之后）一起写上；写不下就不在标题里写日期。条件和日期也不拼成来源没有的期限：来源只说条件满足后再做、日期暂定，就不写成“某日前满足条件”。页数必须与用户要求一致。
 
 ### 3. 生成 slides.json
 
@@ -169,30 +170,36 @@ node "$SKILL_DIR/scripts/theme-samples.mjs" <slide-deck-dir>
 合成时必须传递已选风格（来自第 3.5 步用户的选择；跳过样张时取推荐风格）：`<theme>` 取已选的 `corporate`、`minimal` 或 `bold-editorial`，选择这三种风格后不得省略 `--theme`；其他风格省略该参数，沿用 `default`。
 
 ```bash
+# <pptx-path>：请求点名了成品位置时写 `--output <该路径>`；请求没有点名时省略整个方括号，成品落在 <slide-deck-dir>/<topic-slug>.pptx
 # 有背景图：背景图 + slides.json 文字叠加
-node "$SKILL_DIR/scripts/merge-to-pptx-hybrid.mjs" <slide-deck-dir> --theme <theme>
+node "$SKILL_DIR/scripts/merge-to-pptx-hybrid.mjs" <slide-deck-dir> --theme <theme> [--output <pptx-path>]
 
 # 没有背景图，或图片失败：纯文字 + 纯色主题背景。只跑这一次。
-node "$SKILL_DIR/scripts/merge-to-pptx-hybrid.mjs" <slide-deck-dir> --text-only --theme <theme>
+node "$SKILL_DIR/scripts/merge-to-pptx-hybrid.mjs" <slide-deck-dir> --text-only --theme <theme> [--output <pptx-path>]
 
 # 仅当背景图真实存在时才导出 PDF
-node "$SKILL_DIR/scripts/merge-to-pdf.mjs" <slide-deck-dir>
+node "$SKILL_DIR/scripts/merge-to-pdf.mjs" <slide-deck-dir> [--output <pdf-path>]
 ```
 
-没有图片时不要跑 PDF 脚本。`--text-only` 不读背景图；stdout 会出现 `backgrounds were skipped`。把这句原样写进最终回复，然后结束，不要再试图片。
+没有图片时不要跑 PDF 脚本。`--text-only` 不读背景图；stdout 会出现 `backgrounds were skipped`，这是给你看的脚本输出，不要抄进回复。按硬规则 6 用用户的语言说明没有背景图，然后结束，不要再试图片。
 
 如果 `node` 或脚本本身报错，告诉用户缺少哪一项，并保留已生成的 `outline.md` 和 `slides.json`。
 
 ### 6. 交付
 
-完成后用用户语言汇报：
+完成后用用户语言汇报，文件链接上的字也用用户的语言（英文回复写 `[Open progress.pptx](!open:progress.pptx)`，不写「打开」）：
 - 主题
 - 风格
 - 产出目录
-- 图片数量；若走了纯文字路径，图片数量写 0，并包含 `backgrounds were skipped`
-- PPTX / PDF 路径
+- 图片数量；若走了纯文字路径，写明是纯文字版、没有背景图（硬规则 6）
+- PPTX / PDF 路径（请求点名了成品位置时，就是那个位置）
+
+汇报里提到某一页的日期、负责人或前置条件，照那一页的原话：日期带“前”“之后”“暂定”这类限定词的一起写，页面标题里也一样，放进括号或缩写成数字也不省；用英文汇报时“某日前”写 before，不写 by（by 把当天也算进去，页面写“最晚某日”“含当天”才用）；前置条件只写页面上列为前置条件的那几个；“两个前置条件”后面接的必须是这两个条件本身，某人要做的事另起一句，不放进它的括号或冒号后面。
+
+合成脚本的输出末尾（`Text on each page`）按页列出成品里的文字，汇报里逐页介绍就照它写：封面算第 1 页，页标题用那里的（可以译成用户的语言，不另起标题），后面只写那一页上有的内容。页面上没有的说法不写，哪件事等哪件事也照页面写，不换成别的事。输出里有 `Title to fix on page` 开头的行，说明那一页标题把暂定的日期写成了定死的：先改 `slides.json` 和 `outline.md` 里那一页的标题，用同一条命令重新合成一次（“只跑这一次”不含这种重跑），再汇报。
 
 交付前必须验证：
+- 请求点名了成品位置时，那个位置上的 PPTX 存在且非空；`slide-deck/<topic-slug>/` 里的中间文件不算成品
 - `outline.md` 存在且每页都有目标、布局和视觉方向
 - `slides.json` 是合法 JSON，页数与 outline 一致，且等于用户要求的页数
 - PPTX 文件存在且非空；能读取 ZIP 结构时检查至少包含 `ppt/presentation.xml` 和对应 slide 文件

@@ -20,7 +20,7 @@ import { createLogger } from '../../services/infra/logger';
 import { logCollector } from '../../mcp/logCollector.js';
 import { DELIVERY_CRITIC, MODEL_MAX_TOKENS, STOP_HOOK, getModelMaxOutputTokens } from '../../../shared/constants';
 import { runDeliveryCritic } from '../deliveryCritic';
-import { applyDeliverableCloseGates } from './artifactRenderReview';
+import { applyDeliverableCloseGates, deliveryRepairReminder } from './artifactRenderReview';
 import { resolveDeliverableContentExhaustion } from './deliverableContentExhaustion';
 import { collectReplyFileArtifacts } from './deliverableProducedFiles';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
@@ -105,6 +105,7 @@ export class MessageProcessor {
     browserKeepClaimRetryCount: 0,
     noActionRetryCount: 0,
     artifactRenderRepairCount: 0,
+    sourceFactRepairCount: 0,
     _consecutiveTruncations: 0,
   };
 
@@ -541,10 +542,11 @@ export class MessageProcessor {
         workingDirectory: this.ctx.workingDirectory, messages: this.ctx.messages,
         declaredDeliverables: this.ctx.artifact?.declaredDeliverables, requestedOutputs: this.ctx.requestedOutputs, finalText: gated.content,
         diskRepairsUsed: this.guardState.deliverableRepairCount, visualRepairsUsed: this.guardState.artifactRenderRepairCount,
+        sourceRepairsUsed: this.guardState.sourceFactRepairCount, skillToolBoundary: this.ctx.turn.skillToolBoundary,
         nudgeManager: this.ctx.nudgeManager, artifact: this.ctx.artifact, abortSignal: this.ctx.control.runAbortController?.signal,
-      });
+      }); this.ctx.turn.setAdvisoryTailBlock('delivery-repair', deliveryRepairReminder(gate));
       if (gate.action === 'repair') {
-        if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
+        if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else if (gate.kind === 'source') this.guardState.sourceFactRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
         // The rejected text may already be visible. Retract only this turn's draft before retrying.
         const turnId = this.ctx.turn.currentTurnId;

@@ -127,14 +127,15 @@ const STYLE = {
   },
   titleShadow: true,
   // 文字区域（百分比转为英寸，基于 10x5.625 英寸的 16:9 画布）
-  title: { x: 0.6, y: 0.4, w: 8.8, fontSize: 32, bold: true },
-  subtitle: { x: 0.6, y: 1.1, w: 8.8, fontSize: 18 },
-  bullets: { x: 0.6, y: 1.8, w: 8.8, h: 3.2, fontSize: 16, lineSpacing: 28 },
+  // textHeight：这段文字最多能占多高，再高就碰到下面那一块；没有副标题时标题可以占到 textHeightAlone
+  title: { x: 0.6, y: 0.4, w: 8.8, fontSize: 32, bold: true, textHeight: 0.8, textHeightAlone: 1.25 },
+  subtitle: { x: 0.6, y: 1.1, w: 8.8, fontSize: 18, textHeight: 0.6 },
+  bullets: { x: 0.6, y: 1.8, w: 8.8, h: 3.2, fontSize: 16, lineSpacing: 28, paraSpaceBefore: 6 },
   footnote: { x: 0.6, y: 5.0, w: 8.8, fontSize: 11 },
   // Cover 页特殊布局
   cover: {
-    title: { x: 0.8, y: 1.5, w: 8.4, fontSize: 40, bold: true },
-    subtitle: { x: 0.8, y: 2.6, w: 8.4, fontSize: 20 },
+    title: { x: 0.8, y: 1.5, w: 8.4, fontSize: 40, bold: true, textHeight: 1.2, textHeightAlone: 1.6 },
+    subtitle: { x: 0.8, y: 2.6, w: 8.4, fontSize: 20, textHeight: 0.6 },
   },
 };
 
@@ -229,6 +230,26 @@ function addBackgroundImage(slide, imagePath) {
   });
 }
 
+// 标题要求写成结论句，经常超过一行；文字框的位置和字号固定时，折出来的第二行会压到下面的副标题上，
+// 太长的要点会排到页脚外面。按字宽估算行数，从设计字号往下找第一个放得进的字号，放得下的文字字号不变。
+const MIN_FONT_SIZE = 10;
+const LINE_HEIGHT = 1.4; // PingFang SC 的单倍行距
+
+function textWidthInEms(text) {
+  return [...String(text)].reduce((sum, char) => sum + (char.codePointAt(0) >= 0x2000 ? 1 : 0.6), 0);
+}
+
+function fitFontSize(texts, { w, fontSize, textHeight }, { lineHeight = LINE_HEIGHT, indent = 0, gap = 0 } = {}) {
+  // 文字框左右各有 0.1 英寸内边距；再留 5%，各家排版对中英文之间的间距算法不同
+  const lineWidth = (w - 0.2 - indent) * 72 * 0.95;
+  const room = textHeight * 72 - gap * texts.length;
+  for (let size = fontSize; size > MIN_FONT_SIZE; size -= 1) {
+    const lines = texts.reduce((sum, text) => sum + Math.max(1, Math.ceil((textWidthInEms(text) * size) / lineWidth)), 0);
+    if (lines * size * lineHeight <= room) return size;
+  }
+  return MIN_FONT_SIZE;
+}
+
 function addTextContent(slide, data, isCover, theme, imageMode = false) {
   const font = theme.fontFace;
   const colors = imageMode ? STYLE.colors : theme.colors;
@@ -240,7 +261,7 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     const cfg = isCover ? layout.title : layout.title;
     slide.addText(data.title, {
       x: cfg.x, y: cfg.y, w: cfg.w, h: 0.8,
-      fontSize: cfg.fontSize,
+      fontSize: fitFontSize([data.title], data.subtitle ? cfg : { ...cfg, textHeight: cfg.textHeightAlone }),
       fontFace: font,
       bold: cfg.bold || false,
       color: colors.title,
@@ -255,7 +276,7 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     const cfg = isCover ? layout.subtitle : STYLE.subtitle;
     slide.addText(data.subtitle, {
       x: cfg.x, y: cfg.y, w: cfg.w, h: 0.6,
-      fontSize: cfg.fontSize,
+      fontSize: fitFontSize([data.subtitle], cfg),
       fontFace: font,
       color: colors.subtitle,
       align: isCover ? 'center' : 'left',
@@ -265,15 +286,20 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
 
   // 要点列表
   if (data.bullets && data.bullets.length > 0) {
-    const bulletTexts = data.bullets.map((text) => ({
+    // pptxgenjs 给每个编号段落都写 startAt="1"，PowerPoint 与 LibreOffice 照此把每条都排成「1.」；
+    // 逐条给出起始序号，列表才是 1、2、3……
+    const { fontSize, lineSpacing, paraSpaceBefore, h } = STYLE.bullets;
+    const bulletFontSize = fitFontSize(data.bullets, { ...STYLE.bullets, textHeight: h },
+      { lineHeight: lineSpacing / fontSize, indent: 0.4, gap: paraSpaceBefore });
+    const bulletTexts = data.bullets.map((text, index) => ({
       text: `  ${text}`,
       options: {
-        fontSize: STYLE.bullets.fontSize,
+        fontSize: bulletFontSize,
         fontFace: font,
         color: colors.bullet,
-        bullet: { type: 'number' },
-        lineSpacing: STYLE.bullets.lineSpacing,
-        paraSpaceBefore: 6,
+        bullet: { type: 'number', numberStartAt: index + 1 },
+        lineSpacing: Math.round((lineSpacing / fontSize) * bulletFontSize),
+        paraSpaceBefore,
       },
     }));
 
@@ -301,6 +327,43 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
 // ============================================================================
 // Main
 // ============================================================================
+
+// 写过的 slides.json 在对话历史里会被截短，收尾汇报时看不到自己写的页标题，只能凭印象编。
+// 合成完把每页真正写进成品的文字按页码打印出来，汇报照它写。
+function printPageText(pages) {
+  console.log('\nText on each page:');
+  pages.forEach((data, position) => {
+    const heading = [data?.title, data?.subtitle].filter(Boolean).join(' | ');
+    console.log(`${position + 1}. ${heading || '(image only)'}`);
+    for (const bullet of data?.bullets || []) console.log(`   - ${bullet}`);
+    if (data?.footnote) console.log(`   (${data.footnote})`);
+  });
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const DAY = new RegExp(`(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]|\\b(${MONTHS.join('|')})[a-z]*\\.?\\s+(\\d{1,2})\\b|\\b\\d{4}-(\\d{2})-(\\d{2})\\b`, 'gi');
+const TENTATIVE = /暂定|tentativ/i;
+
+// 一段文字里提到的日期，按小句看它有没有带“暂定”。
+function daysIn(text) {
+  return String(text || '').split(/[，,；;。\n]|\.\s/).flatMap((clause) => [...clause.matchAll(DAY)].map((match) => ({
+    day: match[3] ? `${MONTHS.indexOf(match[3].toLowerCase()) + 1}-${Number(match[4])}` : `${Number(match[1] || match[5])}-${Number(match[2] || match[6])}`,
+    written: match[0],
+    tentative: TENTATIVE.test(clause),
+  })));
+}
+
+// 标题要短，“暂定”最容易在这里丢，读的人会把暂定的日子当成定死的。同一套稿子里别处写了暂定，标题没写，就点名。
+function printTitlesToFix(pages) {
+  const tentative = new Set(pages.flatMap((data) => [data?.title, data?.subtitle, ...(data?.bullets || []), data?.footnote])
+    .flatMap(daysIn).filter((entry) => entry.tentative).map((entry) => entry.day));
+  pages.forEach((data, position) => {
+    const heading = [data?.title, data?.subtitle].flatMap(daysIn);
+    const kept = new Set(heading.filter((entry) => entry.tentative).map((entry) => entry.day));
+    const lost = heading.find((entry) => tentative.has(entry.day) && !kept.has(entry.day));
+    if (lost) console.log(`\nTitle to fix on page ${position + 1}: "${[data.title, data.subtitle].filter(Boolean).join(' | ')}" gives ${lost.written} as a settled date, but this deck says the date is tentative. Say so in the title, or leave the date out of it, then run this command again.`);
+  });
+}
 
 async function createHybridPptx({ images, slidesData, outputPath, textOnly, theme }) {
   const pptx = new PptxGenJS();
@@ -330,6 +393,8 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
     await pptx.writeFile({ fileName: outputPath });
     console.log(`\nCreated (text-only): ${outputPath}`);
     console.log(`Total slides: ${pages.length}`);
+    printPageText(pages);
+    printTitlesToFix(pages);
     return;
   }
 
@@ -352,6 +417,9 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
   console.log(`\nCreated (hybrid): ${outputPath}`);
   console.log(`Total slides: ${images.length}`);
   console.log(`Slides with text overlay: ${dataMap.size}`);
+  const merged = images.map((slide) => dataMap.get(slide.index));
+  printPageText(merged);
+  printTitlesToFix(merged);
 }
 
 async function main() {

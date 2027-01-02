@@ -3,6 +3,11 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { openpyxlWorkbook } from '../../../../helpers/openpyxlWorkbook';
 import type {
   ToolContext,
   CanUseToolFn,
@@ -479,6 +484,177 @@ describe('excelAutomateModule (native)', () => {
         expect(r.output).toContain('⚠️ 发现错误');
         expect(r.output).toContain('Sheet1!B2: #REF!');
       }
+    });
+
+    it('returns recalculated formula values when recalc: true succeeds', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 2,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: [
+          { sheet: 'Summary', cell: 'B2', formula: '=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15)', value: 169000 },
+          { sheet: 'Summary', cell: 'B6', formula: '=SUM(B2:B5)', value: 400000 },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('✅ 无错误');
+      expect(r.output).toContain('Summary!B2: 169000 (=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15))');
+      expect(r.output).toContain('Summary!B6: 400000 (=SUM(B2:B5))');
+    });
+
+    // 真跑 zh/r14-xlsx-3：结果里只有 C3: 101500 这样的格子号，回复把华北和华南的数写反了。
+    it('names the row each value belongs to, so region totals are not matched by guessing the row order', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 2,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: [
+          { sheet: '区域汇总', cell: 'C3', formula: '=SUMIF(C2:C13,A3,F2:F13)', value: 101500, row_label: '华北' },
+          { sheet: '区域汇总', cell: 'C4', formula: '=SUM(F2:F13)', value: 129500, row_label: null },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('区域汇总!C3: 101500 (=SUMIF(C2:C13,A3,F2:F13)) [本行: 华北]\n');
+      expect(r.output).toContain('区域汇总!C4: 129500 (=SUM(F2:F13))\n');
+    });
+
+    // 真跑 en/r13-xlsx-1、en/r13-xlsx-2、en/r17-xlsx-1：公式只引用第 2–13 行，回复却说新增行会自动更新。
+    it.each([
+      ['fixed rows on another sheet and on the same sheet', ["=SUMIF(销售明细!$C$2:$C$13,A4,销售明细!$F$2:$F$13)", "=SUMIF('Q4 orders'!C2:C13,A4,'Q4 orders'!F2:F13)", '=SUM(B4:B6)'],
+        "公式引用的行是固定的: 销售明细!C2:C13、销售明细!F2:F13、'Q4 orders'!C2:C13、'Q4 orders'!F2:F13、B4:B6。"],
+      ['whole-column references and single rows', ['=SUMIF(销售明细!C:C,A4,销售明细!F:F)', '=SUM(B4:D4)', '=B4/B7'], null],
+    ])('says which rows the formulas cover, so the reply does not promise that added rows are counted: %s', async (_name, formulas, expected) => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: formulas.length,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: formulas.map((formula, index) => ({ sheet: '区域汇总', cell: `B${index + 4}`, formula, value: 1, row_label: null })),
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      if (expected === null) {
+        expect(r.output).not.toContain('公式引用的行是固定的');
+      } else {
+        expect(r.output).toContain(expected);
+        expect(r.output).toContain('在最后一行下面新增的行不会计入');
+        // 真跑 en/r20-xlsx-2：回复写对了，工作表里的说明还留着“新增数据后会自动更新”。
+        expect(r.output).toContain('回复和工作表里的说明都要这样写');
+      }
+    });
+
+    // 真跑 zh/r19-xlsx-1：文件里只有一张柱状图，回复却多说了一张占比饼图。重算和列工作表都报出文件里实际有的图表。
+    it.each([
+      ['validate_formulas', true, '保存后的文件里有 1 张图表: 区域汇总!G3 柱状图。'],
+      ['validate_formulas', false, '保存后的文件里没有图表，回复不要说有图表。'],
+      ['list_sheets', true, '保存后的文件里有 1 张图表: 区域汇总!G3 柱状图。'],
+      ['list_sheets', false, '保存后的文件里没有图表，回复不要说有图表。'],
+    ])('%s states the charts that are in the saved file (chart: %s)', async (action, chart, expected) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'excel-automate-charts-'));
+      try {
+        const file = path.join(dir, 'region-summary.xlsx');
+        writeFileSync(file, await openpyxlWorkbook({ sheetName: '区域汇总', cells: { A1: '区域' }, chart }));
+        executePythonScriptMock.mockResolvedValue({
+          success: true, total_formulas: 0, total_errors: 0, status: 'clean', recalc_requested: true, recalculated: true, error_summary: [], formula_values: [], omitted_formula_values: 0,
+        });
+        xlwingsExecuteMock.mockResolvedValue({ ok: false, error: 'no xlwings' });
+        executeReadXlsxMock.mockResolvedValue({ ok: true, output: 'first sheet', meta: { availableSheets: ['区域汇总'] } });
+        const r = await run({ action, file_path: file, ...(action === 'validate_formulas' ? { recalc: true } : {}) });
+        expect(r.ok).toBe(true);
+        if (r.ok) expect(r.output).toContain(expected);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // 真跑 en/r21-xlsx-3：占比列有公式、标题格 E3 是空的，回复里却写着 Share。
+    it('names a column whose header cell is empty', async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'excel-automate-headers-'));
+      try {
+        const file = path.join(dir, 'region-summary.xlsx');
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet('区域汇总');
+        sheet.addRows([['区域', '销售额'], ['华东', 169000, { formula: 'B2/400000' }]]);
+        await workbook.xlsx.writeFile(file);
+        executePythonScriptMock.mockResolvedValue({
+          success: true, total_formulas: 1, total_errors: 0, status: 'clean', recalc_requested: true, recalculated: true, error_summary: [], formula_values: [], omitted_formula_values: 0,
+        });
+        const r = await run({ action: 'validate_formulas', file_path: file, recalc: true });
+        expect(r.ok).toBe(true);
+        if (r.ok) expect(r.output).toContain('列标题空着，下面却有数: 区域汇总!C1。补上标题再重新保存。');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('bounds returned formula values and prints a clear more omitted note', async () => {
+      const manyValues = Array.from({ length: 55 }, (_, i) => ({
+        sheet: 'Summary',
+        cell: `B${i + 2}`,
+        formula: `=A${i + 2}*2`,
+        value: (i + 2) * 2,
+      }));
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 65,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: manyValues,
+        omitted_formula_values: 10,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/big.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('Summary!B2: 4');
+      expect(r.output).toContain('Summary!B51: 102');
+      expect(r.output).not.toContain('Summary!B52:');
+      expect(r.output).toContain('15 more omitted');
+    });
+
+    it('reports explicitly when recalc: true did not recalculate instead of reporting a clean result', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 4,
+        total_errors: 0,
+        status: 'not_recalculated',
+        recalc_requested: true,
+        recalculated: false,
+        recalc_skipped_reason: 'LibreOffice (soffice) was not found; formulas were not recalculated',
+        error_summary: [],
+        formula_values: [
+          { sheet: 'Summary', cell: 'B6', formula: '=SUM(B2:B5)', value: null },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/a.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).not.toContain('✅ 无错误');
+      expect(r.output).toContain('未重算');
+      expect(r.output).toContain('LibreOffice (soffice) was not found');
+      expect(r.output).toContain('(not calculated yet)');
     });
   });
 

@@ -832,6 +832,17 @@ function isTurnQualitySummary(value: unknown): value is TurnQualitySummary {
       capabilities[key] === undefined || typeof capabilities[key] === 'string'));
 }
 
+type ReplyFileArtifacts = NonNullable<NonNullable<Message['metadata']>['replyFileArtifacts']>;
+
+/** 最终回复链接到、宿主在盘上核对过的本轮新文件：不带进来，产物卡要等重新打开会话才出现。 */
+function normalizeReplyFileArtifacts(value: unknown): ReplyFileArtifacts | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const artifacts = value.filter((item): item is ReplyFileArtifacts[number] => (
+    isRecord(item) && typeof item.artifactId === 'string' && typeof item.kind === 'string' && typeof item.path === 'string'
+  ));
+  return artifacts.length > 0 ? artifacts : undefined;
+}
+
 function normalizeAssistantMetadata(value: unknown): AssistantMessagePayload['metadata'] {
   if (!isRecord(value)) return undefined;
   const correlation = isRecord(value.correlation) ? value.correlation : {};
@@ -842,8 +853,10 @@ function normalizeAssistantMetadata(value: unknown): AssistantMessagePayload['me
   const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
   const turnQuality = isTurnQualitySummary(value.turnQuality) ? value.turnQuality : undefined;
   const subagentImages = readSubagentResultImages(value.subagentImages);
-  if (!run && !text && !turnQuality && !subagentImages.length) return undefined;
+  const replyFileArtifacts = normalizeReplyFileArtifacts(value.replyFileArtifacts);
+  if (!run && !text && !turnQuality && !subagentImages.length && !replyFileArtifacts) return undefined;
   return {
+    ...(replyFileArtifacts ? { replyFileArtifacts } : {}),
     ...(subagentImages.length ? { subagentImages } : {}),
     ...(turnQuality ? { turnQuality } : {}),
     ...(run ? { correlation: run } : {}),
