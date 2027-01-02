@@ -24,7 +24,7 @@ import { applySnip } from './layers/snip';
 import { applyMicrocompact } from './layers/microcompact';
 import { applyContextCollapse } from './layers/contextCollapse';
 import { applyOverflowRecovery } from './layers/overflowRecovery';
-import { countContextTokens, type ContextShrinkOptions, type ContextShrinkView } from './layers/contextShrinkLadder';
+import type { ContextShrinkOptions, ContextShrinkView } from './layers/contextShrinkLadder';
 import { CONTEXT_SHRINK_LEVELS } from '../../shared/constants';
 import type { ContextInterventionSnapshot } from '../../shared/contract/contextView';
 import { getProtectedMessageIds } from './contextInterventionHelpers';
@@ -375,28 +375,15 @@ export class CompressionPipeline {
   }
 
   /**
-   * Shrink the assembled projection after standard compression and hydration.
-   * A provider rejection applies exactly the level its retry counter picked.
-   * Otherwise step up from level 0 and stop once the estimate meets the target.
+   * Shrink a history by one level. The caller recounts the result and decides
+   * whether the next level is needed (stepShrinkLevels in contextAssembly/compression.ts).
    */
   async handleOverflow<T extends ProjectableMessage>(
     state: CompressionState,
+    level: number,
     messages: T[],
     options: ContextShrinkOptions,
-  ) {
-    const { confirmedLevel } = options;
-    if (confirmedLevel !== undefined) {
-      const view = await applyOverflowRecovery(state, confirmedLevel, messages, options);
-      return { ...view, levels: [confirmedLevel], shouldPause: false };
-    }
-    const levels: number[] = [];
-    let view: ContextShrinkView<T> = {
-      apiView: messages, totalTokens: countContextTokens(messages, options), retainedRounds: 0,
-    };
-    for (let level = 0; level < CONTEXT_SHRINK_LEVELS.length && view.totalTokens > options.targetTokens; level += 1) {
-      view = await applyOverflowRecovery(state, level, messages, options);
-      levels.push(level);
-    }
-    return { ...view, levels, shouldPause: view.totalTokens > options.targetTokens };
+  ): Promise<ContextShrinkView<T>> {
+    return applyOverflowRecovery(state, level, messages, options);
   }
 }

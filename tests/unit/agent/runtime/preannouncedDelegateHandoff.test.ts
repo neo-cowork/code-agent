@@ -35,6 +35,8 @@ import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/to
 import { projectTurns } from '../../../../src/renderer/hooks/useTurnProjection';
 import { languages } from '../../../../src/renderer/i18n';
 import { projectBackgroundReceipts } from '../../../../src/renderer/utils/backgroundReceiptProjection';
+import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { ELSEWHERE_RULED_OUT, SUPPLIED_HOME_PAGES, UNCLEAR_PAGE_QUESTIONS } from '../../tools/foregroundPage.table';
 
 const logState = vi.hoisted(() => ({
   info: vi.fn(),
@@ -162,6 +164,8 @@ const WORKSPACE = createWorkspaceScope('preannounce-handoff', [{
 const allowTool: CanUseToolFn = async () => ({ allow: true });
 
 interface HarnessOptions {
+  /** Read web_fetch through the real executor against this response. */
+  page?: { status: number; body: string };
   locale: 'zh' | 'en';
   userPrompt: string;
   withWorkspace?: boolean;
@@ -373,6 +377,16 @@ function buildRuntimeHarness(options: HarnessOptions) {
           results.push(raw.ok
             ? { toolCallId: call.id, success: true, output: raw.output, metadata: raw.meta }
             : { toolCallId: call.id, success: false, error: raw.error, metadata: { code: raw.code } });
+        } else if (call.name === 'web_fetch' && options.page) {
+          // The real executor and page reader. Only the network is replaced.
+          const page = options.page;
+          vi.stubGlobal('fetch', vi.fn(async () => new Response(page.body, { status: page.status, headers: { 'content-type': 'text/html' } })));
+          const executor = new ToolExecutor({ workingDirectory: WORKSPACE.primaryRoot, requestPermission: async () => true });
+          executor.setAuditEnabled(false);
+          const read = await executor.execute('web_fetch', call.arguments, {
+            sessionId: ctx.sessionId, foregroundToolFace: true, allowedToolNames: ctx.allowedToolNames, foregroundUserPrompt: options.userPrompt,
+          });
+          results.push({ toolCallId: call.id, success: read.success, output: read.output, error: read.error, metadata: read.metadata });
         } else if (call.name === 'web_fetch') {
           results.push({ toolCallId: call.id, success: false, metadata: { foregroundSignInRequired: true }, error: 'This page requires sign-in. Would you like me to open it in the background?' });
         } else {
@@ -448,6 +462,67 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     expect(events.filter(e => e.type === 'turn_end')).toHaveLength(1);
   });
 
+  // A model that answers "I cannot reach the web" must not be able to drop this request.
+  const pages = '请总结 https://example.com 列出的前三个网页的内容';
+  it.each([
+    { locale: 'zh' as const, prompt: pages, reply: '已在后台开始读取这些网页' },
+    { locale: 'zh' as const, prompt: '总结 https://example.com 链接到的详情页', reply: '已在后台开始读取这些网页' },
+    { locale: 'zh' as const, prompt: 'https://example.com 的注册页写了什么', reply: '已在后台开始读取这些网页' },
+    { locale: 'zh' as const, prompt: '看看 https://example.com 的标题和所有子页面的第一段', reply: '已在后台开始读取这些网页' },
+    { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com', reply: 'started reading those pages in the background' },
+    { locale: 'en' as const, prompt: 'Summarize the pages https://example.com links to', reply: 'started reading those pages in the background' },
+    { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com/条目列表', reply: 'started reading those pages in the background' },
+  ])('hands linked pages to one background task without asking the model: $prompt', async ({ locale, prompt, reply }) => {
+    const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
+      locale, userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '我这一轮没法联网，读不到这个网页。' } }],
+    });
+    await runtime.run(prompt);
+    expect(taskManager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(inferenceMock).not.toHaveBeenCalled();
+    expect(persisted.find(m => m.toolCalls)?.toolCalls?.[0]).toMatchObject({ name: 'delegate_task', arguments: { prompt } });
+    expect(persisted.find(m => m.toolResults)?.toolResults?.[0].metadata?.sessionTask).toMatchObject({ outcome: 'accepted' });
+    expect(persisted.at(-1)?.content).toContain(reply);
+  });
+
+  it('does not claim the linked pages are being read when no task starts', async () => {
+    const { runtime, persisted } = buildRuntimeHarness({
+      locale: 'zh', userPrompt: pages, withWorkspace: false, scriptedTurns: [],
+    });
+    await runtime.run(pages);
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+    expect(persisted.at(-1)?.content).toContain('没能确认');
+  });
+
+  it.each([
+    'https://example.com 的标题是什么？',
+    'https://example.com 这个商品详情页的标题是什么？',
+    'https://example.com 详情页写了什么？',
+    '总结一下 https://example.com 的首页',
+    'How do I summarize the pages linked from https://example.com?',
+    '我该怎么总结 https://example.com 链接到的详情页？',
+    '不要联网，解释 https://example.com 列出的前三个网页的内容',
+    '请总结 https://example.com 列出的前三个网页的内容，别交给后台',
+    '先让我确认，再总结 https://example.com 列出的前三个网页的内容',
+    '按刚才的格式总结 https://example.com 列出的前三个网页',
+    '让溯真总结 https://example.com 列出的前三个网页的内容',
+    '请溯真总结 https://example.com 列出的前三个网页的内容',
+    'Ask Suzhen to summarize the first three pages listed on https://example.com',
+    'Have Suzhen summarize the pages https://example.com links to',
+    'https://example.com 列出的前三个网页，请溯真总结',
+    '总结 https://example.com 列出的前三个网页，做成 PPT',
+    '打开 https://example.com，点按钮后告诉我出现了什么',
+    'Ask me before you summarize the first three pages listed on https://example.com',
+    ...[...SUPPLIED_HOME_PAGES, ...UNCLEAR_PAGE_QUESTIONS].map(([question]) => question),
+    ...ELSEWHERE_RULED_OUT, 'Explain https://example.com offline.',
+  ])('leaves the decision to the model for %s', async (prompt) => {
+    const { runtime, inferenceMock } = buildRuntimeHarness({
+      locale: 'zh', userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '好的。' } }],
+    });
+    await runtime.run(prompt);
+    expect(inferenceMock).toHaveBeenCalled();
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
   it('reports a repeated online check as still running without starting another task', async () => {
     const options = { locale: 'en' as const, userPrompt: verify, scriptedTurns: [] };
     await buildRuntimeHarness(options).runtime.run(verify);
@@ -497,6 +572,51 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     await runtime.run(userPrompt);
     expect(persisted.at(-1)?.content).toContain('[Open it in the background so you can sign in](!send)');
     expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  // Recorded from a real run: the model misplaced the brackets, so nothing could be clicked.
+  const malformedOffer = '这个地址打不开。\n\n要不要我[用浏览器后台打开看看](用浏览器后台打开这个地址看看有没有内容)!send)';
+  const readPage = async (locale: 'zh' | 'en', userPrompt: string, url: string, page: { status: number; body: string }, answer = malformedOffer) => {
+    const harness = buildRuntimeHarness({
+      locale, userPrompt, page, scriptedTurns: [
+        { response: { type: 'tool_use', content: '', toolCalls: [{ id: 'page', name: 'web_fetch', arguments: { url, prompt: 'Read it' } }] } },
+        { response: { type: 'text', content: answer } },
+      ],
+    });
+    harness.ctx.allowedToolNames?.push('web_fetch');
+    try {
+      await harness.runtime.run(userPrompt);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(taskManager.startBackgroundTask).not.toHaveBeenCalled();
+    return String(harness.persisted.at(-1)?.content);
+  };
+
+  it.each([
+    ['zh', 'https://example.com/index.html 的首页写了什么', 404, '这个地址上没有页面，我没读到内容。\n\n[在后台打开这个网页](!send)'],
+    ['zh', 'https://example.com/index.html 的首页写了什么', 503, '这个网站暂时出了问题，我没读到内容。\n\n[在后台打开这个网页](!send)'],
+    ['zh', 'https://example.com/index.html 的首页写了什么', 403, '我没能读到这个网页的内容。\n\n[在后台打开这个网页](!send)'],
+    ['en', 'What does the home page of https://example.com/index.html say?', 404, 'There is no page at that address, so I couldn’t read it.\n\n[Open this page in the background](!send)'],
+    ['en', 'What does the home page of https://example.com/index.html say?', 503, 'The site is having a temporary problem, so I couldn’t read this page.\n\n[Open this page in the background](!send)'],
+    ['en', 'What does the home page of https://example.com/index.html say?', 403, 'I couldn’t read this page.\n\n[Open this page in the background](!send)'],
+  ] as const)('explains a failed read with one usable background choice (%s: %s, HTTP %s)', async (locale, userPrompt, status, expected) => {
+    const reply = await readPage(locale, userPrompt, 'https://example.com/index.html', { status, body: '<title>Invented</title>' });
+    expect(reply).toBe(expected);
+    expect(reply.match(/\[[^\]]+\]\(!send\)/g)).toHaveLength(1);
+    expect(reply.replace(/\[[^\]]+\]\(!send\)/, '')).not.toContain('!send');
+  }, 15000);
+
+  it('does not offer the background after the user declined it', async () => {
+    const reply = await readPage('zh', '看看 https://example.com/a 的标题是什么，不要放到后台', 'https://example.com/a', { status: 404, body: '' });
+    expect(reply).toBe('这个地址上没有页面，我没读到内容。');
+  });
+
+  it('keeps the sign-in wording and leaves a successful read to the model', async () => {
+    const question = 'https://example.com/a 的标题是什么？';
+    expect(await readPage('zh', question, 'https://example.com/a', { status: 401, body: '' }))
+      .toBe('这个页面需要你登录，我还没读到内容。\n\n[在后台打开页面，由你登录](!send)');
+    expect(await readPage('zh', question, 'https://example.com/a', { status: 200, body: '<title>周报</title><p>正文</p>' }, '周报')).toBe('周报');
   });
 
   it.each([

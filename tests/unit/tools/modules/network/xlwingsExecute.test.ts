@@ -144,12 +144,12 @@ describe('xlwingsExecuteModule (native)', () => {
 
     // A failed probe says nothing about Excel. Its own cause must come back as is.
     it.each(['check', 'write'])('returns the real cause when the probe fails before %s', async (operation) => {
-      executePythonScriptMock.mockResolvedValueOnce({ success: false, error: 'Python 脚本超时 (120s): xlwings_bridge.py' });
+      executePythonScriptMock.mockResolvedValueOnce({ success: false, error: 'xlwings_bridge.py did not finish within 120s and was stopped' });
       const result = await run({ operation, range: 'B20', data: [[42]] });
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('Expected the probe to fail');
       expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
-      expect(result.error).toContain('Python 脚本超时 (120s): xlwings_bridge.py');
+      expect(result.error).toContain('xlwings_bridge.py did not finish within 120s and was stopped');
       expect(executePythonScriptMock).toHaveBeenCalledTimes(1);
     });
   });

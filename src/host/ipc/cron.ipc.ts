@@ -454,7 +454,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const approvalId = getStringField(payload, 'approvalId');
     if (!executionId || !approvalId) throw new Error('Invalid denied approval replay payload');
     const { replayDeniedApproval } = await import('../cron/replayDeniedApproval');
-    const outcome = await replayDeniedApproval({ executionId, approvalId });
+    const outcome = await replayDeniedApproval({ executionId, approvalId, source: 'app', detach: true });
     return { success: true, data: outcome } satisfies IPCResponse;
   },
   deleteJob: async (_ctx, payload) => {

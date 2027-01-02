@@ -52,8 +52,26 @@ describe('describeAppleScriptFailure', () => {
     }
   });
 
+  it('never treats an ordinary timeout as denied even if the failed command echoes permission wording', () => {
+    const timeout = Object.assign(new Error('Command failed: request text contained -1743'), { killed: true, stderr: '' });
+    expect(describeAppleScriptFailure('Mail', timeout).code).toBe('timeout');
+  });
+
   it('treats ETIMEDOUT code as timeout', () => {
     expect(describeAppleScriptFailure('Mail', Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).code).toBe('timeout');
+  });
+
+  it('reads the denial from stderr, not from the echoed command line', () => {
+    const echo = Object.assign(new Error('Command failed: osascript -e say "not authorized"'), { stderr: '' });
+    expect(describeAppleScriptFailure('Mail', echo).code).toBe('read_failed');
+  });
+
+  it('classifies a Photos failure from its error number although the album name in the diagnostic says "not authorized"', () => {
+    const stderr = '34:96: execution error: Photos got an error: Can’t get album whose name = "Test album not authorized -1728". (-1728)';
+    const notFound = Object.assign(new Error(`Command failed: osascript -e ${SCRIPT}\n${stderr}`), { stderr });
+    expect(describeAppleScriptFailure(NATIVE_APP_NAMES.photos, notFound).code).toBe('not_found');
+    const denied = execError('Not authorized to send Apple events to Photos. (-1743)');
+    expect(describeAppleScriptFailure(NATIVE_APP_NAMES.photos, denied).code).toBe('not_authorized');
   });
 
   it('names only mailboxes and accounts when Mail cannot get a mailbox, under either label form', () => {
@@ -95,6 +113,25 @@ describe('describeAppleScriptFailure', () => {
     expect(en.message).toMatch(/took too long to read reminders.*pending permission prompt.*specific list name or a lower limit/);
     expect(en.message).not.toMatch(FORBIDDEN);
     const denied = describeAppleScriptFailure('Reminders', execError('(-1743)'), { timeoutContext: 'list_reminders' });
+    expect(denied.code).toBe('not_authorized');
+    expect(denied.message).toMatch(/access was denied.*System Settings/);
+    expect(denied.message).not.toMatch(FORBIDDEN);
+  });
+
+  it('distinguishes access-probe timeouts from denied access and slow reads (zh + en)', () => {
+    const timeout = execError('', { killed: true, signal: 'SIGTERM' });
+    const zh = describeAppleScriptFailure('Reminders', timeout, { timeoutContext: 'access_probe' });
+    expect(zh.code).toBe('timeout');
+    expect(zh.message).toBe('Reminders 的访问检查超时，尚未开始读取。请打开 Reminders，处理可能出现的授权提示，并在「系统设置 > 隐私与安全性 > 自动化」中确认已允许 Neo 控制 Reminders，然后重试。');
+    expect(zh.message).not.toMatch(/未获授权|读取提醒超时/);
+    expect(zh.message).not.toMatch(FORBIDDEN);
+    configState.language = 'en';
+    const en = describeAppleScriptFailure('Reminders', timeout, { timeoutContext: 'access_probe' });
+    expect(en.code).toBe('timeout');
+    expect(en.message).toBe('The Reminders access check timed out before anything was read. Open Reminders and respond to any permission prompt, check that Neo is allowed under System Settings > Privacy & Security > Automation, then try again.');
+    expect(en.message).not.toMatch(/access was denied|took too long to read/i);
+    expect(en.message).not.toMatch(FORBIDDEN);
+    const denied = describeAppleScriptFailure('Reminders', execError('(-1743)'), { timeoutContext: 'access_probe' });
     expect(denied.code).toBe('not_authorized');
     expect(denied.message).toMatch(/access was denied.*System Settings/);
     expect(denied.message).not.toMatch(FORBIDDEN);

@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../../../../../src/host/protocol/tools';
 import { executeExcelAutomate } from '../../../../../src/host/tools/modules/excel/excelAutomate';
+import { executePdfAutomate } from '../../../../../src/host/tools/modules/network/pdfAutomate';
 import { en } from '../../../../../src/renderer/i18n/en';
 import { zh } from '../../../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../../../src/renderer/stores/appStore';
@@ -18,6 +19,9 @@ vi.mock('../../../../../src/host/runtime/pythonEnv/state', () => ({
   getManagedPythonPath: managedPath, getPythonEnvState: state,
 }));
 vi.mock('../../../../../src/host/runtime/pythonEnv/ensure', () => ({ ensurePythonEnv: ensure }));
+
+const locale = vi.hoisted(() => vi.fn(() => 'zh'));
+vi.mock('../../../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: locale }));
 
 const interpreter = '/managed/venv/bin/python';
 
@@ -75,12 +79,17 @@ async function checkDisplay(code: string | undefined, error: string) {
   }
 }
 
-function automate() {
+function context() {
   const ctx = {
     sessionId: 'session', agentId: 'agent', workingDir: process.cwd(),
     abortSignal: new AbortController().signal,
     logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   } as unknown as ToolContext;
+  return ctx;
+}
+
+function automate() {
+  const ctx = context();
   return executeExcelAutomate(
     { action: 'automate', operation: 'write', file_path: 'sales.xlsx', range: 'B20', data: [[42]] },
     ctx, async () => ({ allow: true }),
@@ -101,6 +110,7 @@ describe('ExcelAutomate automate', () => {
     expect(ensure).toHaveBeenCalledTimes(phase === 'missing' ? 1 : 0);
     expect(spawn).not.toHaveBeenCalled();
     if (!result.ok) {
+      expect(result.userMessage).toBeUndefined();
       await checkDisplay(result.code, result.error);
       expect(result.error).toContain(phase === 'missing' ? 'one to three minutes' : '40%');
       for (const t of [zh, en]) {
@@ -173,7 +183,7 @@ describe('ExcelAutomate automate', () => {
         child.stdout.emit('data', 'Excel is busy');
         child.emit('close', 0);
       },
-      cause: /JSON 解析失败: Excel is busy/,
+      cause: /returned invalid JSON: Excel is busy/,
     },
   ];
 
@@ -204,7 +214,7 @@ describe('ExcelAutomate automate', () => {
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('Expected the probe to fail');
       expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
-      expect(result.error).toMatch(/Excel status check failed: .*超时 \(120s\): xlwings_bridge\.py/);
+      expect(result.error).toMatch(/Excel status check failed: xlwings_bridge\.py did not finish within 120s and was stopped/);
       expect(spawn).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -220,7 +230,83 @@ describe('ExcelAutomate automate', () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('Expected the probe to fail');
     expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
-    expect(result.error).toMatch(/^Excel status check failed: Python 执行失败: spawn .*ENOENT/);
+    expect(result.error).toMatch(/^Excel status check failed: Could not run xlwings_bridge\.py: spawn .*ENOENT/);
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+const failures = [
+  {
+    args: { action: 'automate', operation: 'get_active' },
+    code: undefined,
+    zh: '这一步用时过长，已停止。请先看看文件有没有变化，再重试。',
+    en: 'This step took too long and was stopped. Check whether the file changed before trying again.',
+  },
+  {
+    args: { action: 'automate', operation: 'get_active' },
+    code: 'EXCEL_NO_OPEN_WORKBOOK',
+    zh: 'Excel 里没有打开的工作簿。请先打开要处理的文件，再让 Neo 继续。',
+    en: 'No workbook is open in Excel. Open the file you want to work on, then ask Neo to continue.',
+  },
+  {
+    args: { action: 'extract_tables', input_path: 'missing.pdf' },
+    code: 'PDF_INPUT_NOT_FOUND',
+    zh: '找不到这份 PDF。请确认文件名和位置，再告诉 Neo。',
+    en: 'Neo could not find this PDF. Check its name and location, then tell Neo.',
+  },
+  {
+    args: { action: 'split', input_path: 'short.pdf', ranges: [{ start: 0, end: 9, output: 'part.pdf' }] },
+    code: 'PDF_PAGE_RANGE_INVALID',
+    zh: '要拆分的页码超出了这份 PDF 的页数。请核对页码后再试。',
+    en: 'The pages to split are outside this PDF. Check the page numbers and try again.',
+  },
+];
+
+describe.each(['zh', 'en'] as const)('ToolDetails %s', (language) => {
+  it.each(failures)('shows recovery guidance for $en', async (scenario) => {
+    const { ToolDetails } = await import('../../../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolDetails');
+    const { args, code } = scenario;
+    const excel = args.action === 'automate';
+    const ctx = context();
+    const previous = useAppStore.getState().language;
+    locale.mockReturnValue(language);
+    managedPath.mockReturnValue(interpreter);
+    try {
+      if (!code) {
+        vi.useFakeTimers();
+        spawnStandIn(() => {});
+      } else {
+        if (excel) respond({ success: true, xlwings_available: true, excel_available: true });
+        respond({ success: false, code, error: 'diagnostic detail' });
+      }
+      const pending = (excel ? executeExcelAutomate : executePdfAutomate)(args, ctx, async () => ({ allow: true }));
+      if (!code) await vi.advanceTimersByTimeAsync(120_000);
+      const result = await pending;
+      if (result.ok) throw new Error('Expected failure');
+      expect(result.code).toBe(code);
+      if (!code) expect(result.error).toMatch(/^Excel status check failed: xlwings_bridge\.py did not finish/);
+      expect(ctx.logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        error: result.error.replace(/^Excel status check failed: /, ''),
+      }));
+      expect(result.userMessage).toBe(scenario[language]);
+      useAppStore.setState({ language });
+      const toolCall = {
+        id: 'step', name: excel ? 'ExcelAutomate' : 'PdfAutomate', arguments: args,
+        result: { toolCallId: 'step', success: false, error: result.error, userMessage: result.userMessage, metadata: { code } },
+      };
+      const view = render(createElement(ToolDetails, { compact: true, toolCall }));
+      try {
+        const text = view.container.textContent;
+        expect(text).toContain(scenario[language]);
+        expect(text).not.toMatch(/\.py|diagnostic detail|exit code/i);
+        if (language === 'en') expect(text).not.toMatch(/\p{Script=Han}/u);
+        expect(view.queryByTestId('tool-raw-error-toggle')).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+      useAppStore.setState({ language: previous });
+    }
   });
 });

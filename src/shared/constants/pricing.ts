@@ -3,7 +3,7 @@ import { normalizeProviderId } from './providers';
 import { SERVICE_TIER_COST_MULTIPLIER } from './serviceTier';
 
 /** 改动 MODEL_PRICING_PER_1M 中任一价格时必须同步递增。 */
-export const PRICING_TABLE_VERSION = 7;
+export const PRICING_TABLE_VERSION = 9;
 
 /** 模型定价条目（每 1M tokens，美元）。cacheRead/cacheWrite 缺省时按比例回退（见下方 ratio 常量）。 */
 export interface ModelPricingEntry {
@@ -116,6 +116,9 @@ export const MODEL_PRICING_PER_1M: Record<string, ModelPricingEntry> = {
   'moonshot-v1-128k': { input: 0.6, output: 0.6 },
   // 小米 MiMo（Token Plan Max 包月，配额内不计费）
   'neohorse-1.5-flash-preview': { input: 0, output: 0 },
+  // 按量付费。中继 /v1/models 的生效价（2027-01-01 读取，CNY/1M tokens）：输入 0.32、输出 1.08、
+  // 缓存读 0.04、缓存写 0.32；按 7.2 折 USD。
+  'neohorse-1.6-flash': { input: 0.0444, output: 0.15, cacheRead: 0.0056, cacheWrite: 0.0444 },
   'mimo-v2.5-pro': { input: 0, output: 0 },
   // Fallback
   'default': { input: 1, output: 3 },

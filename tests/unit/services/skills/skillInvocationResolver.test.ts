@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WAKE_CREATE_ROLE_PREFIX } from '../../../../src/shared/contract/roleAssets';
 import type { ParsedSkill } from '../../../../src/shared/contract/agentSkill';
 import {
   buildSkillInvocationContext,
@@ -75,6 +76,19 @@ describe('skillInvocationResolver', () => {
       confidence: 1,
     });
     expect(resolved?.skill.name).toBe('edit-role');
+  });
+
+  it('routes a wake proposal seed into confirmation-only create-role instructions', async () => {
+    const draft = '{"name":"Vendor Liaison","responsibilities":"Track vendor quotes","initialRoutine":"Review open quotes weekly"}';
+    const resolved = resolveSkillInvocationFromSkills(WAKE_CREATE_ROLE_PREFIX + draft, BUILTIN_SKILLS);
+    expect(resolved?.skill.name).toBe('create-role');
+    expect(resolved?.matchKind).toBe('slash');
+    const context = await buildSkillInvocationContext(resolved!, '/repo');
+    expect(context.contextModifier.preApprovedTools).toContain('propose_role');
+    expect(context.block).toContain(draft);
+    expect(context.block).toContain('The user must confirm creation on the confirmation card.');
+    // The skill text is Chinese, and half of the accepted English drafts came back in Chinese without this.
+    expect(context.block).toContain('Write description, userExpectation and systemPrompt in the language of the draft');
   });
 
   it('/dream 确定性命中 dream 内置 skill，并收缩到 History + Memory 工具', async () => {

@@ -4,6 +4,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { mailboxDomain, presetMailboxServers, resolveMailboxServers } from '@shared/constants';
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { Button, Input } from '../../../primitives';
 import { MailboxForwardSection } from './MailboxForwardSection';
 
@@ -89,7 +90,7 @@ export function MailboxConnectorCard() {
     : remote.needsReconnect
       ? copy.needsReconnect
       : connected
-        ? copy.connected.replace('{count}', String(remote.inboxCount ?? 0))
+        ? interpolatePlural(copy.connected, remote.inboxCount ?? 0)
         : '';
 
   async function connect() {

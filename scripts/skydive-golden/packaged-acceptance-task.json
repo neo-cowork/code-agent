@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "taskId": "macos-packaged-acceptance-v1",
+  "version": "2026-12-31",
+  "title": "macOS 打包真机验收清单（UI/UX 4 层 12 项）",
+  "description": "面向发版前/本机空闲时人工启动的 9 组 macOS 打包真机验收任务，每项均须绑定真实截图/录屏 SHA-256 证据，未测齐时回执显式为 INCOMPLETE，绝不签发假 PASS。",
+  "platform": "darwin",
+  "evidenceRequirements": {
+    "requireEvidencePerPassStep": true,
+    "acceptedExtensions": [".png", ".webm", ".mp4"]
+  },
+  "steps": [
+    {
+      "id": "pkg-01-tauri-min-window-960x640",
+      "order": 1,
+      "title": "Tauri 原生窗口物理拖拽缩窗下限严格停在 960×640",
+      "relatedPrs": ["PR#5509", "PR#5511"],
+      "defectFamily": "window-min-size-960x640",
+      "locales": ["zh", "en"],
+      "howToVerify": "启动打包版 Agent Neo.app，物理拖拽窗口右下角持续缩小至极限，核验窗口逻辑宽高停在 960×640，且 ScheduleConfirmCard 底部操作区与输入框均完整可见无遮挡。",
+      "passCriteria": "物理缩窗不可小于 960×640，底部 sticky footer 与输入区无溢出或截断。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-02-unc-policy-a-same-id-replace-retract",
+      "order": 2,
+      "title": "UNUserNotificationCenter 下 Policy A 4→3→2→1→0 同 ID 原地覆盖与归 0 撤回",
+      "relatedPrs": ["PR#5505", "PR#5512"],
+      "defectFamily": "unc-merged-banner-same-id",
+      "locales": ["zh", "en"],
+      "howToVerify": "在打包 App 中触发 4 条待审批项，逐条批准/拒绝观察 macOS 通知中心横幅数从 4→3→2→1 原地替换单条（不堆叠 4 条），最后归 0 时已送达与 pending 横幅彻底撤回。",
+      "passCriteria": "通知中心始终单条原地更新计数，归 0 后横幅立即消失无残留。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-03-fu1-foreground-cross-session-banner-jump",
+      "order": 3,
+      "title": "FU1 前台停在会话 A、会话 B 触发审批弹系统横幅并点击回跳 B（对照普通完成 suppressed-focused）",
+      "relatedPrs": ["PR#5516"],
+      "defectFamily": "fu1-foreground-needs-input-banner",
+      "locales": ["zh", "en"],
+      "howToVerify": "窗口保持前台停留在会话 A，让后台会话 B 触发待审批项，确认 macOS 弹出系统通知横幅且点击后准确切回会话 B；对照让当前聚焦会话 A 完成一轮普通回复，确认不弹多余系统横幅（suppressed-focused）。",
+      "passCriteria": "跨会话待审批正常弹出并可点击回跳 B；前台普通完成不扰民。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-04-wkwebview-focus-residue-finder-switch",
+      "order": 4,
+      "title": "停在会话 B 切去 Finder（WKWebView 焦点残留）触发 1 条/4 条审批不误压并补推合并横幅",
+      "relatedPrs": ["PR#5512", "PR#5516"],
+      "defectFamily": "wkwebview-focus-residue-notification",
+      "locales": ["zh", "en"],
+      "howToVerify": "停留在会话 B 后点击切去 Finder（让 Neo 退居后台），分别触发 1 条与 4 条待审批项，核验不会因 WKWebView document.hasFocus 残留被误压，系统通知中心正常弹出单条/合并横幅。",
+      "passCriteria": "退居后台期间 1 条与 4 条审批均 100% 弹出系统通知且不丢计数。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-05-os-notify-settings-deeplink-recovery",
+      "order": 5,
+      "title": "macOS 系统设置关闭/重开 Agent Neo 通知：顶部状态条「去开启」深链直达与恢复后红点/状态条自消",
+      "relatedPrs": ["PR#5512"],
+      "defectFamily": "os-notification-permission-recovery",
+      "locales": ["zh", "en"],
+      "howToVerify": "在 macOS 系统设置关闭 Agent Neo 通知权限，回到 App 确认顶部状态条显示并点「去开启」直达系统设置通知页；重新开启权限返回 App，确认顶部状态条与红点自动消失。",
+      "passCriteria": "关闭时可发现并深链直达，重开后无需重启 App 状态条与红点自动消除。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-06-photos-tcc-auth-card-retry-resume",
+      "order": 6,
+      "title": "Photos TCC 未授权弹原生授权卡 → 点「允许」拉起 Apple Events / 点「不允许」切系统设置 → 开权后 Retry 绕旧缓存续跑（写操作仍经人工确认）",
+      "relatedPrs": ["PR#5506"],
+      "defectFamily": "photos-tcc-auth-resume",
+      "locales": ["zh", "en"],
+      "howToVerify": "重置 Photos Automation TCC 权限后触发 photo_archive：确认聊天流渲染原生 Photos 授权卡（不退化无沙箱 Bash 审批卡）；测「允许」拉起系统弹窗与「不允许」切系统设置；手动开启授权后发 Retry/聚焦窗口，确认绕过旧缓存续跑且写归档仍需人工确认。",
+      "passCriteria": "授权卡、拒权切换、开权绕缓存自动续跑与写操作二次确认全部符合预期。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    },
+    {
+      "id": "pkg-07-eventkit-calendar-write-chinese-no-uid",
+      "order": 7,
+      "title": "EventKit 真机日历写操作（calendar_update_event / calendar_delete_event）快照补题后中文标签完整且隐 UID",
+      "relatedPrs": ["PR#5518"],
+      "defectFamily": "permission-card-calendar-write-preview",
+      "locales": ["zh", "en"],
+      "howToVerify": "在真机触发 calendar_update_event 与 calendar_delete_event 审批卡，核验事件标题、起止时间、日历名均以可读中/英文标签呈现，不泄露内部 eventId/calendarId/UID 或裸英文参数键。",
+      "passCriteria": "中文/英文标签完整可读，零内部 UID/参数键泄漏。",
+      "requiredEvidenceTypes": ["screenshot"]
+    },
+    {
+      "id": "pkg-08-feishu-mcp-connector-approval-bilingual",
+      "order": 8,
+      "title": "飞书 MCP / 本地连接器外发消息审批卡双语抽检（含 data.content 正文可见、无内部字段泄漏）",
+      "relatedPrs": ["PR#5518"],
+      "defectFamily": "permission-card-connector-outbound",
+      "locales": ["zh", "en"],
+      "howToVerify": "中英文界面下各触发一次飞书 MCP 或本地连接器外发消息审批卡，核验接收对象与 data.content 消息正文清晰可见、长路径默认简写可展开、且无 detail/tool_name 等内部字段外露。",
+      "passCriteria": "中英双语下正文与目标清晰可读，零内部协议字段外露。",
+      "requiredEvidenceTypes": ["screenshot"]
+    },
+    {
+      "id": "pkg-09-lid-sleep-meeting-push-and-thinking-expand",
+      "order": 9,
+      "title": "macOS 合盖睡眠停录与 MEETING_STATUS_CHANGED 实时推送 + 纯思考轮真机流式结束后点击展开动画核验",
+      "relatedPrs": ["PR#5514", "PR#5515"],
+      "defectFamily": "meeting-sleep-push-and-thinking-expand",
+      "locales": ["zh", "en"],
+      "howToVerify": "1) 开启会议录制后合盖/睡眠再唤醒，确认自动停录并经 MEETING_STATUS_CHANGED 实时推送更新 MeetingBar（切会话不残留）；2) 触发一轮纯思考无工具回答，流式结束后点击「已思考 N 秒」确认流畅展开与再次收起。",
+      "passCriteria": "睡眠停录状态实时同步且跨会话隔离；纯思考折叠点击展开/收起流畅无卡顿。",
+      "requiredEvidenceTypes": ["video", "screenshot"]
+    }
+  ]
+}

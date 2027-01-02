@@ -188,6 +188,8 @@ export const IPC_CHANNELS = {
   CRON_EXECUTION_STARTED: 'cron:executionStarted',
   CRON_EXECUTION_SETTLED: 'cron:executionSettled',
   CRON_JOBS_CHANGED: 'cron:jobsChanged',
+  // A role added a suggestion card while talking with the user
+  ROLE_PROPOSALS_CHANGED: 'roles:proposalsChanged',
 
   // Security channels (API Key setup, tool create confirm)
   SECURITY_CHECK_API_KEY_CONFIGURED: 'security:check-api-key-configured',
@@ -264,6 +266,7 @@ export const IPC_CHANNELS = {
   STATUS_CONTEXT_UPDATE: 'status:context-update',
   STATUS_GIT_UPDATE: 'status:git-update',
   MANAGED_BROWSER_SESSION_CHANGED: 'desktop:managed-browser-session-changed',
+  MEETING_STATUS_CHANGED: 'desktop:meeting-status-changed',
   SURFACE_LIVE_FRAME: 'surface:live-frame',
   TERMINAL_OUTPUT: 'terminal:output',
   TERMINAL_REVEAL: 'terminal:reveal',

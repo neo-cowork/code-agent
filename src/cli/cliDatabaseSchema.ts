@@ -413,11 +413,13 @@ export function createCliTables(db: CliDb): void {
       error TEXT,
       origin TEXT,
       tool_call_id TEXT,
+      replay_safety TEXT,
       recorded_at INTEGER NOT NULL
     )
   `);
   addColumnIfMissing(db, `ALTER TABLE tool_execution_events ADD COLUMN origin TEXT`);
   addColumnIfMissing(db, `ALTER TABLE tool_execution_events ADD COLUMN tool_call_id TEXT`);
+  addColumnIfMissing(db, `ALTER TABLE tool_execution_events ADD COLUMN replay_safety TEXT`);
 
   // Telemetry 表（telemetry_sessions/turns/model_calls/tool_calls/events 等）——
   // 与桌面 DatabaseService 共用同一份 DDL（schemaTelemetry）与同一个数据库文件，

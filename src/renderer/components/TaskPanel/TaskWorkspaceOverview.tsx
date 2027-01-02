@@ -1,3 +1,6 @@
+import { MCP_META_TOOL_NAMES } from '@shared/contract/workbenchTools';
+import { mcpServerDisplayName, parseMcpToolName } from '../../utils/mcpServerLabel';
+import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 // ============================================================================
 // TaskWorkspaceOverview —— 任务上下文面板（2026-08-04 拍板二/三）
 // ----------------------------------------------------------------------------
@@ -188,11 +191,6 @@ function isInternalContextPath(path?: string): boolean {
   return /tool[-_]?result/i.test(name);
 }
 
-/** MCP 行取完整工具名（tool:mcp__<server>__<tool> → mcp__<server>__<tool>），人话名统一走 getHumanToolLabel。 */
-function mcpToolName(toolId: string, label: string): string {
-  return toolId.startsWith('tool:') ? toolId.slice('tool:'.length) : label;
-}
-
 export interface OverviewContextFallbacks {
   unnamedOutput: string;
   unknownCapability: string;
@@ -217,7 +215,11 @@ export function buildOverviewContextRows(args: {
     if (isInternalContextPath(item.path)) continue;
     const identity = item.path || item.label;
     const key = `file:${identity}`;
-    const detail = item.detail ? getBackgroundTaskToolLabel({ toolName: item.detail, labels: fallbacks.humanToolLabels }) : undefined;
+    const detail = !item.detail
+      ? undefined
+      : item.source === 'tool'
+        ? getBackgroundTaskToolLabel({ toolName: item.detail, labels: fallbacks.humanToolLabels })
+        : item.detail;
     const existing = rows.get(key);
     if (existing) {
       if (detail && existing.detail !== detail) {
@@ -257,13 +259,18 @@ export function buildOverviewContextRows(args: {
     if (!invoked && tool.callable) continue;
     // 连接器行显示的是内部工具名（mail_send / calendar_create_event），对非程序员是噪音；
     // 走与「已执行」「来源」两区同一个 helper 出人话名（邮件 / 日历 / 提醒事项）。
-    // mcp 行同走 getHumanToolLabel：cua-driver → 电脑操作，其余 server → 展示名，
-    // 不再出现 mcp__ 原文或裸 server slug（FB-2291）。
-    const rawLabel = kind === 'mcp'
-      ? getHumanToolLabel({ toolName: mcpToolName(tool.id, tool.label), labels: fallbacks.humanToolLabels })
-      : kind === 'connector'
-        ? getHumanToolLabel({ toolName: tool.label, labels: fallbacks.humanToolLabels })
-        : tool.label;
+    // These rows group by service, not by tool action. Keep the MCP service
+    // name separate from the shared tool label used in approval titles.
+    const toolName = invoked ? tool.id.slice('tool:'.length) : tool.label;
+    const server = kind === 'mcp' && !MCP_META_TOOL_NAMES.has(toolName) ? parseMcpToolName(toolName)?.server : undefined;
+    const labels = fallbacks.humanToolLabels;
+    // An invoked MCP call without a service name (a meta tool such as mcp_add_server,
+    // or a name that does not parse) stays on the shared vocabulary, never the tool ID.
+    const rawLabel = server
+      ? catalogConnectorDisplayName(server, labels.language, mcpServerDisplayName(server, labels.tools.computerUse))
+      : invoked && kind === 'mcp'
+        ? getHumanToolLabel({ toolName, labels })
+        : kind === 'connector' ? getHumanToolLabel({ toolName: tool.label, labels }) : tool.label;
     const label = humanContextLabel(rawLabel, fallbacks.unknownCapability);
     const key = `${kind}:${label}`;
     if (rows.has(key)) continue;
@@ -616,7 +623,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
             <div className="mt-1" data-testid="overview-receipts-list">
               <ReceiptRows items={workspaceReceiptItems.map((item) => ({
                 id: item.id,
-                status: item.status === 'failed' ? 'failed' : 'succeeded',
+                status: item.receipt?.status ?? (item.status === 'failed' ? 'failed' : 'succeeded'),
                 summary: item.title,
                 detail: item.content?.text || item.content?.summary,
                 sourceTool: item.subtitle || item.source.label || '',

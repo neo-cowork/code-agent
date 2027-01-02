@@ -2173,4 +2173,298 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(harness.notifyTaskComplete).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ③ & Item 8: timed-out & saved-draft Feishu cards', () => {
+    it('timed-out card keeps honest text with Approve and continue / No thanks buttons; wrong operator/chat/message decides nothing; No thanks declines once', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-late-1', '每日周报');
+      insertSession('sess-late-1', '每日周报', { kind: 'cron', id: 'job-late-1', name: '每日周报' });
+      insertPendingApproval('apv-late-1', 'sess-late-1', {
+        tool: 'Write',
+        displayAction: '写入摘要文件',
+        argsPreview: 'weekly-digest.md',
+        scheduledTaskName: '每日周报',
+      });
+
+      approvalParkEvents.emit('parked', { id: 'apv-late-1', sessionId: 'sess-late-1', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const sentMsgId = harness.sentCards[0].messageId;
+
+      // Simulate 30-minute unattended timeout degrade.
+      harness.repo!.resolve({
+        id: 'apv-late-1',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-late-1', sessionId: 'sess-late-1', status: 'rejected' });
+
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1), { timeout: 5000 });
+      const timeoutPatch = harness.patchedCards[0].card;
+      expect(extractCardText(timeoutPatch)).toContain('30 分钟内没人批');
+      const timeoutButtons = extractButtons(timeoutPatch);
+      expect(timeoutButtons.map((b) => b.text)).toEqual(['✅ 批准并接着做', '不用了']);
+
+      const approveAction = timeoutButtons[0].action;
+      const declineAction = timeoutButtons[1].action;
+
+      // Wrong operator, wrong chat, wrong message on timed-out card must decide nothing.
+      const wrongOp = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId: sentMsgId,
+        operatorOpenId: 'ou_intruder',
+      })) as { toast?: { content?: string } };
+      expect(wrongOp?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.unauthorized);
+
+      const wrongChat = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: 'oc_other_chat',
+        messageId: sentMsgId,
+        operatorOpenId: OWNER_OPEN_ID,
+      })) as { toast?: { content?: string } };
+      expect(wrongChat?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.unauthorized);
+
+      const wrongMsg = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId: 'om_wrong_message',
+        operatorOpenId: OWNER_OPEN_ID,
+      })) as { toast?: { content?: string } };
+      expect(wrongMsg?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.unauthorized);
+
+      // Tap "No thanks" from the valid owner/chat/message.
+      const declineRes = await invokeCallback(buildCardCallbackEvent({
+        actionValue: declineAction,
+        chatId: DM_CHAT_1,
+        messageId: sentMsgId,
+        operatorOpenId: OWNER_OPEN_ID,
+      })) as { toast?: { content?: string } };
+      expect(declineRes?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.toastDeclined);
+
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(2));
+      expect(extractCardText(harness.patchedCards[1].card)).toContain('已放弃接着做');
+      expect(extractButtons(harness.patchedCards[1].card)).toHaveLength(0);
+
+      // Repeat tap after decline -> already handled, no extra patch.
+      const repeatRes = await invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId: sentMsgId,
+        operatorOpenId: OWNER_OPEN_ID,
+      })) as { toast?: { content?: string } };
+      expect(repeatRes?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.toastAlreadyHandled);
+    });
+
+    it('shows the outcome at once when the work ends while Feishu is still taking the previous card update', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-slow-patch', '每日周报');
+      insertSession('sess-slow-patch', '每日周报', { kind: 'cron', id: 'job-slow-patch', name: '每日周报' });
+      insertPendingApproval('apv-slow-patch', 'sess-slow-patch', { tool: 'Write', scheduledTaskName: '每日周报' });
+      approvalParkEvents.emit('parked', { id: 'apv-slow-patch', sessionId: 'sess-slow-patch', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      harness.repo!.resolve({
+        id: 'apv-slow-patch',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-slow-patch', sessionId: 'sess-slow-patch', status: 'rejected' });
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+
+      const shown: string[] = [];
+      let feishuAnswers = () => {};
+      harness.patchHandler = async (args) => {
+        shown.push(extractCardText(JSON.parse(args.data.content) as Record<string, unknown>));
+        if (shown.length === 1) await new Promise<void>((resolve) => { feishuAnswers = resolve; });
+        return { code: 0 };
+      };
+      const { claimApprovalContinuation, updateApprovalContinuationState } = await import('../../../src/host/cron/cronApprovalContinuation');
+      claimApprovalContinuation(harness.db!, {
+        approvalId: 'apv-slow-patch', executionId: 'exec-slow-patch', sessionId: 'sess-slow-patch',
+        answer: 'continue', state: 'running', source: 'app',
+      });
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+      expect(shown[0]).toContain('正在执行并接着完成剩余步骤');
+      updateApprovalContinuationState(harness.db!, 'apv-slow-patch', { state: 'finished', summary: '通过数 18 已写完' });
+      feishuAnswers();
+
+      await vi.waitFor(() => expect(shown).toHaveLength(2));
+      expect(shown[1]).toContain('已批准并接着做完');
+      expect(shown[1]).toContain('通过数 18 已写完');
+    });
+
+    // Feishu was unreachable when the 30 minutes ran out, so the card never got its timeout state; the
+    // step was then approved late in the app, which also turns its ledger row into "approved".
+    it('still shows the continuation on a card that never got its timeout update', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-missed-patch', '每日周报');
+      insertSession('sess-missed-patch', '每日周报', { kind: 'cron', id: 'job-missed-patch', name: '每日周报' });
+      insertPendingApproval('apv-missed-patch', 'sess-missed-patch', { tool: 'Write', scheduledTaskName: '每日周报' });
+      approvalParkEvents.emit('parked', { id: 'apv-missed-patch', sessionId: 'sess-missed-patch', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+
+      const shown: string[] = [];
+      let online = false;
+      harness.patchHandler = async (args) => {
+        shown.push(extractCardText(JSON.parse(args.data.content) as Record<string, unknown>));
+        return online ? { code: 0 } : { code: 99991400, msg: 'offline' };
+      };
+      harness.repo!.resolve({
+        id: 'apv-missed-patch',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-missed-patch', sessionId: 'sess-missed-patch', status: 'rejected' });
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+
+      const { claimApprovalContinuation, updateApprovalContinuationState } = await import('../../../src/host/cron/cronApprovalContinuation');
+      claimApprovalContinuation(harness.db!, {
+        approvalId: 'apv-missed-patch', executionId: 'exec-missed-patch', sessionId: 'sess-missed-patch',
+        answer: 'continue', state: 'running', source: 'app',
+      });
+      expect(harness.repo!.claimTimedOutDenialForReplay({
+        id: 'apv-missed-patch', feedback: 'approved late', resolvedAt: Date.now(),
+      })).toBe(1);
+      await vi.waitFor(() => expect(shown).toHaveLength(2));
+      online = true;
+      await relay.reconcileOpenCards();
+      expect(shown.at(-1)).toContain('正在执行并接着完成剩余步骤');
+      updateApprovalContinuationState(harness.db!, 'apv-missed-patch', { state: 'finished', summary: '通过数 18 已写完' });
+      await vi.waitFor(() => expect(shown.at(-1)).toContain('已批准并接着做完'));
+      expect(shown.at(-1)).toContain('通过数 18 已写完');
+    });
+
+    it('draft_saved card gets two buttons; No thanks declines continuation while keeping the mail draft', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-mail-late', '邮件周报');
+      insertSession('sess-mail-late', '邮件周报', { kind: 'cron', id: 'job-mail-late', name: '邮件周报' });
+      insertPendingApproval('apv-mail-late', 'sess-mail-late', {
+        tool: 'mail_send',
+        displayAction: '发送周报邮件',
+        scheduledTaskName: '邮件周报',
+        mailRecipients: { to: ['boss@example.com'], cc: [], bcc: [] },
+      });
+      harness.repo!.insert({
+        id: 'draft-mail-late',
+        kind: 'outbound_draft',
+        coordinatorId: 'sess-mail-late',
+        agentId: null,
+        agentName: null,
+        submittedAt: Date.now(),
+        payload: {
+          tool: 'mail_send',
+          approvalId: 'apv-mail-late',
+          args: { to: ['boss@example.com'], subject: '周报', content: '正文' },
+          argsFingerprint: 'fp',
+          attachmentFingerprints: [],
+          attachmentBase: '/tmp',
+          sessionId: 'sess-mail-late',
+          createdAt: Date.now(),
+          revision: 'rev-1',
+          needsReconfirm: false,
+        },
+      });
+
+      approvalParkEvents.emit('parked', { id: 'apv-mail-late', sessionId: 'sess-mail-late', tool: 'mail_send' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      const sentMsgId = harness.sentCards[0].messageId;
+
+      harness.repo!.resolve({
+        id: 'apv-mail-late',
+        status: 'rejected',
+        feedback: `${OUTBOUND_APPROVAL_DEGRADE.saved.code}: saved as draft`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-mail-late', sessionId: 'sess-mail-late', status: 'rejected' });
+
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      const draftButtons = extractButtons(harness.patchedCards[0].card);
+      expect(draftButtons.map((b) => b.text)).toEqual(['✅ 批准并接着做', '不用了']);
+
+      const res = await invokeCallback(buildCardCallbackEvent({
+        actionValue: draftButtons[1].action,
+        chatId: DM_CHAT_1,
+        messageId: sentMsgId,
+        operatorOpenId: OWNER_OPEN_ID,
+      })) as { toast?: { content?: string } };
+      expect(res?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.toastDeclined);
+
+      // Mail draft MUST still remain pending!
+      expect(harness.repo!.getById('draft-mail-late')?.status).toBe('pending');
+    });
+
+    it('handback / noButtons cards stay without buttons on timeout, and timed-out cards keep updating after restart', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-hb', '人工接力任务');
+      insertSession('sess-hb', '人工接力任务', { kind: 'cron', id: 'job-hb', name: '人工接力任务' });
+      insertPendingApproval('apv-hb', 'sess-hb', {
+        tool: 'browser_action',
+        handback: true,
+        displayAction: '手动登录',
+        scheduledTaskName: '人工接力任务',
+      });
+      insertCronJob('job-restart-card', '重启续跑任务');
+      insertSession('sess-restart-card', '重启续跑任务', { kind: 'cron', id: 'job-restart-card', name: '重启续跑任务' });
+      insertPendingApproval('apv-restart-card', 'sess-restart-card', {
+        tool: 'Write',
+        displayAction: '写入报告',
+        scheduledTaskName: '重启续跑任务',
+      });
+
+      approvalParkEvents.emit('parked', { id: 'apv-hb', sessionId: 'sess-hb', tool: 'browser_action' });
+      approvalParkEvents.emit('parked', { id: 'apv-restart-card', sessionId: 'sess-restart-card', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(2));
+
+      harness.repo!.resolve({
+        id: 'apv-hb',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out`,
+        resolvedAt: Date.now(),
+      });
+      harness.repo!.resolve({
+        id: 'apv-restart-card',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-hb', sessionId: 'sess-hb', status: 'rejected' });
+      approvalParkEvents.emit('resolved', { id: 'apv-restart-card', sessionId: 'sess-restart-card', status: 'rejected' });
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(2));
+
+      const hbPatch = harness.patchedCards.find((p) => extractCardText(p.card).includes('人工接力任务'))!;
+      expect(extractButtons(hbPatch.card)).toHaveLength(0);
+
+      // Stop original relay to simulate restart, persist finished continuation, and start a fresh relay.
+      relay.stop();
+      const { claimApprovalContinuation } = await import('../../../src/host/cron/cronApprovalContinuation');
+      claimApprovalContinuation(harness.db!, {
+        approvalId: 'apv-restart-card',
+        executionId: 'exec-restart-card',
+        sessionId: 'sess-restart-card',
+        answer: 'continue',
+        state: 'finished',
+        source: 'app',
+        summary: '通过数 18 已写完',
+      }, Date.now());
+
+      const relay2 = new ApprovalFeishuRelay();
+      relay2.start();
+      try {
+        await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(3));
+        const finalPatch = harness.patchedCards[2].card;
+        expect(extractCardText(finalPatch)).toContain('已批准并接着做完');
+        expect(extractCardText(finalPatch)).toContain('通过数 18 已写完');
+        expect(extractButtons(finalPatch)).toHaveLength(0);
+      } finally {
+        relay2.stop();
+      }
+    });
+  });
 });

@@ -58,6 +58,7 @@ import { useSidebarSearchShortcut } from './features/sidebar/useSidebarSearchSho
 import { SidebarSearchDialog } from './features/sidebar/SidebarSearchDialog';
 import { ArchiveUndoToast } from './features/sidebar/ArchiveUndoToast';
 import { SidebarNewTaskRow } from './features/sidebar/SidebarNewTaskRow';
+import { NotificationSettingsDot } from './NotificationSettingsDot';
 import {
   buildSessionStatusFilterOptions,
   buildSessionStatusFilterLabels,
@@ -885,6 +886,7 @@ export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> 
                   {sb.adminPendingBadge}
                 </span>
               ) : null}
+              <NotificationSettingsDot testId="sidebar-settings-denied-dot" />
               <ChevronDown
                 className={`w-4 h-4 text-zinc-600 transition-transform ${showUserMenu ? 'rotate-180' : ''}`}
               />

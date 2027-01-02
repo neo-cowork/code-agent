@@ -1,4 +1,10 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { projectTurns } from '../../../../src/renderer/hooks/useTurnProjection';
+import { resumeSurvivingParkedApproval } from '../../../../src/host/agent/parkedApprovalResume';
+import { computeLedgerArgsSurvival } from '../../../../src/host/agent/parkedApprovalSurvival';
+import { hydrateApprovalGatesAtBoot } from '../../../../src/host/agent/parkedApprovalHydration';
+import { sessionCommandMarkerPath } from '../../../../src/host/services/commandCenter/sessionCommandTaskMarker';
+import { INTERACTION_TIMEOUTS } from '../../../../src/shared/constants';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +21,9 @@ import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel'
 import { createUnavailableNativeRecoveryPorts } from '../../../../src/host/runtime/nativeRecoveryHost';
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { createDurableRecoveryRuntime } from '../../../../src/host/runtime/durableRecoveryRuntime';
-import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
+import * as applicationRegistry from '../../../../src/host/app/applicationRunRegistry';
+import { resolveDurableRunRollout } from '../../../../src/host/app/durableRunRollout';
+import { DurableRunReadService, mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { markSessionCommandTaskRunning, recoverInterruptedSessionCommandTasks, settleSessionCommandTaskMarkerForDeferredProjection } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import type { Message } from '../../../../src/shared/contract';
@@ -260,6 +268,140 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
     expect(await runs.get('delete-task')).toMatchObject({ status: 'cancelled', terminal: { reason: 'approval_lost_on_restart' } });
     expect(await latestProjection()).toEqual({ status: 'interrupted' });
     await recovery.shutdown();
+  });
+
+  const file = () => sessionCommandMarkerPath('delete-task');
+  const messages = () => sessions.getMessages(SESSION).filter(m => m.metadata?.backgroundTaskResult);
+  const status = () => db.prepare("SELECT status FROM background_task_terminal_tasks WHERE id='delete-task'").get();
+  const broadcast = vi.fn();
+  async function parkApproval() {
+    await seedChild('waiting');
+    sessions.addMessage(SESSION, { id: 'review-request', role: 'user', content: 'Review', timestamp: 1021 });
+    const args = { command: 'echo reviewed' };
+    sessions.addMessage(SESSION, {
+      id: 'assistant', role: 'assistant', content: '', timestamp: 1022,
+      toolCalls: [{ id: 'review', name: 'Bash', arguments: args }],
+    });
+    approvals.insert({
+      id: 'approval', kind: 'tool_approval', agentId: 'delete-task', agentName: null, coordinatorId: SESSION,
+      submittedAt: 1023, payload: {
+        sessionId: SESSION, nativeRunId: 'delete-task', requestedAt: 1023, tool: 'Bash',
+        toolCallId: 'review', argsRef: { sessionId: SESSION, toolCallId: 'review' },
+        ...computeLedgerArgsSurvival('Bash', args),
+      },
+    });
+    restart();
+    now = 1200;
+    broadcast.mockClear();
+    vi.spyOn(await import('../../../../src/host/task/TaskManager'), 'getTaskManager')
+      .mockReturnValue({ broadcastPersistedMessage: broadcast } as never);
+    await recoverInterruptedSessionCommandTasks();
+  }
+
+  it.each([
+    ['allow', true, 'completed', 'reviewed once'],
+    ['allow', false, 'failed', 'disk full'],
+    ['deny', false, 'cancelled', 'declined'],
+  ] as const)('two boots and competing %s clicks give one %s tool outcome and a %s report', async (response, success, expected, text) => {
+    await parkApproval();
+    restart();
+    await recoverInterruptedSessionCommandTasks();
+    expect(approvals.getById('approval')?.status).toBe('pending');
+    expect(existsSync(file())).toBe(true);
+    expect(messages()).toEqual([]);
+    expect(status()).toBeUndefined();
+    const executeTool = vi.fn(async () => success ? { success, output: `[cwd: /tmp/fixture/workspace]\n${text}` } : { success, error: text });
+    const click = () => resumeSurvivingParkedApproval({
+      requestId: 'approval', now, response,
+      ports: {
+        repo: approvals, durableRunRepository: runs, loadMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir, now: () => now, executeTool,
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      },
+    });
+    await Promise.all([click(), click()]);
+    expect(executeTool).toHaveBeenCalledTimes(response === 'allow' ? 1 : 0);
+    expect(status()).toEqual({ status: expected });
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toMatchObject({
+      id: 'session-task-result-delete-task', content: expect.stringContaining(text),
+      metadata: { backgroundTaskResult: { status: expected } },
+    });
+    expect(messages()[0].content).not.toContain('[cwd:');
+    const visible = projectTurns(sessions.getMessages(SESSION), SESSION, false).turns
+      .flatMap(turn => turn.nodes).filter(node => node.messageId === messages()[0].id);
+    expect(visible.map(node => node.content)).toEqual([expect.stringContaining(text)]);
+    expect(messages()[0].metadata?.backgroundTaskInterrupted).toBeUndefined();
+    expect(broadcast).toHaveBeenCalledWith(SESSION, expect.objectContaining({ id: messages()[0].id }));
+    expect(existsSync(file())).toBe(false);
+    expect((await runs.get('delete-task'))?.status).toBe('cancelled');
+  });
+
+  it.each(['owned', 'leased'] as const)('settled reply is independent and closes only the %s child when allowed', async mode => {
+    await parkApproval();
+    if (mode === 'owned') {
+      const hydrated = hydrateApprovalGatesAtBoot(approvals, now, {
+        durableRunRepository: runs, loadSessionMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir,
+      });
+      expect(hydrated.survived).toBe(1);
+      await vi.waitFor(async () => expect((await runs.get('delete-task'))?.interruptCause).toBe('guard_halt'));
+      await registry.recoverDurable(now);
+      expect(registry.getDurableEnvelope('delete-task')?.status).toBe('waiting');
+      expect(registry.hasDurableOwner('delete-task')).toBe(true);
+      vi.spyOn(applicationRegistry, 'getConfiguredApplicationRunRegistry').mockReturnValue(registry);
+    } else now = 1050;
+    const before = await runs.get('delete-task');
+    const read = async (pending = false) => {
+      const service = new DurableRunReadService(resolveDurableRunRollout({}), runs, () => true, () => pending);
+      return projectDurableRunToSessionPayload(await service.readSessionReplay(SESSION, () => ({})));
+    };
+    await resumeSurvivingParkedApproval({
+      requestId: 'approval', now, response: 'allow',
+      ports: {
+        repo: approvals, durableRunRepository: runs, loadMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir, now: () => now, executeTool: async () => ({ success: true, output: 'done' }),
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      },
+    });
+    if (mode === 'leased') {
+      expect(await runs.get('delete-task')).toEqual(before);
+      expect(await read(true)).toMatchObject({ durableWaitingInput: true });
+      expect(await read()).toEqual({ status: 'completed' });
+      now = 1500;
+      restart();
+      await recoverInterruptedSessionCommandTasks();
+    }
+    expect((await runs.get('delete-task'))?.terminal?.reason).toBe('parked_approval_closed');
+    expect(registry.hasDurableOwner('delete-task')).toBe(false);
+    expect(await read()).toEqual({ status: 'completed' });
+    expect(messages()).toHaveLength(1);
+    expect(broadcast.mock.calls[0][1].metadata.correlation?.turnId).toBe(messages()[0].id);
+  });
+
+  it.each(['expired', 'missing directory', 'later expiry'])('closes without execution on %s', async reason => {
+    await parkApproval();
+    if (reason === 'expired') now += INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const hydration = hydrateApprovalGatesAtBoot(approvals, now, {
+        durableRunRepository: runs, loadSessionMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => reason === 'missing directory' ? null : dir,
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      });
+      if (reason === 'later expiry') {
+        expect(hydration.survived).toBe(1);
+        now += INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+        await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(status()).toEqual({ status: 'cancelled' }));
+    expect(approvals.getById('approval')?.status).toBe('rejected');
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0].content).toContain('not executed');
+    expect(existsSync(file())).toBe(false);
   });
 
   it('child (c) surviving pending tool approval preserves waiting child and marker', async () => {

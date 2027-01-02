@@ -50,6 +50,7 @@ import {
 import { WorkbenchCapabilityDetailButton } from '../../../workbench/WorkbenchPrimitives';
 import { WorkbenchCapabilitySheetLite } from '../../../workbench/WorkbenchCapabilitySheetLite';
 import {
+  getMcpLoadedCounts,
   getMcpTrustSummary,
   getWorkbenchCapabilityStatusPresentation,
   getWorkbenchCapabilityTitle,
@@ -71,6 +72,7 @@ import {
   isMcpAuthenticationFailure,
 } from '../../../../utils/mcpRecovery';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { localizeMcpCatalog, translateCatalogText } from '../../../../utils/catalogText';
 import { COMPUTER_USE_SERVER_IDS, getMcpServiceName } from '../../../../utils/getRegisteredServiceName';
 import { useConnectorCardFocus, getConnectorFocusBannerText } from '../../../../hooks/useConnectorCardFocus';
@@ -679,7 +681,7 @@ export const MCPSettings: React.FC = () => {
               <div className="text-sm font-medium text-zinc-200">{mcpText.management.serverConfig}</div>
               <div className="mt-1 text-xs text-zinc-500">
                 {serverSummary.total > 0
-                  ? `${serverSummary.enabled}/${serverSummary.total}${mcpText.management.enabledCountSuffix}${serverSummary.attention}${mcpText.management.attentionCountSuffix}`
+                  ? `${serverSummary.enabled}/${serverSummary.total}${mcpText.management.enabledCountSuffix}${interpolatePlural(mcpText.management.attentionCount, serverSummary.attention)}`
                   : mcpText.management.noServersConfigured}
               </div>
             </div>
@@ -738,14 +740,14 @@ export const MCPSettings: React.FC = () => {
             ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.server}</th>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.status}</th>
-                  <th className="px-3 py-2 font-medium">{mcpText.management.table.protocol}</th>
-                  <th className="px-3 py-2 font-medium">{mcpText.management.table.toolsResources}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{mcpText.management.table.protocol}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{mcpText.management.table.toolsResources}</th>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.errorInfo}</th>
                   <th className="px-3 py-2 text-right font-medium">{mcpText.management.table.actions}</th>
                 </tr>
@@ -789,9 +791,7 @@ export const MCPSettings: React.FC = () => {
                     const requiresReauthorization = isMcpAuthenticationFailure(server);
                     const isOAuthServer = server.authMode === 'oauth';
                     // 计数只在真正加载过（connected）后展示；未连接/懒加载未触发时没有计数这回事
-                    const hasLoadedCounts = connected
-                      && Number.isFinite(server.toolCount)
-                      && Number.isFinite(server.resourceCount);
+                    const loadedCounts = getMcpLoadedCounts(server, mcpText.trustSummary);
 
                     return (
                       <tr
@@ -810,7 +810,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
+                              <div className="max-w-[30cqw] truncate text-sm font-medium text-zinc-200">{server.label}</div>
                             </div>
                           </div>
                         </td>
@@ -819,7 +819,7 @@ export const MCPSettings: React.FC = () => {
                             {serverStatus.label}
                           </span>
                         </td>
-                        <td className="px-3 py-3 align-middle">
+                        <td className="@max-[700px]:hidden px-3 py-3 align-middle">
                           {server.transport ? (
                             <span className="inline-flex rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-400">
                               {server.transport}
@@ -828,12 +828,12 @@ export const MCPSettings: React.FC = () => {
                             <span className="text-zinc-600">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-3 align-middle text-zinc-300">
-                          {hasLoadedCounts ? (
+                        <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-300">
+                          {loadedCounts ? (
                             <>
-                              <span>{server.toolCount}{mcpText.management.countToolSuffix}</span>
+                              <span>{loadedCounts.tools}</span>
                               <span className="mx-2 text-zinc-600">/</span>
-                              <span>{server.resourceCount}{mcpText.management.countResourceSuffix}</span>
+                              <span>{loadedCounts.resources}</span>
                             </>
                           ) : (
                             <span className="text-zinc-600">—</span>
@@ -879,7 +879,7 @@ export const MCPSettings: React.FC = () => {
                         <td className="px-3 py-3 align-middle">
                           {/* 行尾操作全列表统一：启用/禁用开关 + 详情入口；
                               重连/重新授权/退出授权收进详情弹层的 quick actions */}
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
                             {canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
                               <Toggle
                                 checked={server.enabled}
@@ -910,7 +910,7 @@ export const MCPSettings: React.FC = () => {
                 <h4 className="mb-3 text-sm font-medium text-zinc-200">{mcpText.diagnostics.overview}</h4>
                 <div className="grid grid-cols-3 gap-4 text-center">
                   <div>
-                    <div className="text-2xl font-semibold text-zinc-200">{mcpStatus.connectedServers.length}</div>
+                    <div className="text-2xl font-semibold text-zinc-200">{serverSummary.connected}</div>
                     <div className="text-xs text-zinc-400">{mcpText.diagnostics.connectedServers}</div>
                   </div>
                   <div>

@@ -22,7 +22,7 @@ const GOLDEN_PROVIDERS = [
   "volcengine", "grok", "grok", "grok", "grok", "grok",
   "deepseek", "deepseek", "deepseek", "deepseek", "openai", "openai",
   "claude", "claude", "claude", "zhipu", "moonshot", "openai",
-  "openai", "openai", "openai", "xiaomi", "openai",
+  "openai", "openai", "openai", "xiaomi", "xiaomi", "openai",
 ] as const;
 
 const GOLDEN_USAGE_MATRIX: Record<string, Omit<TokenUsage, 'model' | 'provider' | 'timestamp'>> = {
@@ -669,19 +669,19 @@ const GOLDEN_EXPECTED_COST_USD = [
   },
   {
     "inputOutput": 0.017,
-    "cacheRead": 0.01736,
+    "cacheRead": 0.017480000000000002,
     "cacheCreation": 0.018562500000000003,
-    "allFour": 0.017985,
+    "allFour": 0.018105000000000003,
     "zero": 0,
-    "large": 0.21470000000000003
+    "large": 0.21710000000000002
   },
   {
-    "inputOutput": 0.16434500000000002,
-    "cacheRead": 0.16834500000000002,
-    "cacheCreation": 0.19215750000000004,
-    "allFour": 0.17947000000000002,
+    "inputOutput": 0.26,
+    "cacheRead": 0.262,
+    "cacheCreation": 0.30062500000000003,
+    "allFour": 0.27825,
     "zero": 0,
-    "large": 2.39095
+    "large": 3.615
   },
   {
     "inputOutput": 1.05,
@@ -946,6 +946,14 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0,
     "zero": 0,
     "large": 0
+  },
+  {
+    "inputOutput": 0.01194,
+    "cacheRead": 0.012051999999999998,
+    "cacheCreation": 0.013049999999999999,
+    "allFour": 0.012495999999999998,
+    "zero": 0,
+    "large": 0.15272
   },
   {
     "inputOutput": 0,

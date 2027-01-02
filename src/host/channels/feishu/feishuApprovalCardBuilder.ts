@@ -379,7 +379,7 @@ export function buildApprovalParkedCard(input: {
 }
 
 /** Build sanitized localized final card text for any terminal ledger outcome. */
-export function buildApprovalFinalCardText(input: {
+function buildApprovalFinalCardText(input: {
   locale: 'zh' | 'en';
   outcome: FeishuApprovalTerminalKind;
   tool: string;
@@ -407,4 +407,117 @@ export function buildApprovalFinalCardText(input: {
   }
   const nameLine = (input.isRoleWake ? copy.expertLine : copy.taskLine).replace('{name}', () => trimmedName);
   return sanitizeFeishuOutboundText(`${nameLine}\n${verdict}`, input.sessionId);
+}
+
+function resolveStopReasonCopy(reason: string | null | undefined, locale: 'zh' | 'en'): string {
+  const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
+  switch (reason) {
+    case 'run_ended': return copy.stopReasonRunEnded;
+    case 'working_directory_unavailable': return copy.stopReasonFolderGone;
+    case 'expert_unavailable': return copy.stopReasonExpertGone;
+    case 'budget_exhausted': return copy.stopReasonBudgetExhausted;
+    case 'interrupted_by_restart': return copy.stopReasonInterrupted;
+    case 'send_failed': return copy.stopReasonSendFailed;
+    case 'step_unavailable': return copy.stopReasonUnavailable;
+    case 'stopped_midway': return copy.stopReasonStopped;
+    default: return copy.stopReasonFailed;
+  }
+}
+
+/**
+ * Compute the desired Feishu card patch (stateKey, text, optional buttons) for a resolved ledger row,
+ * accounting for late-actionable timeout/draft_saved states and persisted continuation state.
+ */
+export function resolveFeishuApprovalCardPatch(input: {
+  locale: 'zh' | 'en';
+  outcome: FeishuApprovalTerminalKind;
+  routeKind: 'unattended_dm' | 'channel';
+  noButtons: boolean;
+  isRoleWake: boolean;
+  tool: string;
+  displayAction?: string | null;
+  taskName?: string | null;
+  sessionId?: string | null;
+  approvalId: string;
+  encodeButtonValue: (resolution: 'allow' | 'deny', approvalId: string, sessionId: string) => string;
+  continuation?: {
+    state: 'waiting_for_run' | 'running' | 'finished' | 'stopped' | 'declined';
+    reason: string | null;
+    summary: string | null;
+  } | null;
+}): { stateKey: string; text: string; buttons?: FeishuCardButton[] } {
+  const copy = FEISHU_APPROVAL_CARD_TEXT[input.locale];
+  const label = resolveUserActionLabel(input.tool, input.displayAction, input.locale);
+  const trimmedName = input.routeKind === 'unattended_dm' ? input.taskName?.trim() : undefined;
+  const prefix = trimmedName
+    ? `${(input.isRoleWake ? copy.expertLine : copy.taskLine).replace('{name}', () => trimmedName)}\n`
+    : '';
+
+  if (input.continuation) {
+    const { state, reason, summary } = input.continuation;
+    if (state === 'waiting_for_run') {
+      return {
+        stateKey: 'continuation_waiting',
+        text: sanitizeFeishuOutboundText(`${prefix}${copy.continuationWaiting.replace('{label}', () => label)}`, input.sessionId),
+      };
+    }
+    if (state === 'running') {
+      return {
+        stateKey: 'continuation_running',
+        text: sanitizeFeishuOutboundText(`${prefix}${copy.continuationRunning.replace('{label}', () => label)}`, input.sessionId),
+      };
+    }
+    if (state === 'finished') {
+      const heading = copy.continuationFinished.replace('{label}', () => label);
+      const body = summary?.trim() ? `${heading}\n${summary.trim()}` : heading;
+      return {
+        stateKey: 'continuation_finished',
+        text: sanitizeFeishuOutboundText(`${prefix}${body}`, input.sessionId),
+      };
+    }
+    if (state === 'stopped') {
+      // The turn ended with its own account of what is missing: that beats a generic error line.
+      const reasonText = (reason === 'continuation_failed' && summary?.trim()) || resolveStopReasonCopy(reason, input.locale);
+      const body = copy.continuationStopped
+        .replace('{label}', () => label)
+        .replace('{reason}', () => reasonText);
+      return {
+        stateKey: 'continuation_stopped',
+        text: sanitizeFeishuOutboundText(`${prefix}${body}`, input.sessionId),
+      };
+    }
+    return {
+      stateKey: 'continuation_declined',
+      text: sanitizeFeishuOutboundText(`${prefix}${copy.continuationDeclined.replace('{label}', () => label)}`, input.sessionId),
+    };
+  }
+
+  const text = buildApprovalFinalCardText({
+    locale: input.locale,
+    outcome: input.outcome,
+    tool: input.tool,
+    displayAction: input.displayAction,
+    taskName: input.routeKind === 'unattended_dm' ? input.taskName : null,
+    isRoleWake: input.isRoleWake,
+    sessionId: input.sessionId,
+  });
+
+  const lateActionable = input.routeKind === 'unattended_dm'
+    && !input.noButtons
+    && !input.isRoleWake
+    && Boolean(input.sessionId)
+    && (input.outcome === 'timeout' || input.outcome === 'draft_saved');
+
+  if (lateActionable && input.sessionId) {
+    return {
+      stateKey: input.outcome === 'timeout' ? 'timeout_actionable' : 'draft_saved_actionable',
+      text,
+      buttons: [
+        { text: copy.approveAndContinue, value: input.encodeButtonValue('allow', input.approvalId, input.sessionId) },
+        { text: copy.noThanks, value: input.encodeButtonValue('deny', input.approvalId, input.sessionId) },
+      ],
+    };
+  }
+
+  return { stateKey: input.outcome, text };
 }

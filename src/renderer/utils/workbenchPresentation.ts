@@ -193,6 +193,21 @@ export function getWorkbenchCapabilityTitle(
 
 export type McpTrustSummaryLabels = (typeof zh)['settings']['mcp']['trustSummary'];
 
+/** 工具/资源计数的展示文案（单复数同源）；计数未加载（未连接/按需连接未触发）时没有计数，返回 null。 */
+export function getMcpLoadedCounts(
+  server: WorkbenchMcpRegistryItem,
+  labels: McpTrustSummaryLabels,
+): { tools: string; resources: string } | null {
+  const hasLoadedCounts = isConnectorCardConnected(server, server.lifecycle.connectionState)
+    && Number.isFinite(server.toolCount)
+    && Number.isFinite(server.resourceCount);
+  if (!hasLoadedCounts) return null;
+  return {
+    tools: `${server.toolCount} ${server.toolCount === 1 ? labels.toolUnitOne : labels.toolUnit}`,
+    resources: `${server.resourceCount} ${server.resourceCount === 1 ? labels.resourceUnitOne : labels.resourceUnit}`,
+  };
+}
+
 // 每台 MCP server 的安全/元数据摘要。防御空值：计数未加载
 // （未连接/按需连接未触发）时整段省略，绝不让裸 undefined/null 字符串进 UI。
 export function getMcpTrustSummary(
@@ -201,14 +216,8 @@ export function getMcpTrustSummary(
 ): string {
   const parts: string[] = [];
 
-  const hasLoadedCounts = isConnectorCardConnected(server, server.lifecycle.connectionState)
-    && Number.isFinite(server.toolCount)
-    && Number.isFinite(server.resourceCount);
-  if (hasLoadedCounts) {
-    const tools = server.toolCount === 1 ? labels.toolUnitOne : labels.toolUnit;
-    const resources = server.resourceCount === 1 ? labels.resourceUnitOne : labels.resourceUnit;
-    parts.push(`${server.toolCount} ${tools} / ${server.resourceCount} ${resources}`);
-  }
+  const counts = getMcpLoadedCounts(server, labels);
+  if (counts) parts.push(`${counts.tools} / ${counts.resources}`);
 
   parts.push(labels.approvalNotice);
   parts.push(

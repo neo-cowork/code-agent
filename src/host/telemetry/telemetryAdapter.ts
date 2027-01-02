@@ -5,6 +5,7 @@
 // 的 span 操作，实现 turn-based 采集与 span-based 追踪的统一。
 // ============================================================================
 
+import { isPythonBridgeTimeout } from '../../shared/i18n/pythonBridgeNotice';
 import type { TelemetryAdapter, TelemetryModelCall, TelemetryTurnSource } from '../../shared/contract/telemetry';
 import {
   sanitizeBrowserComputerToolArguments,
@@ -119,12 +120,13 @@ export function createTelemetryAdapter(
         extraAttrs['tool.output_size'] = safeResult.output.length;
       }
 
+      const safeError = safeResult.error ?? '';
       const terminalStatus = success
         ? 'ok'
-        : /cancel|abort/i.test(safeResult.error ?? '')
+        : /cancel|abort/i.test(safeError)
           ? 'cancelled'
           : 'error';
-      if (!success && /timeout|timed out|超时/i.test(safeResult.error ?? '')) {
+      if (!success && (/timeout|timed out|超时/i.test(safeError) || isPythonBridgeTimeout(safeError))) {
         extraAttrs['terminal.status'] = 'timeout';
       }
       svc.endSpan(spanId, terminalStatus, extraAttrs);

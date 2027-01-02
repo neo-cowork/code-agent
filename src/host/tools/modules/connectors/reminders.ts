@@ -15,6 +15,7 @@ import type {
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
 import type { Connector, ConnectorStatus } from '../../../connectors/base';
+import { isRemindersDataAccessDenied } from '../../../connectors/native/appleScriptFailure';
 import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
@@ -228,7 +229,11 @@ async function executeReminders(
     const isScriptFailure = isAppleScriptFailure(error);
     const failure = describeAppleScriptFailure(
       'Reminders', error,
-      !probingAccess && action === 'list_reminders' ? { timeoutContext: 'list_reminders' } : undefined,
+      probingAccess
+        ? { timeoutContext: 'access_probe' }
+        : action === 'list_reminders'
+          ? { timeoutContext: 'list_reminders' }
+          : undefined,
     );
     const after = connector.getCachedStatus?.();
     ctx.logger.warn('reminders connector failed', {
@@ -253,7 +258,8 @@ async function executeReminders(
       ...(locale === 'en' && failure.code !== 'not_authorized' ? { userMessage: displayMessage } : {}),
     };
     if (result.code === 'not_authorized') {
-      result.meta = { accessProbeDenied: true };
+      if (isRemindersDataAccessDenied(error)) result.code = 'reminders_data_refused';
+      else result.meta = { accessProbeDenied: true };
     }
     return result;
   }

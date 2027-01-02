@@ -73,6 +73,11 @@ function windowKey(pid: unknown, windowId: unknown): string | null {
   return `${pid}:${typeof windowId === 'number' ? windowId : 'app'}`;
 }
 
+// Retire only the old launch identity. A reused PID may already name another app.
+export function forgetCuaAppIdentity(pid: unknown, bundle: string): void {
+  if (typeof pid === 'number' && appByPid.get(pid)?.bundleId === bundle) appByPid.delete(pid);
+}
+
 function rememberApp(pid: unknown, name?: unknown, bundleId?: unknown): void {
   if (typeof pid !== 'number') return;
   const prev = appByPid.get(pid) ?? {};
@@ -149,7 +154,7 @@ export function recordCuaResult(
   output: string,
   structured?: unknown,
 ): void {
-  if (!output) return;
+  if (!output && toolName !== 'launch_app') return;
   try {
     switch (toolName) {
       case 'get_window_state':
@@ -197,10 +202,9 @@ export function recordCuaResult(
         return;
       }
       case 'launch_app': {
-        // 结果常含新 pid；bundle_id/name 多来自调用参数。
-        const obj = tryParseObject(output);
-        const pid = obj && typeof obj.pid === 'number' ? obj.pid : undefined;
-        rememberApp(pid ?? args.pid, args.name ?? args.app, args.bundle_id);
+        const obj = structured && typeof structured === 'object' && 'pid' in structured
+          ? structured : tryParseObject(output);
+        rememberApp(obj?.pid, args.name ?? args.app, args.bundle_id);
         return;
       }
       default:

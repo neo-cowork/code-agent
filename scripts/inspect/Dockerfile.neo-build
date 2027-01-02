@@ -19,7 +19,9 @@ RUN npm install --global \
     && grok --version
 
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
+COPY packages/internal/cheerio-domutils/ ./packages/internal/cheerio-domutils/
+COPY packages/internal/exceljs-unzipper/ ./packages/internal/exceljs-unzipper/
 COPY scripts/rebuild-native-system.sh ./scripts/rebuild-native-system.sh
 
 RUN npm_config_cache=/tmp/npm-cache npm ci --legacy-peer-deps \

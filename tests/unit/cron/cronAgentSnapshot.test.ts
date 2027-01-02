@@ -2,6 +2,7 @@ import { UNATTENDED_TRUST_NOTICE } from '../../../src/shared/unattendedTrust';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentAction,
+  CronExecutionTrigger,
   CronJobAction,
   CronJobDefinition,
 } from '../../../src/shared/contract/cron';
@@ -80,7 +81,14 @@ import { CronService } from '../../../src/host/cron/cronService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { permissionDenialError } from '../../../src/host/tools/toolPermissionClassification';
 import { AgentFailureCode } from '../../../src/shared/contract';
-import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
+import {
+  buildCronAgentPrompt,
+  CRON_NO_WORKING_FOLDER_NOTICE,
+  CRON_NO_WORKING_FOLDER_NOTICE_EN,
+  CRON_WORKING_FOLDER_NOTICE,
+  CRON_WORKING_FOLDER_NOTICE_EN,
+} from '../../../src/host/cron/cronAgentPrompt';
+import { isIncompleteCronResult } from '../../../src/shared/cronRunDigest';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 
 interface CronServiceHarness {
@@ -90,6 +98,8 @@ interface CronServiceHarness {
     action: CronJobAction,
     timeout?: number,
     executionId?: string,
+    eventPayloadBlock?: string,
+    eventTrigger?: CronExecutionTrigger,
   ): Promise<unknown>;
 }
 
@@ -146,6 +156,53 @@ beforeEach(() => {
   agentState.createSession.mockResolvedValue({
     id: 'cron-session-1',
     workingDirectory: undefined,
+  });
+});
+
+describe('CronService task working folder instructions', () => {
+  const folder = '/tmp/project-notes';
+
+  it.each([
+    { prompt: '汇总项目笔记', notice: CRON_WORKING_FOLDER_NOTICE, summary: '已汇总项目笔记。', notDone: false },
+    { prompt: 'Summarize the project notes', notice: CRON_WORKING_FOLDER_NOTICE_EN, summary: 'Summarized the notes.', notDone: false },
+    { prompt: '核对项目清单', notice: CRON_WORKING_FOLDER_NOTICE, summary: '缺少必要的清单。\noutcome: not_done', notDone: true },
+  ])('keeps the task and outcome with the selected folder notice for $prompt', async ({ prompt, notice, summary, notDone }) => {
+    const harness = new CronService() as unknown as CronServiceHarness;
+    const definition = makeDefinition();
+    if (definition.action.type !== 'agent') throw new Error('Expected agent');
+    definition.action.prompt = prompt;
+    definition.metadata = { workingDirectory: folder };
+    agentState.createSession.mockResolvedValue({ id: 'cron-session-1', workingDirectory: folder });
+    agentState.getMessages.mockReturnValue([assistantMessage(`<cron_summary>\n${summary}\n</cron_summary>`)]);
+
+    const result = await harness.executeAction(definition, definition.action);
+    const [sentPrompt, , options] = agentState.sendMessage.mock.calls[0];
+    expect(options.systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE, notice]);
+    expect(stripCronPromptDecoration(sentPrompt)).toBe(prompt);
+    expect(result).toMatchObject({ sessionId: 'cron-session-1', digest: { summary: summary.split('\n')[0] } });
+    expect(isIncompleteCronResult(result)).toBe(notDone);
+  });
+
+  it.each([
+    { kind: 'no folder', task: undefined, session: undefined },
+    { kind: 'inherited folder', task: undefined, session: folder },
+    { kind: 'empty folder', task: '', session: '' },
+    { kind: 'mismatched folder', task: folder, session: '/tmp/other' },
+    { kind: 'heartbeat', task: folder, session: folder },
+    { kind: 'mail forward', task: folder, session: folder },
+  ])('omits the selected folder notice for $kind', async ({ kind, task, session }) => {
+    const harness = new CronService() as unknown as CronServiceHarness;
+    const definition = makeDefinition(kind === 'heartbeat' ? { heartbeatTask: true } : undefined);
+    if (task !== undefined) definition.metadata = { workingDirectory: task };
+    agentState.createSession.mockResolvedValue({ id: 'cron-session-1', workingDirectory: session });
+    const trigger: CronExecutionTrigger | undefined = kind === 'mail forward'
+      ? { kind: 'event', source: 'connector', connector: 'mailbox', mailForward: { title: 'Notes', workingDirectory: folder } }
+      : undefined;
+
+    await harness.executeAction(definition, definition.action, undefined, undefined, undefined, trigger);
+    expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toEqual(
+      session ? [UNATTENDED_TRUST_NOTICE] : [UNATTENDED_TRUST_NOTICE, CRON_NO_WORKING_FOLDER_NOTICE],
+    );
   });
 });
 

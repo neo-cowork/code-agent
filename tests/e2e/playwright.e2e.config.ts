@@ -1,21 +1,39 @@
 import { defineConfig } from '@playwright/test';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveE2eWebPort } from './e2eWebPort';
+import { fileURLToPath } from 'node:url';
+import { resolveE2eWebServerConfig } from './e2eWebPort';
 
 delete process.env.FORCE_COLOR;
 delete process.env.NO_COLOR;
 
+const configDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(configDir, '../..');
 const useLocalAgentModel = process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1';
-const webPort = resolveE2eWebPort({ explicitPort: process.env.E2E_WEB_PORT });
+const resolved = resolveE2eWebServerConfig({ env: process.env, repoRoot });
+const webPort = resolved.webPort;
+
 // sticky：Playwright 每个 worker 进程会重新评估本 config，写回 env 让 worker 走显式分支，
 // 否则各 worker 按自己的 PID 再派生一次端口，与 webServer 实际监听口错开（CI 实翻过车）。
+// 同时标记 E2E_WEB_PORT_DERIVED=1 区分调用方显式固定端口与主进程派生端口，避免污染 reuseExistingServer。
 process.env.E2E_WEB_PORT = String(webPort);
+if (!process.env.E2E_SENSOR_RUN_ID?.trim()) {
+  process.env.E2E_SENSOR_RUN_ID = `e2e-${Date.now()}-${process.pid}`;
+}
+if (!resolved.callerPinnedPort) {
+  process.env.E2E_WEB_PORT_DERIVED = '1';
+}
 // 走 stderr：config 会被 knip 等工具加载，stdout 打印会污染它们的 JSON 输出（CI 实翻过车）
-console.error(`  E2E web port: ${webPort}${process.env.E2E_WEB_PORT ? ' (explicit)' : ' (derived from PID)'}`);
+console.error(
+  `  E2E web port: ${webPort}${resolved.callerPinnedPort ? ' (explicit)' : ' (derived from PID)'}`
+  + `${resolved.skipBuild ? ' [skip-build]' : ''}`,
+);
+if (resolved.skipBuildRequested && !resolved.skipBuild) {
+  console.error(
+    `  E2E_SKIP_BUILD=1 ignored (missing ${resolved.missingArtifacts.join(', ')}); running build:web && build:renderer`,
+  );
+}
 const browserChannel = process.env.E2E_BROWSER_CHANNEL || undefined;
-const recordVideo = process.env.E2E_DISABLE_VIDEO === '1' ? 'off' : 'retain-on-failure';
-const reuseExistingServer = !process.env.CI && !process.env.E2E_WEB_PORT && !useLocalAgentModel;
 const e2eHome = process.env.CODE_AGENT_E2E_HOME
   || path.join(os.tmpdir(), `code-agent-e2e-home-${webPort}`);
 const e2eDataDir = process.env.CODE_AGENT_E2E_DATA_DIR
@@ -44,7 +62,8 @@ const e2eDataDir = process.env.CODE_AGENT_E2E_DATA_DIR
 // 兜底仍在：tests/e2e/firstRunDialogs.ts 的 dismissFirstRunDialogs（点掉已经弹出来的层）。
 // ============================================================================
 
-export default defineConfig({
+// Shot configs inherit the server and renderer settings, without the functional projects.
+export const sharedE2eConfig = defineConfig({
   testDir: '.',
   testMatch: ['**/*.spec.ts'],
   // 视觉基线只能由 Swarm full 的 Ubuntu/Chromium record 阶段产生；路径把浏览器与平台
@@ -75,16 +94,16 @@ export default defineConfig({
   timeout: 60000,
   use: {
     baseURL: `http://127.0.0.1:${webPort}`,
-    ...(browserChannel ? { channel: browserChannel } : {}),
-    // ADR-010 #1: 失败（或重试）时强制保留 trace + 截图作为 CI artifact。
-    trace: 'retain-on-failure',
+    // ADR-010 #1: 失败（或重试）时强制保留 trace + 截图作为 CI artifact；
+    // 传 E2E_RECORD_VIDEO=1 / E2E_RECORD_TRACE=1 时在通过态也保留完整录像/trace（供 #2 红→绿门消费）。
+    trace: resolved.trace,
     screenshot: 'only-on-failure',
-    video: recordVideo,
+    video: resolved.video,
   },
   webServer: {
-    command: `cd ../.. && npm run build:web && npm run build:renderer && WEB_HOST=127.0.0.1 WEB_PORT=${webPort} node dist/web/webServer.cjs`,
+    command: resolved.command,
     port: webPort,
-    reuseExistingServer,
+    reuseExistingServer: resolved.reuseExistingServer,
     timeout: 180000,
     env: {
       // Enables /api/dev/emit-swarm-event for swarm-chain.spec.ts.
@@ -100,4 +119,22 @@ export default defineConfig({
       ...(useLocalAgentModel ? { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' } : {}),
     },
   },
+});
+
+export default defineConfig({
+  ...sharedE2eConfig,
+  projects: [
+    // Playwright ignores undefined overrides, so a shared channel would leak into WebKit.
+    // Inherit testMatch from the top level for the wake-role config.
+    { name: 'chromium', use: { browserName: 'chromium', channel: browserChannel } },
+    {
+      name: 'webkit',
+      testMatch: [
+        '**/folder-pdf-attachment.spec.ts',
+        '**/approval-command-card.spec.ts',
+        '**/approval-compact-action-summary.spec.ts',
+      ],
+      use: { browserName: 'webkit', channel: undefined },
+    },
+  ],
 });

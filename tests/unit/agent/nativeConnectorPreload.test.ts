@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  remindersDataStatus: 3,
   warn: vi.fn(),
   enabledNative: [] as string[],
   runAppleScript: vi.fn(async () => 'Work\nPersonal'),
@@ -15,7 +16,7 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (ori
           || body?.targetBundleId === AUTOMATION_BUNDLE_IDS.reminders)) {
         return { code: 0 } as T;
       }
-      if (path === '/v1/passive/reminders') return { status: 3 } as T;
+      if (path === '/v1/passive/reminders') return { status: mocks.remindersDataStatus } as T;
       return fake.client.post<T>(path, body);
     },
   }),
@@ -47,6 +48,7 @@ import {
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { getNativeConnectorToolNamesForIntent } from '../../../src/host/connectors/nativeConnectorIntent';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
+import { AwaitingAutomationPermission } from '../../../src/host/connectors/native/appleScriptFailure';
 import { resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
 import { resetToolSearchService } from '../../../src/host/services/toolSearch';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
@@ -113,6 +115,23 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
     },
   );
 
+  it('routes a personal relative-day agenda question to calendar reads only', async () => {
+    const { getTextForegroundToolNamesForPrompt } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    enable(ALL);
+    const prompt = '大后天我有什么安排？';
+    expect(getDeferredToolsToPreloadForTurn(turn(prompt))).toEqual(['calendar']);
+    expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('calendar');
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: prompt, signals: { newTopic: true, mail: true, calendar: true },
+    })).toEqual(['calendar']);
+    expect(getNativeConnectorToolNamesForIntent({ userText: prompt, signals: { calendar: false } })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({ userText: '我后天有哪些安排？' })).toEqual(['calendar']);
+    expect(getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds: ['mail'] })).toEqual([]);
+    for (const userText of ['大后天项目有什么安排？', '帮我安排大后天的工作', '总结文档里大后天我有什么安排？']) {
+      expect(getNativeConnectorToolNamesForIntent({ userText })).toEqual([]);
+    }
+  });
+
   it('enabled + ready: write tools are preloaded without a composer selection', async () => {
     enable(ALL);
     for (const id of ALL) {
@@ -161,6 +180,58 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
     expect(names).not.toContain('reminders_create');
     expect(names).not.toContain('mail_draft');
     expect(warnReasons().filter((w) => w.includes('reason: readiness-failed'))).toHaveLength(2);
+  });
+
+  it.each([
+    ['reminders', 'reminders_create', '明天早上九点提醒我发送周报'],
+    ['mail', 'mail_draft', '帮我起草一封邮件'],
+  ])('allows a repeated write while %s is awaiting permission', async (id, write, prompt) => {
+    enable([id]);
+    const connector = getConnectorRegistry().get(id)!;
+    const waiting = new AwaitingAutomationPermission();
+    mocks.runAppleScript.mockRejectedValueOnce(waiting);
+    await expect(connector.execute('probe_access', {})).rejects.toBe(waiting);
+    const expected = { readiness: 'failed', detailCode: 'awaiting_permission' };
+    expect(connector.getCachedStatus?.()).toMatchObject(expected);
+
+    const { getTextForegroundToolNamesForPrompt } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    const { isToolDeniedByRunPolicy } = await import('../../../src/host/tools/runToolPolicy');
+    function expectRetryAllowed() {
+      expect(getDeferredToolsToPreloadForTurn(turn(prompt))).toContain(write);
+      const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+      expect(allowedToolNames).toContain(write);
+      expect(isToolDeniedByRunPolicy({ allowedToolNames }, write)).toBe(false);
+    }
+    expectRetryAllowed();
+
+    if (id === 'reminders') {
+      // Automation is granted, but the separate Reminders data question is still open.
+      mocks.remindersDataStatus = 0;
+      try {
+        expect(await connector.getStatus()).toMatchObject(expected);
+        expect(connector.getCachedStatus?.()).toMatchObject(expected);
+        expectRetryAllowed();
+      } finally {
+        mocks.remindersDataStatus = 3;
+      }
+    }
+  });
+
+  it('keeps only the Mail read tool after a script timeout with automation granted', async () => {
+    enable(['mail']);
+    const connector = getConnectorRegistry().get('mail')!;
+    const timeout = Object.assign(new Error('Command failed: osascript'), { code: 'ETIMEDOUT' });
+    mocks.runAppleScript.mockRejectedValueOnce(timeout);
+    await expect(connector.execute('probe_access', {})).rejects.toBe(timeout);
+    expect(connector.getCachedStatus?.()).toMatchObject({ readiness: 'failed', detailCode: 'timeout' });
+
+    const prompt = '帮我起草一封邮件';
+    const { getTextForegroundToolNamesForPrompt } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    expect(getDeferredToolsToPreloadForTurn(turn(prompt))).toEqual(['mail']);
+    const foreground = getTextForegroundToolNamesForPrompt(prompt);
+    expect(foreground).toContain('mail');
+    expect(foreground).not.toContain('mail_draft');
+    expect(foreground).not.toContain('mail_send');
   });
 
   it.each(['probe_access', 'list_reminders'])('keeps the Reminders read on the next turn after -1743 from %s', async (action) => {

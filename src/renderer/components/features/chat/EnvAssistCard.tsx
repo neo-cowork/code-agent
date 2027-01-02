@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ENV_RESUME_TIMEOUT_MS } from '@shared/constants/envResume';
 import { CLI_CONNECTOR_DESCRIPTORS } from '@shared/constants/cliConnectorDescriptors';
 import type { EnvAssistNotice, EnvAssistActRequest, EnvAssistActResult } from '@shared/contract/envAssist';
 import { getProviderDisplayName } from '@shared/constants';
@@ -161,14 +162,30 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
               : notice.sentenceKey === 'env.sentence.loginExpiredRetry' ? interpolate(t.env.login.expiredRetry, { name: loginName }) : ''
     : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence);
   const deniedNative = notice.sentenceKey === 'env.sentence.calendarDenied'
-    || notice.sentenceKey === 'env.sentence.mailDenied' || notice.sentenceKey === 'env.sentence.remindersDenied';
+    || notice.sentenceKey === 'env.sentence.mailDenied'
+    || notice.sentenceKey === 'env.sentence.remindersDenied'
+    || notice.sentenceKey === 'env.sentence.photosDenied';
   const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence)
     && !(deniedNative && !notice.parkedToolCallId);
+  const deadline = parked && !isRuntime && notice.phase !== 'resolved'
+    ? notice.updatedAt + ENV_RESUME_TIMEOUT_MS : undefined;
+  const [expiredDeadline, setExpiredDeadline] = useState<number>();
+  useEffect(() => {
+    if (deadline === undefined) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      setExpiredDeadline(deadline);
+      return;
+    }
+    const timer = window.setTimeout(() => setExpiredDeadline(deadline), remaining);
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+  const expired = deadline !== undefined && (expiredDeadline === deadline || Date.now() >= deadline);
   const autoResumeSuffix = !parked
     ? ''
     : isRuntime
       ? (notice.phase === 'fixing' ? t.env.autoResumeRuntime : '')
-      : (notice.phase !== 'resolved' ? t.env.autoResume : '');
+      : deadline === undefined ? '' : expired ? t.env.returnAfterAllow : t.env.autoResume;
   const resumeSuffix = autoResumeSuffix || (deniedNative && !parked && sentence
     ? (notice.phase === 'resolved' ? (notice.parkedToolCallId ? '' : t.env.askAgain) : t.env.askAgainAfterAllowing) : '');
   const helperScreenRestartHint = notice.target?.id === 'helperScreen' && notice.phase !== 'resolved'
@@ -182,6 +199,8 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       ? t.env.login.tryAgain
       : notice.action?.labelKey === 'env.allow.loginExpired' ? t.env.login.signInAgain : ''
     : lookupKey(t.env.allow, notice.action?.labelKey, 'env.allow.') || lookupKey(t.env.retry, notice.action?.labelKey, 'env.retry.'));
+  const showWindowHint = parked && canShowButton && label && notice.action?.kind === 'request_grant'
+    && ['env.sentence.calendar', 'env.sentence.mail', 'env.sentence.reminders', 'env.sentence.photos'].includes(notice.sentenceKey);
   const showSkip = isLogin && notice.phase === 'unconfirmed' && Boolean(loginName);
   const act = async () => {
     if (!notice.action || busy) return;
@@ -192,7 +211,10 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       if (result.notice) useEnvAssistStore.getState().report(result.notice);
       if (request.actionKind === 'open_app_settings' && result.status === 'opened') {
         useAppStore.getState().openSettingsTab('model');
-      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action) setAvailable(false);
+      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action
+        // A request the shell accepted whose system dialog has no answer yet (still open, so nothing reads through,
+        // or simply not answered) leaves the card as it is: the host's waiter or the next recheck picks the answer up.
+        && !(result.status === 'checked' && (result.outcome?.status === 'unavailable' || result.outcome?.status === 'undecided'))) setAvailable(false);
     } catch { if (!isLogin && !isRuntime && !modelCopy) setAvailable(false); }
     finally { setBusy(false); }
   };
@@ -213,6 +235,7 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
   return (
     <div data-testid="env-assist-card" data-notice-id={notice.id} className="my-2 rounded-lg border border-border-strong bg-void p-3 text-sm text-text-primary">
       <p>{sentence}{resumeSuffix}</p>
+      {showWindowHint && <p className="mt-1 text-xs text-text-secondary">{t.env.hiddenWindow}</p>}
       {helperScreenRestartHint && <p className="mt-1 text-xs text-text-secondary">{helperScreenRestartHint}</p>}
       {notice.progress && <progress className="mt-2 w-full" max={100} value={notice.progress.percent} />}
       {canShowButton && label && (

@@ -1,0 +1,11 @@
+{
+  "name": "@neo/cheerio-domutils",
+  "version": "3.2.2",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "domhandler": "^6.0.1",
+    "domutils-modern": "npm:domutils@4.1.2"
+  }
+}

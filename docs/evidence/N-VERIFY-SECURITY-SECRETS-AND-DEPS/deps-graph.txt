@@ -1,0 +1,181 @@
+./node_modules/sharp/package.json 0.35.6
+./node_modules/onnxruntime-node/package.json 1.31.1
+./node_modules/adm-zip/package.json 0.6.1
+G 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:40Z
+./node_modules/sharp/package.json 0.35.6
+./node_modules/onnxruntime-node/package.json 1.31.1
+./node_modules/adm-zip/package.json 0.6.1
+sharp ^0.35.6 0.35.6
+onnxruntime-node ^1.31.1 1.31.1
+adm-zip undefined 0.6.1
++ npm ls sharp onnxruntime-node adm-zip --all
+code-agent@0.35.0 /workspace/code-agent
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+└── sharp@0.35.6
+
+exit=0
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
+npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {},
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "dependencies": {
+      "prod": 75,
+      "dev": 1371,
+      "optional": 139,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 1473
+    }
+  }
+}
+{ info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 }
+npm audit --json --registry=https://registry.npmjs.org
+exit=1
+{ info: 0, low: 9, moderate: 29, high: 43, critical: 6, total: 87 } @eslint/config-array @humanfs/node @isaacs/nonrecursive-glob-match @larksuiteoapi/node-sdk @modelcontextprotocol/client @modelcontextprotocol/server @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @protobufjs/utf8 @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils @xmldom/xmldom axios body-parser brace-expansion cheerio cheerio-select concurrently cross-spawn css-select css-what domutils esbuild eslint exceljs fflate flatted follow-redirects form-data glob hast-util-from-html hast-util-raw html-to-text htmlparser2 image-size js-yaml katex linkify-it lodash lodash-es mailparser mammoth markdown-it mermaid micromark-extension-math minimatch nanoid papaparse parse5 parse5-htmlparser2-tree-adapter parse5-parser-stream path-to-regexp postcss posthog-js pptxgenjs protobufjs proxy-addr qs rehype-katex remark-math shell-quote source-map-js streamdown tmp typedoc typescript-eslint underscore undici unzipper uuid vite ws xlsx zod
+BASE b680df65f82239e9b0f1f491e816e5ff0b735e58 npm audit --json --registry=https://registry.npmjs.org
+exit=1
+{"info": 0, "low": 9, "moderate": 29, "high": 43, "critical": 6, "total": 87}
+@eslint/config-array @humanfs/node @isaacs/nonrecursive-glob-match @larksuiteoapi/node-sdk @modelcontextprotocol/client @modelcontextprotocol/server @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @protobufjs/utf8 @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils @xmldom/xmldom axios body-parser brace-expansion cheerio cheerio-select concurrently cross-spawn css-select css-what domutils esbuild eslint exceljs fflate flatted follow-redirects form-data glob hast-util-from-html hast-util-raw html-to-text htmlparser2 image-size js-yaml katex linkify-it lodash lodash-es mailparser mammoth markdown-it mermaid micromark-extension-math minimatch nanoid papaparse parse5 parse5-htmlparser2-tree-adapter parse5-parser-stream path-to-regexp postcss posthog-js pptxgenjs protobufjs proxy-addr qs rehype-katex remark-math shell-quote source-map-js streamdown tmp typedoc typescript-eslint underscore undici unzipper uuid vite ws xlsx zod
+RECHECK 2027-01-01T06:35:30Z 95d66c0c85c34f008366e08ac6b3bfd811c20672 node v24.22.3 npm 11.19.1
+d09e90fa894afb8db07f82043de5568da081c9f001185557f4fb3cac4c137b5b  package-lock.json
+dc3b8b8d6b2d05d680807eb43c843a1a1d77ad26e9a4daa0f96510d72ade8034  package.json
++ npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {},
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "dependencies": {
+      "prod": 75,
+      "dev": 1344,
+      "optional": 152,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 1446
+    }
+  }
+}
++ npm audit  --json --registry=https://registry.npmjs.org
+exit=1
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
+@eslint/config-array @humanfs/node @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils cheerio cheerio-select css-select css-what esbuild eslint exceljs fflate glob js-yaml katex mermaid micromark-extension-math minimatch posthog-js rehype-katex remark-math streamdown typedoc typescript-eslint uuid
++ npm audit --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
+@eslint/config-array @humanfs/node @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils cheerio cheerio-select css-select css-what esbuild eslint exceljs fflate glob js-yaml katex mermaid micromark-extension-math minimatch posthog-js rehype-katex remark-math streamdown typedoc typescript-eslint uuid
+sharp ^0.35.6 0.35.6 0.35.6
+onnxruntime-node ^1.31.1 1.31.1 1.31.1
+adm-zip undefined 0.6.1 0.6.1
+code-agent@0.35.0 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+├── adm-zip@0.6.1 extraneous -> ./../../code-agent/node_modules/adm-zip
+├─┬ lightningcss@1.32.0 extraneous -> ./../../code-agent/node_modules/lightningcss
+│ └── sharp@0.35.6 invalid: "^0.33.5" from ../../code-agent/node_modules/lightningcss
+├── onnxruntime-node@1.31.1 -> ./../../code-agent/node_modules/onnxruntime-node
+├── sharp@0.35.6 -> ./../../code-agent/node_modules/sharp
+└─┬ vite@8.0.13 -> ./../../code-agent/node_modules/vite
+  └─┬ lightningcss@1.32.0 extraneous
+    └── sharp@0.35.6 deduped invalid: "^0.33.5" from ../../code-agent/node_modules/lightningcss, "^0.33.5" from ../../code-agent/node_modules/lightningcss
+
+npm error code ELSPROBLEMS
+npm error extraneous: adm-zip@0.6.1 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/node_modules/adm-zip
+npm error invalid: sharp@0.35.6 ~/work/code-agent/node_modules/sharp
+npm error A complete log of this run can be found in: ~/.npm/_logs/2027-01-01T06_35_39_738Z-debug-0.log
+exit=1
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
+RECHECK 2027-01-01T06:50:04Z ee5bfa518fe8bd27c87091f8fca4d6da578d466e node v24.22.3 npm 11.19.1
+2411917ee9a09f39a6d10615bc741d560e213438f6ee87ff9b374ebd6f95f692  package-lock.json
+dc3b8b8d6b2d05d680807eb43c843a1a1d77ad26e9a4daa0f96510d72ade8034  package.json
++ npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {},
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "dependencies": {
+      "prod": 75,
+      "dev": 1343,
+      "optional": 152,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 1445
+    }
+  }
+}
++ npm audit  --json --registry=https://registry.npmjs.org
+exit=1
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
+@eslint/config-array @humanfs/node @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils cheerio cheerio-select css-select css-what esbuild eslint exceljs fflate glob js-yaml katex mermaid micromark-extension-math minimatch posthog-js rehype-katex remark-math streamdown typedoc typescript-eslint uuid
++ npm audit --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
+@eslint/config-array @humanfs/node @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils cheerio cheerio-select css-select css-what esbuild eslint exceljs fflate glob js-yaml katex mermaid micromark-extension-math minimatch posthog-js rehype-katex remark-math streamdown typedoc typescript-eslint uuid
+sharp ^0.35.6 0.35.6 0.35.6
+onnxruntime-node ^1.31.1 1.31.1 1.31.1
+adm-zip undefined 0.6.1 0.6.1
+code-agent@0.35.0 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+├── adm-zip@0.6.1 extraneous -> ./../../code-agent/node_modules/adm-zip
+├─┬ lightningcss@1.32.0 extraneous -> ./../../code-agent/node_modules/lightningcss
+│ └── sharp@0.35.6 invalid: "^0.33.5" from ../../code-agent/node_modules/lightningcss
+├── onnxruntime-node@1.31.1 -> ./../../code-agent/node_modules/onnxruntime-node
+├── sharp@0.35.6 -> ./../../code-agent/node_modules/sharp
+└─┬ vite@8.0.13 -> ./../../code-agent/node_modules/vite
+  └─┬ lightningcss@1.32.0 extraneous
+    └── sharp@0.35.6 deduped invalid: "^0.33.5" from ../../code-agent/node_modules/lightningcss, "^0.33.5" from ../../code-agent/node_modules/lightningcss
+
+npm error code ELSPROBLEMS
+npm error extraneous: adm-zip@0.6.1 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/node_modules/adm-zip
+npm error invalid: sharp@0.35.6 ~/work/code-agent/node_modules/sharp
+npm error A complete log of this run can be found in: ~/.npm/_logs/2027-01-01T06_50_12_847Z-debug-0.log
+exit=1
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
+R3 cold install and audit
+cold f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:21:18Z
++ npm ci --ignore-scripts --cache <empty>
+
+added 1307 packages in 19s
+exit=0
++ npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
++ npm audit  --json --registry=https://registry.npmjs.org
+exit=1
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
++ npm audit --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
++ npm audit --omit=dev --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}

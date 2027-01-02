@@ -144,7 +144,7 @@ import { getMCPClient } from '../../../../../src/host/mcp/mcpClient';
 import { registerEnvAssistHandlers, envResumeProbeFactory } from '../../../../../src/host/ipc/envAssist.ipc';
 import { registerAgentContinueRoute } from '../../../../../src/web/routes/registerAgentContinueRoute';
 import { registerEnvResumeContinuer, armEnvResumeOnPark, clearEnvResumeWaiter } from '../../../../../src/host/runtime/envResumeWaiter';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS } from '../../../../../src/shared/constants/envResume';
+import { ENV_RESUME_POLL_INTERVAL_MS } from '../../../../../src/shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../../../../../src/host/connectors/oauth/oauthCoordinator';
 import { ipcHost, type HandlerFn } from '../../../../../src/host/platform';
 import { feishuMinutesSearchSchema } from '../../../../../src/host/tools/modules/connectors/feishuMinutesSearch.schema';
@@ -622,8 +622,8 @@ describe('N-ENV-ASSIST-S7-RELOGIN layered recovery (ToolExecutionEngine -> toolR
       envBlocked: { class: 'login_expired', target: 'notes', toolCallId: 'login-call' },
     });
 
-    // Past the 120s default permission window: login_expired waiter must still be alive.
-    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS + 10_000);
+    // Past the former 120s default permission window: login_expired waiter must still be alive.
+    await vi.advanceTimersByTimeAsync(130_000);
     expect(mocks.warn).not.toHaveBeenCalledWith('Environment auto-continue stopped', expect.anything());
     expect(continues).not.toHaveBeenCalled();
 

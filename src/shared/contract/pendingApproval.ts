@@ -41,6 +41,7 @@ export interface OutboundDraftInboxItem {
 
 export type OutboundDraftActionCode =
   | 'OUTBOUND_DRAFT_SENT'
+  | 'OUTBOUND_DRAFT_HANDED_OFF'
   | 'OUTBOUND_DRAFT_DISCARDED'
   | 'OUTBOUND_DRAFT_EXPIRED'
   | 'OUTBOUND_DRAFT_CLOSED'

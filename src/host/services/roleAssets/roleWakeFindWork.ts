@@ -7,6 +7,7 @@
 // roles/<roleId>/wake-proposals.json。卡片点击 = 以 prompt 在专家会话开一轮
 // 对话（发送/写日历仍走审批）；「先不」= PROPOSAL_DISMISS_DAYS 天内不再重复。
 // 发送类工具在 resolveWakeRunToolScope 已排除，这里只约定只读巡检。
+// 角色在普通对话里也能用同一个块建议新角色（roleChatProposal.ts），入库与冷却共用本文件。
 // ============================================================================
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -14,22 +15,32 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import { formatFirstWeekFindWorkPrompt } from '../../prompts/roleFirstWeekFindWork';
 import { createLogger } from '../infra/logger';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
-import type { RoleProactivityConfig, RoleWakeDecision, RoleWakeProposal } from '../../../shared/contract/roleAssets';
+import { WAKE_CREATE_ROLE_PREFIX, type RoleProactivityConfig, type RoleWakeDecision, type RoleWakeProposal } from '../../../shared/contract/roleAssets';
+import { newRoleExampleCopy } from '../../../shared/i18n/roleChatProposal';
 import { getRoleWakeProposalsPath, isSafeRoleId } from './roleAssetPaths';
 import { listConnectedSourceNames } from './roleFirstWake';
+import { isSameRoleWork, readRoleWork, type NewRoleSuggestion } from './roleWorkComparison';
 import { formatTopicPreferencePrompt, topicExcludeHits } from './wakeRationale';
 
 const logger = createLogger('RoleWakeFindWork');
 
 /** 提议块标记：模型在回复末尾用 ```wake_proposals JSON 围栏给出提议。 */
+export const PROPOSALS_FENCE = '```wake_proposals';
 const PROPOSALS_BLOCK_PATTERN = /```wake_proposals\s*([\s\S]*?)```/i;
 const TITLE_MAX_CHARS = 80;
 const PROMPT_MAX_CHARS = 500;
 
+/** One new-role suggestion as the model should write it, shared by wakes and chats. Only a chat gives a reason. */
+export function newRoleExample(locale: keyof typeof newRoleExampleCopy, withReason = false): string {
+  const { title, reason, draft } = newRoleExampleCopy[locale];
+  return JSON.stringify({ kind: 'create_role', title, ...(withReason ? { reason } : {}), draft });
+}
+
 /** wake-proposals.json 落盘形状（dismissed 名单是 host 私有，不出 IPC）。 */
 interface WakeProposalsState {
-  proposals: Array<{ title: string; prompt: string; createdAt: string }>;
-  dismissed: Array<{ title: string; dismissedAt: string }>;
+  proposals: RoleWakeProposal[];
+  /** Turned-down cards and accepted new roles. draft: the new-role suggestion, kept verbatim for later comparison. */
+  dismissed: Array<{ title: string; dismissedAt: string; draft?: NewRoleSuggestion['draft'] }>;
 }
 
 // ----------------------------------------------------------------------------
@@ -50,7 +61,7 @@ interface WakeExternalDeltaInput {
 
 /** 外部增量巡检段：接在四选一提示词的预算行之后（经 resolveWakeExternalDelta 进 prompt）。 */
 function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
-  const lines = [
+  const lines = input.sourceNames.length === 0 ? [] : [
     input.hasProducts
       ? '外部数据源巡检（用户已连接以下源，用只读工具逐项检查，与产物巡检并行）：'
       : '你的履历里还没有经手过的产物。这次改为巡检用户已连接的外部数据源（用只读工具逐项检查）：',
@@ -65,15 +76,21 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
     '措辞规则：给用户看的文字一律用用户的语言、通俗说法；不写工具名、参数名，也不写「注册 / 只读工具」之类的内部解释。',
   ];
   if (input.avoidTitles.length > 0) {
-    lines.push(`- 不要重复提议：以下提议已经出现在用户面前（待处理或被搁置），换个切入点：${input.avoidTitles.map((t) => `「${t}」`).join('')}`);
+    lines.push(`- 不要重复提议：以下提议已经出现在用户面前（待处理或被搁置），包括同一角色的改名建议：${input.avoidTitles.map((t) => `「${t}」`).join('')}`);
   }
+  const english = getHostUiLocale() === 'en';
   lines.push(
     '',
-    `从查到的情况里挑出最多 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 件现在值得动手的工作，放在回复末尾：`,
-    '```wake_proposals',
-    '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始，绝不能直接发送或改写外部数据"}]',
+    `有值得处理的工作时，最多给出 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 条提议，放在回复末尾。没有合适提议就省略此块。示例：`,
+    PROPOSALS_FENCE,
+    english
+      ? `[{"title":"Short title","prompt":"A request to draft or plan first"},${newRoleExample('en')}]`
+      : `[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},${newRoleExample('zh')}]`,
     '```',
-    '提议规则：prompt 只做起草 / 拟计划 / 整理草稿；真正发送邮件或改写日历永远要等用户在会话里确认。',
+    '提议规则：普通提议只做起草、拟计划或整理。发送或改写外部数据必须等用户确认。',
+    english
+      ? 'Only suggest create_role for recurring work outside your specialty that needs a long-term owner. Write the title, name, responsibilities and initialRoutine in English. Do not create a role or schedule anything.'
+      : '只有看到反复出现、超出自己专长且值得长期交给专人的工作时，才给出 create_role 提议。name、responsibilities 和 initialRoutine 都用用户的语言填写。只提出建议，不创建角色或设置日程。',
   );
   return lines.join('\n');
 }
@@ -82,12 +99,17 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
 // 解析与落盘
 // ----------------------------------------------------------------------------
 
-/** 解析提议块：坏 JSON / 无围栏 / 非数组 → 空表（不重试不重发）；按 avoidTitles 与排除话题过滤。 */
+/** What a reply suggests. `reason` is the sentence for the chat reply itself. The card and the store do without it. */
+type SuggestedProposal = RoleWakeProposal & { reason?: string };
+
+/** 解析提议块：坏 JSON / 无围栏 / 非数组 → 空表（不重试不重发）；按待处理、驳回记录与排除话题过滤。 */
 function parseWakeProposals(input: {
   finalOutput: string;
-  avoidTitles: readonly string[];
+  pending: readonly RoleWakeProposal[];
+  dismissed: WakeProposalsState['dismissed'];
   config?: RoleProactivityConfig;
-}): Array<{ title: string; prompt: string }> {
+  newRolesOnly?: boolean;
+}): SuggestedProposal[] {
   const block = input.finalOutput.match(PROPOSALS_BLOCK_PATTERN)?.[1];
   if (!block?.trim()) return [];
   let parsed: unknown;
@@ -97,26 +119,80 @@ function parseWakeProposals(input: {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
-  const seen = new Set(input.avoidTitles.map((t) => t.trim()));
-  const proposals: Array<{ title: string; prompt: string }> = [];
-  for (const item of parsed) {
+  const seen = new Set([...input.pending, ...input.dismissed].map((entry) => entry.title.trim()));
+  const knownRoles = [
+    ...input.pending.flatMap((entry) => (entry.kind === 'create_role' ? [knownRole(entry, false)] : [])),
+    ...input.dismissed.flatMap(({ title, draft }) => (draft ? [knownRole({ title, draft }, true)] : [])),
+  ];
+  const proposals: SuggestedProposal[] = [];
+  for (const item of parsed as unknown[]) {
     if (proposals.length >= ROLE_PROACTIVITY.MAX_PROPOSALS) break;
-    if (!item || typeof item !== 'object') continue;
-    const title = typeof (item as { title?: unknown }).title === 'string'
-      ? (item as { title: string }).title.trim().slice(0, TITLE_MAX_CHARS).trim()
-      : '';
-    const prompt = typeof (item as { prompt?: unknown }).prompt === 'string'
-      ? (item as { prompt: string }).prompt.trim().slice(0, PROMPT_MAX_CHARS).trim()
-      : '';
-    if (!title || !prompt) continue;
-    // 同题不再入库：pending 全部 + 搁置期内的 dismissed 都算「已在用户面前」。
-    if (seen.has(title)) continue;
-    // 排除话题是硬约束，与四选一决策同一判据。
-    if (topicExcludeHits(`${title}\n${prompt}`, input.config?.topicsExclude)) continue;
-    seen.add(title);
-    proposals.push({ title, prompt });
+    const proposal = readProposal(item);
+    if (!proposal || seen.has(proposal.title)) continue;
+    if (input.newRolesOnly && proposal.kind !== 'create_role') continue;
+    const details = proposal.kind === 'create_role'
+      ? [...Object.values(proposal.draft), proposal.reason].join('\n')
+      : proposal.prompt;
+    if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
+    if (proposal.kind === 'create_role') {
+      const role = knownRole(proposal, false);
+      const known = knownRoles.find((entry) => isKnownRole(role, entry));
+      if (known) {
+        logger.info('New-role suggestion skipped', { title: proposal.title, reason: known.dismissed ? 'dismissed' : 'pending' });
+        continue;
+      }
+      knownRoles.push(role);
+    }
+    seen.add(proposal.title);
+    proposals.push(proposal);
   }
   return proposals;
+}
+
+function boundedText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max).trim() : '';
+}
+
+function readProposal(value: unknown): SuggestedProposal | undefined {
+  if (!value || typeof value !== 'object') return;
+  const item = value as { title?: unknown; kind?: unknown; prompt?: unknown; reason?: unknown; draft?: unknown };
+  const title = boundedText(item.title, TITLE_MAX_CHARS);
+  if (!title) return;
+  // Models sometimes leave out `kind`. A draft with no prompt can only be a new role.
+  if (item.kind === 'create_role' || (item.kind === undefined && item.prompt === undefined && item.draft !== undefined)) {
+    if (!item.draft || typeof item.draft !== 'object') return;
+    const draft = item.draft as Record<string, unknown>;
+    const name = boundedText(draft.name, TITLE_MAX_CHARS);
+    const responsibilities = boundedText(draft.responsibilities, PROMPT_MAX_CHARS);
+    const initialRoutine = boundedText(draft.initialRoutine, PROMPT_MAX_CHARS);
+    if (!isSafeRoleId(name) || !responsibilities || !initialRoutine) return;
+    const reason = boundedText(item.reason, PROMPT_MAX_CHARS);
+    return { kind: 'create_role', title, ...(reason ? { reason } : {}), draft: { name, responsibilities, initialRoutine } };
+  }
+  if (item.kind !== undefined) return;
+  const prompt = boundedText(item.prompt, PROMPT_MAX_CHARS);
+  if (prompt) return { title, prompt };
+}
+
+function normalizeTopic(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+interface KnownRole {
+  labels: string[];
+  work: ReturnType<typeof readRoleWork>;
+  dismissed: boolean;
+}
+
+function knownRole({ title, draft }: NewRoleSuggestion, dismissed: boolean): KnownRole {
+  const name = normalizeTopic(draft.name).replace(/(?:role|assistant|specialist|专员|角色|助手|助理)$/u, '');
+  return { labels: [normalizeTopic(title), name].filter(Boolean), work: readRoleWork({ title, draft }), dismissed };
+}
+
+/** The one check for pending cards, dismissals and repeats within a single wake. */
+function isKnownRole(candidate: KnownRole, known: KnownRole): boolean {
+  return candidate.labels.some((label) => known.labels.includes(label))
+    || isSameRoleWork(candidate.work, known.work, known.dismissed);
 }
 
 async function readWakeProposalsState(roleId: string): Promise<WakeProposalsState> {
@@ -143,14 +219,35 @@ async function writeWakeProposalsState(roleId: string, state: WakeProposalsState
   await fs.rename(tempPath, filePath);
 }
 
-/** 去重口径：pending 全部标题 + dismissedAt 在 PROPOSAL_DISMISS_DAYS 天内的标题。 */
-function activeAvoidTitles(state: WakeProposalsState, now = new Date()): string[] {
-  const cutoff = new Date(now);
-  cutoff.setDate(cutoff.getDate() - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS);
-  return [
-    ...state.proposals.map((p) => p.title),
-    ...state.dismissed.filter((d) => new Date(d.dismissedAt) >= cutoff).map((d) => d.title),
-  ];
+// Serialize read-modify-write operations so a concurrent wake cannot overwrite a dismissal.
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+async function updateProposals<T>(roleId: string, update: (state: WakeProposalsState) => Promise<T>): Promise<T> {
+  const previous = pendingWrites.get(roleId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(async () => update(await readWakeProposalsState(roleId)));
+  pendingWrites.set(roleId, next);
+  try {
+    return await next;
+  } finally {
+    if (pendingWrites.get(roleId) === next) pendingWrites.delete(roleId);
+  }
+}
+
+function settledEntry(proposal: RoleWakeProposal): WakeProposalsState['dismissed'][number] {
+  return {
+    title: proposal.title,
+    dismissedAt: new Date().toISOString(),
+    ...(proposal.kind === 'create_role' ? { draft: proposal.draft } : {}),
+  };
+}
+
+function activeDismissals(state: WakeProposalsState, now = Date.now()): WakeProposalsState['dismissed'] {
+  const cutoff = now - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS * 24 * 60 * 60 * 1000;
+  return state.dismissed.filter((entry) => Date.parse(entry.dismissedAt) > cutoff);
+}
+
+function activeAvoidTitles(state: WakeProposalsState): string[] {
+  return [...state.proposals, ...activeDismissals(state)].map((entry) => entry.title);
 }
 
 // ----------------------------------------------------------------------------
@@ -158,12 +255,12 @@ function activeAvoidTitles(state: WakeProposalsState, now = new Date()): string[
 // ----------------------------------------------------------------------------
 
 export interface ResolvedWakeExternalDelta {
-  /** 提示词段；无已连接源时缺省（调用方维持原行为）。 */
+  /** Omitted when there are no sources or products to inspect. */
   section?: string;
   sourceNames: readonly string[];
 }
 
-/** cadence 醒来前的外部增量解析：无已连接源 → 只回空表，不产出提示词段。 */
+/** cadence wakes can propose work from connected sources or existing product history. */
 export async function resolveWakeExternalDelta(input: {
   roleId: string;
   hasProducts: boolean;
@@ -175,7 +272,7 @@ export async function resolveWakeExternalDelta(input: {
   roleToolNames?: readonly string[];
 }): Promise<ResolvedWakeExternalDelta> {
   const sourceNames: readonly string[] = input.sourceNames ?? (await listConnectedSourceNames(input.roleToolNames));
-  if (sourceNames.length === 0) return { sourceNames };
+  if (sourceNames.length === 0 && !input.hasProducts) return { sourceNames };
   const state = await readWakeProposalsState(input.roleId);
   return {
     sourceNames,
@@ -194,26 +291,49 @@ export async function buildFirstWeekFindWorkPrompt(roleId: string, config: RoleP
   return formatFirstWeekFindWorkPrompt(formatTopicPreferencePrompt(config), avoidTitles, getHostUiLocale());
 }
 
-/** 醒来跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
-export async function storeWakeProposalsFromWake(input: {
+/** Titles a chat should not suggest again. Null means the role has no room for another card. */
+export async function readChatAvoidTitles(roleId: string): Promise<string[] | null> {
+  const state = await readWakeProposalsState(roleId);
+  return state.proposals.length < ROLE_PROACTIVITY.MAX_PROPOSALS ? activeAvoidTitles(state) : null;
+}
+
+interface ProposalReply {
   roleId: string;
   finalOutput: string;
   config?: RoleProactivityConfig;
-}): Promise<number> {
-  if (!isSafeRoleId(input.roleId)) return 0;
-  const state = await readWakeProposalsState(input.roleId);
+  /** A chat only suggests roles. The user is already there to ask for ordinary work. */
+  newRolesOnly?: boolean;
+}
+
+/** What a reply suggests that the user has not seen, accepted or dismissed, up to the number of free places. */
+function newProposals(input: ProposalReply, state: WakeProposalsState): SuggestedProposal[] {
   const parsed = parseWakeProposals({
     finalOutput: input.finalOutput,
-    avoidTitles: activeAvoidTitles(state),
+    pending: state.proposals,
+    dismissed: activeDismissals(state),
     ...(input.config ? { config: input.config } : {}),
+    ...(input.newRolesOnly ? { newRolesOnly: true } : {}),
   });
-  const added = parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
-  if (added.length === 0) return 0;
-  logger.info('Wake proposals stored', { roleId: input.roleId, stored: added.length });
-  const createdAt = new Date().toISOString();
-  state.proposals.push(...added.map((p) => ({ ...p, createdAt })));
-  await writeWakeProposalsState(input.roleId, state);
-  return added.length;
+  return parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
+}
+
+/** The cards this reply would add if it were stored now. */
+export async function previewWakeProposals(input: ProposalReply): Promise<SuggestedProposal[]> {
+  return isSafeRoleId(input.roleId) ? updateProposals(input.roleId, async (state) => newProposals(input, state)) : [];
+}
+
+/** 醒来或对话跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
+export async function storeWakeProposalsFromWake(input: ProposalReply): Promise<number> {
+  if (!isSafeRoleId(input.roleId)) return 0;
+  return updateProposals(input.roleId, async (state) => {
+    const added = newProposals(input, state);
+    if (added.length === 0) return 0;
+    logger.info('Wake proposals stored', { roleId: input.roleId, stored: added.length });
+    const createdAt = new Date().toISOString();
+    state.proposals.push(...added.map(({ reason: _reason, ...card }) => ({ ...card, createdAt })));
+    await writeWakeProposalsState(input.roleId, state);
+    return added.length;
+  });
 }
 
 /** 履历行（`- yyyy-mm-dd | 主动巡检…`）里解析最近一次醒来日期；没有则 undefined。 */
@@ -254,37 +374,42 @@ function allConnectedSourcesUnreadable(finalOutput: string, sourceNames: readonl
 export async function listWakeProposals(roleId: string): Promise<RoleWakeProposal[]> {
   if (!isSafeRoleId(roleId)) return [];
   const state = await readWakeProposalsState(roleId);
-  return state.proposals.slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS).map((p) => ({
-    title: p.title,
-    prompt: p.prompt,
-    createdAt: p.createdAt,
-  }));
+  return state.proposals.slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS);
 }
 
 /** 点卡：返回 prompt 并从 pending 移除（卡片消失；会话内发送仍走审批）。 */
 export async function acceptWakeProposal(roleId: string, title: string): Promise<{ prompt: string } | null> {
   const trimmed = title.trim();
   if (!isSafeRoleId(roleId) || !trimmed) return null;
-  const state = await readWakeProposalsState(roleId);
-  const found = state.proposals.find((p) => p.title === trimmed);
-  if (!found) return null;
-  state.proposals = state.proposals.filter((p) => p !== found);
-  await writeWakeProposalsState(roleId, state);
-  return { prompt: found.prompt };
+  return updateProposals(roleId, async (state) => {
+    const found = state.proposals.find((p) => p.title === trimmed);
+    if (!found) return null;
+    state.proposals = state.proposals.filter((p) => p !== found);
+    // An accepted role is settled too. Without this the same chat would suggest it again next turn.
+    if (found.kind === 'create_role') state.dismissed.push(settledEntry(found));
+    await writeWakeProposalsState(roleId, state);
+    if (found.kind === 'create_role') {
+      return {
+        prompt: `${WAKE_CREATE_ROLE_PREFIX}${JSON.stringify(found.draft, null, 2)}`,
+      };
+    }
+    return { prompt: found.prompt };
+  });
 }
 
 /** 「先不」：移出 pending 并记入 dismissed（PROPOSAL_DISMISS_DAYS 天内不再重复出现）。 */
 export async function dismissWakeProposal(roleId: string, title: string): Promise<{ success: boolean }> {
   const trimmed = title.trim();
   if (!isSafeRoleId(roleId) || !trimmed) return { success: false };
-  const state = await readWakeProposalsState(roleId);
-  const found = state.proposals.find((p) => p.title === trimmed);
-  if (!found) {
-    logger.info('Wake proposal dismiss missed (not pending)', { roleId, title: trimmed });
-    return { success: false };
-  }
-  state.proposals = state.proposals.filter((p) => p !== found);
-  state.dismissed.push({ title: found.title, dismissedAt: new Date().toISOString() });
-  await writeWakeProposalsState(roleId, state);
-  return { success: true };
+  return updateProposals(roleId, async (state) => {
+    const found = state.proposals.find((p) => p.title === trimmed);
+    if (!found) {
+      logger.info('Wake proposal dismiss missed (not pending)', { roleId, title: trimmed });
+      return { success: false };
+    }
+    state.proposals = state.proposals.filter((p) => p !== found);
+    state.dismissed.push(settledEntry(found));
+    await writeWakeProposalsState(roleId, state);
+    return { success: true };
+  });
 }

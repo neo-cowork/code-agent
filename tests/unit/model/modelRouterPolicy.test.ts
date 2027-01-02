@@ -1,13 +1,16 @@
 import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { normalizeInferenceOptions } from '../../../src/host/model/modelRouterInferenceOptions';
 import { describe, expect, it, vi } from 'vitest';
-import { PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
+
+const SCNET_FALLBACK_TARGET = PROVIDER_FALLBACK_CHAIN.xiaomi!.at(-1)!;
 import type { ModelMessage } from '../../../src/host/model/types';
 import {
   classifyProviderFallbackReason,
   extractMessageText,
   formatFallbackReason,
   getFallbackChainForRequest,
+  isFallbackTargetConfigured,
   hasArtifactFileWriteRequiredMarker,
   isArtifactLikeRequest,
   shouldAllowArtifactFallbackAfterSelectedRetry,
@@ -225,7 +228,51 @@ describe('modelRouterPolicy', () => {
 
     it('reprioritizes artifact requests toward artifact-capable fallback providers', () => {
       expect(getFallbackChainForRequest(artifactMessages, 'xiaomi').map((target) => target.provider))
-        .toEqual(['zhipu', 'deepseek', 'openai', 'moonshot']);
+        .toEqual(['zhipu', 'deepseek', 'openai', 'moonshot', SCNET_FALLBACK_TARGET.provider]);
+    });
+
+    it('keeps SCNet as the last fallback on every built-in chain', () => {
+      for (const [provider, chain] of Object.entries(PROVIDER_FALLBACK_CHAIN)) {
+        expect(chain.at(-1), provider).toEqual(SCNET_FALLBACK_TARGET);
+        expect(chain.filter((entry) => entry.provider === SCNET_FALLBACK_TARGET.provider)).toHaveLength(1);
+      }
+      expect(PROVIDER_FALLBACK_CHAIN.xiaomi?.slice(0, -1)).toEqual([
+        { provider: 'zhipu', model: 'glm-4.7-flash' },
+        { provider: 'openai', model: 'gpt-5.4-mini' },
+        { provider: 'moonshot', model: DEFAULT_MODELS.compact },
+        { provider: 'deepseek', model: 'deepseek-flash' },
+      ]);
+      expect(PROVIDER_FALLBACK_CHAIN.zhipu?.slice(0, -1)).toEqual([
+        { provider: 'moonshot', model: DEFAULT_MODELS.compact },
+        { provider: 'deepseek', model: 'deepseek-flash' },
+      ]);
+    });
+
+    it('treats built-in providers as configured and requires a baseUrl for custom-scnet', () => {
+      expect(isFallbackTargetConfigured('xiaomi')).toBe(true);
+      expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {})).toBe(false);
+      expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {
+        [SCNET_FALLBACK_TARGET.provider]: { baseUrl: '   ' },
+      })).toBe(false);
+      expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {
+        [SCNET_FALLBACK_TARGET.provider]: { baseUrl: 'https://api.scnet.cn/api/llm/v1' },
+      })).toBe(true);
+      expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {
+        [SCNET_FALLBACK_TARGET.provider]: {
+          enabled: true,
+          protocol: 'openai',
+          proxyMode: 'direct',
+          baseUrl: 'https://api.scnet.cn/api/llm/v1',
+          billingMode: 'payg',
+          maxConcurrent: 1,
+          icon: 'custom',
+          model: 'GLM-5.3-Flash',
+          models: {
+            'GLM-5.3-Flash': { enabled: true },
+            'SCNet-Max': { enabled: true },
+          },
+        },
+      })).toBe(true);
     });
   });
 });

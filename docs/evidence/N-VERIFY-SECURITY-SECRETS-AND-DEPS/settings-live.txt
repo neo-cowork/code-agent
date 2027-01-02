@@ -1,0 +1,432 @@
+L 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:20:42Z
+B 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:40Z
++ npm run build:renderer
+✓ built in 35.87s
+exit=0
++ npm run build:web
+
+> code-agent@0.35.0 build:web
+> npm_config_cache=/tmp/code-agent-npm-cache npx tsx esbuild.config.ts web
+
+Building 1 target(s)...
+Generated src/host/agent/runtime/game/generatedSkillContent.ts is up to date (3 skill(s))
+  ✓ Control plane public keys → dist/web/control-plane-public-keys.json (2 key(s))
+✓ no dev fault injection in release resources/artifacts
+  ✓ Web Server → dist/web/webServer.bundle.cjs (14827ms)
+Done.
+exit=0
+ead38968a2358609cd885320a2249569e9d75237aa347d1e8d642b418d534ec3  dist/web/webServer.bundle.cjs
+f249b916e5facacbd6df017ff636eb1e22670a7473f12a589da3d27b75c924a2  dist/renderer/index.html
+set -e
+umask 077
+root=$(mktemp -d /tmp/nverify.XXXXXX)
+echo "$root" >/tmp/nv-dir
+for lang in zh en; do
+ port=18341; if [ "$lang" = en ]; then port=18342; fi
+ mkdir -p "$root/$lang"
+ printf '{"ui":{"language":"%s"}}' "$lang" > "$root/$lang/config.json"
+ env -u BRAVE_API_KEY CODE_AGENT_E2E=1 WEB_HOST=127.0.0.1 WEB_PORT=$port CODE_AGENT_DATA_DIR="$root/$lang" node dist/web/webServer.cjs > "$root/$lang.txt" 2>&1 &
+ echo $! > "$root/$lang.pid"
+done
+wait
+zh 2027-01-01T04:20:16.795Z 156.0.8078.79 http://127.0.0.1:18341
+click 跳过，稍后在设置里配置
+Ctrl+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{}}
+PASS visible Brave 需配密钥  both full values absent zh-1-needed.png
+fill <value 1>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Ctrl+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-one..."}}
+PASS visible Brave 已配密钥 seed-one... both full values absent zh-2-saved.png
+click Change
+fill <value 2>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Ctrl+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-two..."}}
+PASS visible Brave 已配密钥 seed-two... both full values absent zh-3-replaced.png
+browser closed
+en 2027-01-01T04:20:16.868Z 156.0.8078.79 http://127.0.0.1:18342
+click Skip for now, set up later in Settings
+Ctrl+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{}}
+PASS visible Brave Needs key  both full values absent en-1-needed.png
+fill <value 1>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Ctrl+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-one..."}}
+PASS visible Brave Key configured seed-one... both full values absent en-2-saved.png
+click Change
+fill <value 2>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Ctrl+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-two..."}}
+PASS visible Brave Key configured seed-two... both full values absent en-3-replaced.png
+browser closed
++ node /tmp/nv-http.cjs
+HTTP 2027-01-01T04:20:42.824Z zh 18341 same Bearer <token>
+owner POST /api/domain/settings/setServiceApiKey {"payload":{"service":"brave","apiKey":"<value A>"}} 200 {"success":true,"data":null}
+owner POST /api/settings/set-integration [{"integration":"mailbox","config":{"authCode":"<value B>"}}] 200 null
+owner POST /api/domain/settings/getAllServiceKeys {} 200 {"success":true,"data":{"brave":"status-A..."}}
+second POST /api/domain/settings/getServiceApiKey {"payload":{"service":"brave"}} 200 {"success":false,"error":{"code":"INVALID_ACTION","message":"Unknown action: getServiceApiKey"}}
+second POST /api/settings/get-integration ["mailbox"] 404 {"error":"Unknown channel: settings:get-integration"}
+read bodies count <value A> 0
+read bodies count <value B> 0
+PASS
+exit=0
+stop zh pid 5291
+stop en pid 5293
+    PID STAT COMMAND
+    PID STAT COMMAND
+curl: (7) Failed to connect to 127.0.0.1 port 18341 after 0 ms: Could not connect to server
+exit=7
+curl: (7) Failed to connect to 127.0.0.1 port 18342 after 0 ms: Could not connect to server
+exit=7
+active Chromium 0
++ node /tmp/nv-ui.cjs zh & node /tmp/nv-ui.cjs en
+const {chromium}=require(process.cwd()+'/node_modules/playwright')
+const assert=require('node:assert/strict'),fs=require('node:fs')
+const lang=process.argv[2], zh=lang==='zh', port=zh?18341:18342, url='http://127.0.0.1:'+port
+const values=['seed-one','seed-two'].map(x=>x+'-'+crypto.randomUUID())
+async function main(){
+ const b=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true})
+ const p=await b.newPage({viewport:{width:1440,height:1050},locale:zh?'zh-CN':'en-US'})
+ p.setDefaultTimeout(35000)
+ const text=t=>p.getByText(t,{exact:true}).first()
+ const id=t=>p.getByTestId('search-key-'+t+'-brave')
+ const action=a=>p.waitForResponse(r=>r.url().includes('/settings/'+a)&&r.request().method()==='POST')
+ const click=async(t)=>{await text(t).click(); console.log('click',t)}
+ try{
+ console.log(lang,new Date().toISOString(),b.version(),url)
+ let status=action('getAllServiceKeys').catch(()=>null);await p.goto(url)
+ for(let i=0;i<3;i++){
+ await p.waitForTimeout(4300)
+ const skip=zh?'跳过，稍后在设置里配置':'Skip for now, set up later in Settings'; if(await text(skip).isVisible()){await click(skip);await p.waitForTimeout(800)}
+ await p.keyboard.press('Control+,');console.log('Ctrl+,')
+ await p.waitForTimeout(1200);console.error((await p.locator('body').innerText()).slice(-600))
+ await click(zh?'模型与能力':'Models & capabilities')
+ await click(zh?'搜索源':'Search sources')
+ const r=await status, data=await r.json()
+ console.log('getAllServiceKeys',r.status(),JSON.stringify(data))
+ const mask=i?values[i-1].slice(0,8)+'...':undefined
+ assert.equal(data.data.brave,mask)
+ const card=i?id('masked'):id('input')
+ await card.scrollIntoViewIfNeeded()
+ await card.waitFor()
+ if(i)assert.equal(await card.innerText(),mask)
+ const label=i?(zh?'已配密钥':'Key configured'):(zh?'需配密钥':'Needs key')
+ await card.locator('xpath=ancestor::div[.//span[normalize-space(.)="'+label+'"]][1]').waitFor()
+ const body=await p.locator('body').innerText()
+ for(const value of values)assert(!body.includes(value))
+ const name=lang+'-'+(i+1)+'-'+['needed','saved','replaced'][i]+'.png'
+ console.log('PASS visible Brave',label,mask||'', 'both full values absent',name)
+ await p.screenshot({path:process.env.E+'/'+name})
+ if(i===2)break
+ if(i){await id('change').click();console.log('click Change')}
+ await id('input').fill(values[i]);console.log('fill <value '+(i+1)+'>')
+ const save=action('setServiceApiKey')
+ await id('save').click()
+ const s=await save, result=await s.json()
+ console.log('click Save key setServiceApiKey',s.status(),JSON.stringify(result))
+ assert(result.success)
+ status=action('getAllServiceKeys').catch(()=>null);await p.reload(); console.log('reload')
+ }
+ }catch(e){console.error(e.message.slice(0,260));console.error((await p.locator('body').innerText()).slice(0,650));process.exitCode=1}
+ finally{await b.close();console.log('browser closed')}
+}
+main()
+const fs=require('fs'), assert=require('node:assert/strict')
+const root=fs.readFileSync('/tmp/nv-dir','utf8').trim()
+const {port,token}=JSON.parse(fs.readFileSync(root+'/zh.txt','utf8').split('\n').find(s=>s.startsWith('{"port"')))
+const key='status-A'+crypto.randomUUID(), code=crypto.randomUUID()
+const clean=s=>s.replaceAll(key,'<value A>').replaceAll(code,'<value B>').replaceAll(token,'<token>')
+async function post(path,payload,page='owner'){
+ const r=await fetch('http://127.0.0.1:'+port+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','User-Agent':page,Authorization:'Bearer '+token},body:JSON.stringify(payload)})
+ const body=await r.text()
+ console.log(page,'POST /api/'+path,clean(JSON.stringify(payload)),r.status,clean(body))
+ return {body,status:r.status}
+}
+async function run(){
+ console.log('HTTP',new Date().toISOString(),'zh',port,'same Bearer <token>')
+ const a=await post('domain/settings/setServiceApiKey',{payload:{service:'brave',apiKey:key}})
+ assert(JSON.parse(a.body).success)
+ const b=await post('settings/set-integration',[{integration:'mailbox',config:{authCode:code}}])
+ assert.equal(b.status,200)
+ const s=await post('domain/settings/getAllServiceKeys',{})
+ assert.equal(JSON.parse(s.body).data.brave,'status-A...')
+ const d=await post('domain/settings/getServiceApiKey',{payload:{service:'brave'}},'second')
+ const l=await post('settings/get-integration',['mailbox'],'second')
+ for(const [label,v] of [['A',key],['B',code]]){
+ const count=(d.body+l.body).split(v).length-1
+ console.log('read bodies count <value '+label+'>', count);assert.equal(count,0)
+ }
+ assert.equal(JSON.parse(d.body).error.code,'INVALID_ACTION')
+ assert.equal(l.status,404);assert.equal(JSON.parse(l.body).error,'Unknown channel: settings:get-integration')
+ console.log('PASS')
+}
+run()
+R3 live
+L f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:26:49Z
++ npm run build:renderer
+exit=0
+✓ built in 4.44s
++ env -u BRAVE_API_KEY node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out <out>/zh --lang zh
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/database/nativeLoader.ts:8:79:
+      8 │ ... require === 'function' ? require : createRequire(import.meta.url);
+        ╵                                                      ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/internalFeatures/internalFeatureHostRuntime.ts:12:78:
+      12 │ ...require === 'function' ? require : createRequire(import.meta.url);
+         ╵                                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/plugins/pluginLoader.ts:34:78:
+      34 │ ...require === 'function' ? require : createRequire(import.meta.url);
+         ╵                                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/configService.ts:64:31:
+      64 │   : path.dirname(fileURLToPath(import.meta.url));
+         ╵                                ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/cli/bootstrap.ts:78:82:
+      78 │ ... === 'function' ? require : Module.createRequire(import.meta.url);
+         ╵                                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/databaseService.ts:43:89:
+      43 │ ...tring' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
+         ╵                                                    ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+6 of 17 warnings shown (disable the message limit with --log-limit=0)
+started pid=60316 port=57925 model=xiaomi/neohorse-1.5-flash-preview autoApprove=false dataDir=~/work/out/N-VERIFY-SECURITY-SECRETS-AND-DEPS/r3/zh/neo/home/.code-agent log=server-1.log desktopMode=false realNotify=false
+workspace（给任务放文件的地方）: ~/work/out/N-VERIFY-SECURITY-SECRETS-AND-DEPS/r3/zh/neo/workspace
+浏览器看这次真跑：http://127.0.0.1:57925/ ，打开前用 page.addInitScript 执行 Object.defineProperty(window,'__CODE_AGENT_TOKEN__',{value:<state.json 的 token>,writable:false})（默认服务模式下页面会把它写成 null，必须锁成只读；这一步等同桌面壳登录，不算改页面）
+exit=0
++ env -u BRAVE_API_KEY node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out <out>/en --lang en
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/database/nativeLoader.ts:8:79:
+      8 │ ... require === 'function' ? require : createRequire(import.meta.url);
+        ╵                                                      ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/plugins/pluginLoader.ts:34:78:
+      34 │ ...require === 'function' ? require : createRequire(import.meta.url);
+         ╵                                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/internalFeatures/internalFeatureHostRuntime.ts:12:78:
+      12 │ ...require === 'function' ? require : createRequire(import.meta.url);
+         ╵                                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/configService.ts:64:31:
+      64 │   : path.dirname(fileURLToPath(import.meta.url));
+         ╵                                ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/core/databaseService.ts:43:89:
+      43 │ ...tring' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
+         ╵                                                    ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+
+    src/host/services/skills/builtinFrontendSlides.ts:82:36:
+      82 │   return path.dirname(fileURLToPath(import.meta.url));
+         ╵                                     ~~~~~~~~~~~
+
+  You need to set the output format to "esm" for "import.meta" to work correctly.
+
+6 of 17 warnings shown (disable the message limit with --log-limit=0)
+started pid=64345 port=57941 model=xiaomi/neohorse-1.5-flash-preview autoApprove=false dataDir=~/work/out/N-VERIFY-SECURITY-SECRETS-AND-DEPS/r3/en/neo/home/.code-agent log=server-1.log desktopMode=false realNotify=false
+workspace（给任务放文件的地方）: ~/work/out/N-VERIFY-SECURITY-SECRETS-AND-DEPS/r3/en/neo/workspace
+浏览器看这次真跑：http://127.0.0.1:57941/ ，打开前用 page.addInitScript 执行 Object.defineProperty(window,'__CODE_AGENT_TOKEN__',{value:<state.json 的 token>,writable:false})（默认服务模式下页面会把它写成 null，必须锁成只读；这一步等同桌面壳登录，不算改页面）
+exit=0
+zh exit=0
+en exit=0
+zh 2027-01-01T13:28:09.020Z 148.0.7778.96 http://127.0.0.1:57925
+Cmd+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{"typesafe":"<driver key status>"}}
+PASS visible Brave 需配密钥  both full values absent zh-1-needed.png
+fill <value 1>
+click 保存密钥 setServiceApiKey 200 {"success":true,"data":null}
+reload
+Cmd+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-one...","typesafe":"<driver key status>"}}
+PASS visible Brave 已配密钥 seed-one... both full values absent zh-2-saved.png
+click 更换
+fill <value 2>
+click 保存密钥 setServiceApiKey 200 {"success":true,"data":null}
+reload
+Cmd+,
+click 模型与能力
+click 搜索源
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-two...","typesafe":"<driver key status>"}}
+PASS visible Brave 已配密钥 seed-two... both full values absent zh-3-replaced.png
+browser closed
+en 2027-01-01T13:28:09.031Z 148.0.7778.96 http://127.0.0.1:57941
+Cmd+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{"typesafe":"<driver key status>"}}
+PASS visible Brave Needs key  both full values absent en-1-needed.png
+fill <value 1>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Cmd+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-one...","typesafe":"<driver key status>"}}
+PASS visible Brave Key configured seed-one... both full values absent en-2-saved.png
+click Change
+fill <value 2>
+click Save key setServiceApiKey 200 {"success":true,"data":null}
+reload
+Cmd+,
+click Models & capabilities
+click Search sources
+getAllServiceKeys 200 {"success":true,"data":{"brave":"seed-two...","typesafe":"<driver key status>"}}
+PASS visible Brave Key configured seed-two... both full values absent en-3-replaced.png
+browser closed
++ node http.cjs <out>/zh
+HTTP 2027-01-01T13:28:17.756Z zh 57925 same Bearer <token>
+owner POST /api/domain/settings/setServiceApiKey {"payload":{"service":"brave","apiKey":"<value A>"}} 200 {"success":true,"data":null}
+owner POST /api/settings/set-integration [{"integration":"mailbox","config":{"authCode":"<value B>"}}] 200 null
+owner POST /api/domain/settings/getAllServiceKeys {} 200 {"success":true,"data":{"brave":"status-A...","typesafe":"<driver key status>"}}
+second POST /api/domain/settings/getServiceApiKey {"payload":{"service":"brave"}} 200 {"success":false,"error":{"code":"INVALID_ACTION","message":"Unknown action: getServiceApiKey"}}
+second POST /api/settings/get-integration ["mailbox"] 404 {"error":"Unknown channel: settings:get-integration"}
+read bodies count <value A> 0
+read bodies count <value B> 0
+PASS
+exit=0
+stop zh pid 60316
+stop pgid=60316
+curl exit=7
+stop en pid 64345
+stop pgid=64345
+curl exit=7
+headless browsers started from this worktree: 9
+R3 page script
+const W=process.cwd();const {chromium}=require(W+'/node_modules/playwright')
+const assert=require('node:assert/strict'),fs=require('node:fs')
+const [,,lang,out,shots]=process.argv, zh=lang==='zh', st=JSON.parse(fs.readFileSync(out+'/state.json','utf8')), url='http://127.0.0.1:'+st.port
+const values=['seed-one','seed-two'].map(x=>x+'-'+crypto.randomUUID())
+;(async()=>{
+ const b=await chromium.launch({headless:true}), p=await b.newPage({viewport:{width:1440,height:1050},locale:zh?'zh-CN':'en-US'})
+ await p.addInitScript(t=>Object.defineProperty(window,'__CODE_AGENT_TOKEN__',{value:t,writable:false}),st.token)
+ p.setDefaultTimeout(30000)
+ const text=t=>p.getByText(t,{exact:true}).first(), id=t=>p.getByTestId('search-key-'+t+'-brave')
+ const action=a=>p.waitForResponse(r=>r.url().includes('/settings/'+a)&&r.request().method()==='POST')
+ const click=async t=>{await text(t).click();console.log('click',t)}
+ try{
+  console.log(lang,new Date().toISOString(),b.version(),url)
+  let status=action('getAllServiceKeys').catch(()=>null);await p.goto(url)
+  for(let i=0;i<3;i++){
+   await p.locator('[data-chat-input]').first().waitFor()
+   for(const t of zh?['跳过，稍后在设置里配置','关闭']:['Skip for now, set up later in Settings','Close'])if(await text(t).isVisible())await click(t)
+   await p.keyboard.press('Meta+,');console.log('Cmd+,')
+   await click(zh?'模型与能力':'Models & capabilities');await click(zh?'搜索源':'Search sources')
+   const r=await status,data=await r.json();console.log('getAllServiceKeys',r.status(),JSON.stringify(data))
+   const mask=i?values[i-1].slice(0,8)+'...':undefined;assert.equal(data.data.brave,mask)
+   const card=i?id('masked'):id('input');await card.scrollIntoViewIfNeeded();await card.waitFor();if(i)assert.equal(await card.innerText(),mask)
+   const label=i?(zh?'已配密钥':'Key configured'):(zh?'需配密钥':'Needs key')
+   await card.locator('xpath=ancestor::div[.//span[normalize-space(.)="'+label+'"]][1]').waitFor()
+   const body=await p.locator('body').innerText();for(const v of values)assert(!body.includes(v))
+   const name=lang+'-'+(i+1)+'-'+['needed','saved','replaced'][i]+'.png'
+   console.log('PASS visible Brave',label,mask||'','both full values absent',name);await p.screenshot({path:shots+'/'+name})
+   if(i===2)break
+   if(i){await id('change').click();console.log('click',zh?'更换':'Change')}
+   await id('input').fill(values[i]);console.log('fill <value '+(i+1)+'>')
+   const save=action('setServiceApiKey');await id('save').click();const s=await save,res=await s.json()
+   console.log('click',zh?'保存密钥':'Save key','setServiceApiKey',s.status(),JSON.stringify(res));assert(res.success)
+   status=action('getAllServiceKeys').catch(()=>null);await p.reload();console.log('reload')
+  }
+ }catch(e){console.log('FAILED',e.message.slice(0,400));await p.screenshot({path:shots+'/'+lang+'-error.png'});process.exitCode=1}
+ finally{await b.close();console.log('browser closed')}
+})()
+R3 http script
+const fs=require('fs'), assert=require('node:assert/strict')
+const {port,token}=JSON.parse(fs.readFileSync(process.argv[2]+'/state.json','utf8'))
+const key='status-A'+crypto.randomUUID(), code=crypto.randomUUID()
+const clean=s=>s.replaceAll(key,'<value A>').replaceAll(code,'<value B>').replaceAll(token,'<token>')
+async function post(path,payload,page='owner'){
+ const r=await fetch('http://127.0.0.1:'+port+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','User-Agent':page,Authorization:'Bearer '+token},body:JSON.stringify(payload)})
+ const body=await r.text()
+ console.log(page,'POST /api/'+path,clean(JSON.stringify(payload)),r.status,clean(body))
+ return {body,status:r.status}
+}
+async function run(){
+ console.log('HTTP',new Date().toISOString(),'zh',port,'same Bearer <token>')
+ const a=await post('domain/settings/setServiceApiKey',{payload:{service:'brave',apiKey:key}})
+ assert(JSON.parse(a.body).success)
+ const b=await post('settings/set-integration',[{integration:'mailbox',config:{authCode:code}}])
+ assert.equal(b.status,200)
+ const s=await post('domain/settings/getAllServiceKeys',{})
+ assert.equal(JSON.parse(s.body).data.brave,'status-A...')
+ const d=await post('domain/settings/getServiceApiKey',{payload:{service:'brave'}},'second')
+ const l=await post('settings/get-integration',['mailbox'],'second')
+ for(const [label,v] of [['A',key],['B',code]]){
+ const count=(d.body+l.body).split(v).length-1
+ console.log('read bodies count <value '+label+'>', count);assert.equal(count,0)
+ }
+ assert.equal(JSON.parse(d.body).error.code,'INVALID_ACTION')
+ assert.equal(l.status,404);assert.equal(JSON.parse(l.body).error,'Unknown channel: settings:get-integration')
+ console.log('PASS')
+}
+run()

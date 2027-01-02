@@ -1,6 +1,11 @@
 import type { Message } from '../../../../shared/contract';
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
 import { compactModelSummarize } from '../../../context/compactModel';
+import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
+import { getContextInterventionState } from '../../../context/contextInterventionState';
+import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
+import { getConfigService } from '../../../services/core/configService';
+import { applyHistoricalImageBudget, type HistoricalImageBudgetResult } from './imageBudget';
 import type { ContextAssemblyCtx, ContextTranscriptEntry } from './shared';
 import { logger } from './shared';
 import { stripLongcatMarkup } from '../../../../shared/modelMarkupStrip';
@@ -110,6 +115,49 @@ export function buildContextTranscriptEntries(ctx: ContextAssemblyCtx, messages:
   }
 
   return entries;
+}
+
+/** The history as the model would see it before compression, with the user's pins and exclusions applied. */
+export function buildInterventionAdjustedEntries(ctx: ContextAssemblyCtx, messages: Message[]): {
+  entries: ContextTranscriptEntry[];
+  interventions: ContextInterventionSnapshot;
+} {
+  const transcript = ctx.buildContextTranscriptEntries(messages);
+  const interventions = ctx.mapInterventionsToTranscriptEntries(
+    getContextInterventionState().getEffectiveSnapshot(ctx.runtime.sessionId, ctx.runtime.agentId),
+    transcript,
+  );
+  const excludedIds = new Set(interventions.excluded);
+  const entries = applyInterventionsToMessages(
+    transcript.filter((entry) => !excludedIds.has(entry.id)),
+    interventions,
+    transcript,
+  );
+  return { entries, interventions };
+}
+
+function readImageBudgetLocale(): 'zh' | 'en' {
+  try {
+    return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
+  } catch {
+    return 'zh';
+  }
+}
+
+/**
+ * The last two projections of a request: repeated Read results become receipts, then old images over the
+ * provider budget are left out. A size estimate must use it too, or it counts content that is never sent.
+ * It returns copies and has no side effects. Telling the user about omitted images is up to the real request.
+ */
+export function projectRequestEntries(
+  ctx: ContextAssemblyCtx,
+  entries: ContextTranscriptEntry[],
+): HistoricalImageBudgetResult {
+  return applyHistoricalImageBudget(projectReadTranscriptEntries(entries), {
+    modelConfig: ctx.runtime.modelConfig,
+    currentUserMessageId: ctx.runtime.messages.findLast((message) => message.role === 'user')?.id,
+    locale: readImageBudgetLocale(),
+  });
 }
 
 export function mapInterventionsToTranscriptEntries(

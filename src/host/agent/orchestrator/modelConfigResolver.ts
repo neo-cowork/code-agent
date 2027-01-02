@@ -17,7 +17,7 @@ import { createLogger } from '../../services/infra/logger';
 import { resolveConfiguredDefaultProvider } from '../../../shared/modelDefaults';
 
 import { resolveConfiguredProvider } from '../../model/configuredProvider';
-import { getFallbackChainForRequest } from '../../model/modelRouterPolicy';
+import { getFallbackChainForRequest, isFallbackTargetConfigured } from '../../model/modelRouterPolicy';
 import { getProviderHealthMonitor } from '../../model/providerHealthMonitor';
 import type { ModelMessage } from '../loopTypes';
 
@@ -180,7 +180,7 @@ interface AvailableModelCandidate {
 /**
  * Pick one usable fallback model locally without sending any network probe.
  * Reuses PROVIDER_FALLBACK_CHAIN via getFallbackChainForRequest; checks API key,
- * provider health, per-run exhausted memory, and optional capabilities.
+ * custom-provider registration, provider health, per-run exhausted memory, and optional capabilities.
  */
 export function pickAvailableModel(input: {
   currentProvider: ModelProvider;
@@ -207,6 +207,7 @@ export function pickAvailableModel(input: {
     if (provider === input.currentProvider) continue;
     if (exhausted?.has(provider)) continue;
     if (healthMonitor.getHealth(candidate.provider)?.status === 'unavailable') continue;
+    if (!isFallbackTargetConfigured(candidate.provider, providerSettings?.providers)) continue;
     if (!input.configService.getApiKey(provider)) continue;
 
     if (input.requiredCapabilities?.vision || input.requiredCapabilities?.tool) {

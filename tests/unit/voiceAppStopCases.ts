@@ -1,4 +1,8 @@
 import { expect, it, onTestFinished, vi, type Mock } from 'vitest';
+import {
+  VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS,
+  VOICE_NARRATION_RETRY_BASE_MS,
+} from '../../src/shared/constants/voice';
 import type { EventEmitter } from 'events';
 import type { VoiceEvent, VoiceTransport } from '../../src/shared/contract/voice';
 import type { AgentEvent } from '../../src/shared/contract/agent';
@@ -25,6 +29,9 @@ const zh = '请打开计算器，我想自己算一下这个月一共花了多�
 const opened = '计算器已经打开了。我就停在这里。';
 const neutral = '好的，我就停在这里。';
 const english = "Calculator is already open. I'll stop here.";
+const exact = (line: string) => line === english || line === 'I stopped there.'
+  ? `[BACKEND] Say exactly “${line}” with nothing before or after it. Ask no question.`
+  : `[BACKEND] 请逐字照读「${line}」，前后不要加任何内容，不要提问。`;
 const cases = [
   ['parallel-implicit', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['parallel-next', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
@@ -45,6 +52,63 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
   onEvent: (event: VoiceEvent) => void;
   onToolCall: NonNullable<Parameters<VoiceTransport['connect']>[0]['onToolCall']>;
 }>, grant: (name: string) => void) {
+  it('retries the exact app stop tuple once before a single silent caption', async () => {
+    grant('Calculator');
+    h.launch = name => ({ success: true, output: name });
+    onTestFinished(() => { h.launch = null; });
+    const { onEvent, ws } = await start();
+    const candidateId = 'retry-stop';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', candidateId, text: 'Open Calculator', done: false });
+    await vi.advanceTimersByTimeAsync(500);
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 500 });
+    onEvent({ type: 'user.transcript', candidateId, text: 'Open Calculator, actually, stop.', done: true });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const work = h.logs.find(l => l.msg === 'voice early first step dispatched')?.data?.workItemId;
+    const narrationId = work + ':early-stop';
+    const tuple = [exact(english), narrationId, english];
+    const reject = () => onEvent({ type: 'injection.rejected', narrationId, reason: 'exact_mismatch', message: 'rewrite' });
+    const captions = () => ws.sent.filter(e => e.type === 'assistant.transcript');
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple]);
+    reject();
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_RETRY_BASE_MS);
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple, tuple]);
+    expect(captions()).toEqual([]);
+    reject();
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS * 2);
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple, tuple]);
+    expect(captions()).toEqual([{ type: 'assistant.transcript', text: english, done: true }]);
+    expect(h.toolCalls).toHaveLength(1);
+  });
+
+  it('misheard final after TextEdit returns confirmed open to XML cancel', async () => {
+    grant('TextEdit');
+    const windows = ['Finder'];
+    h.launch = name => {
+      windows.push(name);
+      return { success: true, output: name };
+    };
+    onTestFinished(() => { h.launch = null; });
+    const { onEvent, onToolCall } = await start();
+    const candidateId = 'misheard';
+    const responseId = 'misheard-response';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', candidateId, text: '请打开文本编辑。', done: false });
+    await vi.advanceTimersByTimeAsync(500);
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 500 });
+    onEvent({ type: 'user.transcript', candidateId, text: '请打开文本编辑。等等，先别别打。', done: true });
+    await vi.advanceTimersByTimeAsync(100);
+    onEvent({ type: 'response.created', responseId });
+    const result = await onToolCall({
+      callId: 'xml-fallback-misheard-response-1', responseId, name: 'cancel_task', origin: 'xml_fallback', arguments: '{}',
+    });
+    expect(result).toBe('文本编辑已经打开了。我就停在这里。');
+    expect(h.cancelIds).toEqual([]);
+    expect(windows).toEqual(['Finder', 'TextEdit']);
+    expect(h.toolCalls).toMatchObject([{ toolName: 'mcp__cua-driver__launch_app', params: { name: 'TextEdit' } }]);
+  });
+
   it.each(cases)('app correction through relay %s', async (id, prefix, suffix, app, title, expected) => {
     process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP = '1';
     const noLaunch = id === 'pending' || id === 'denied';
@@ -140,7 +204,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       console.info(JSON.stringify({ id, tools: tools(), stops: h.cancelIds, relay, windows }));
       expect(tools()).toEqual([]);
       expect(h.cancelIds).toEqual([]);
-      expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(expected), work + ':early-stop', expected]]);
       expect(relay[0][0]).not.toContain('不打开了');
     }
     if (parallel) {
@@ -158,7 +222,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       const explicit = id === 'parallel-explicit';
       const reply = id === 'parallel-implicit' ? await cancel(responseId) : undefined;
       onEvent({ type: 'response.done', responseId });
-      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(opened), work + ':early-stop', opened]]);
       playback(relay[0][1]);
       expect(h.logs.some(l => l.msg === 'narration delivery confirmed'
         && l.data?.workItemId === work + ':early-stop' && l.data.reason === 'playback')).toBe(true);
@@ -189,7 +253,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       expect(h.toolCalls).toMatchObject([{ toolName: 'mcp__cua-driver__launch_app', params: { name: app } }]);
       expect(windows).toEqual(['Finder', app]);
       expect(windows).toEqual(atCorrection);
-      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(opened), work + ':early-stop', opened]]);
       return;
     }
     const ack = expected ? playback(relay[0]?.[1]) : undefined;
@@ -229,7 +293,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     expect(windows).toEqual(noLaunch || id === 'failed' ? before : ['Finder', app]);
     if (openedCheck) expect(atCorrection).toEqual(windows);
     if (!expected) return expect(relay).toEqual([]);
-    expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
+    expect(relay).toEqual([[exact(expected), work + ':early-stop', expected]]);
     expect(confirmed?.data).toMatchObject({ workItemId: ack?.narrationId, reason: 'playback' });
     expect(late).toBe(expected);
   });

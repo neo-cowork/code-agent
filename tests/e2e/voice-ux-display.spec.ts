@@ -42,13 +42,27 @@ async function authToken(page: Page): Promise<string> {
   return token!;
 }
 
+async function ensureVoiceLiveCapabilityInstalled(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const api = (window as unknown as {
+      electronAPI?: { invoke: (channel: string, ...args: unknown[]) => Promise<unknown> };
+    }).electronAPI;
+    if (!api) throw new Error('window.electronAPI unavailable');
+    await api.invoke('capability-state:install', 'builtin.voice-live');
+  });
+}
+
 async function openSettings(page: Page) {
   const dialog = page.getByTestId('settings-panel');
   if (!(await dialog.isVisible().catch(() => false))) {
-    await page.getByRole('button', { name: '用户菜单' }).click();
-    await dialog.waitFor({ state: 'visible', timeout: 1_000 }).catch(() => {});
+    await page.keyboard.press('ControlOrMeta+Comma');
+    await dialog.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
     if (!(await dialog.isVisible().catch(() => false))) {
-      await page.getByRole('button', { name: '设置', exact: true }).click();
+      const userMenu = page.getByRole('button', { name: '用户菜单' });
+      if (await userMenu.isVisible().catch(() => false)) {
+        await userMenu.click();
+        await page.getByRole('button', { name: '设置', exact: true }).click();
+      }
     }
   }
   await expect(dialog).toBeVisible({ timeout: 10_000 });
@@ -178,6 +192,7 @@ test('字幕、任务标题、模型、音色和费用空态都说人话', async
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'voice-ux-chat.png'), fullPage: false });
 
   await dismissFirstRunDialogs(page);
+  await ensureVoiceLiveCapabilityInstalled(page);
   const settings = await openSettings(page);
   await settings.getByRole('button', { name: '语音模型', exact: true }).click();
   const voiceList = settings.getByTestId('voice-model-voice-list');
@@ -185,7 +200,12 @@ test('字幕、任务标题、模型、音色和费用空态都说人话', async
   await expect(voiceList).toContainText('Ethan· 普通话·明亮朝气');
   await expect(voiceList).toContainText('Serena· 女声·温柔');
   await expect(voiceList.getByText('试听')).toHaveCount(3);
-  await expect(settings.getByTestId('voice-live-key-masked')).toBeVisible();
+  const keyInput = settings.getByTestId('voice-live-key-input');
+  if (await keyInput.isVisible().catch(() => false)) {
+    await keyInput.fill('sk-e2e-invalid-test-key');
+    await settings.getByTestId('voice-live-key-save').click();
+  }
+  await expect(settings.getByTestId('voice-live-key-masked')).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'voice-ux-settings.png'), fullPage: false });
 
   await page.keyboard.press('Escape');

@@ -14,18 +14,28 @@ import type { MessageAttachment } from '@shared/contract';
 import type { ConversationEnvelopeContext } from '@shared/contract/conversationEnvelope';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
+import { STARTUP_TIMEOUTS } from '@shared/constants';
+import type { SelectedElementInfo } from '@shared/livePreview/protocol';
+import { generateMessageId } from '@shared/utils/id';
 import ipcService from '../services/ipcService';
 import { useAppStore } from './appStore';
+import { useComposerStore } from './composerStore';
 import { useSessionStore } from './sessionStore';
+import { useWorkbenchFocusStore } from './workbenchFocusStore';
 import { languages } from '../i18n';
 import { toast } from '../hooks/useToast';
+import { isChatSendAccepted, type ChatSendDelivery } from '../utils/chatSendState';
+import { createLogger } from '../utils/logger';
+import { isSecondaryPageActive } from '../utils/secondaryPageActive';
+
+const logger = createLogger('MessageActionStore');
 
 /**
  * ADR-040：定点反馈要把结构化锚点和文本一起送出，所以发送口带 context。
  * 锚点走 envelope.context（host 补 revision 后落 message metadata），文本仍走 content——
  * 两者内容一致但用途不同：文本给模型读，锚点给写前 guard 对账。
  */
-type SendContext = Pick<ConversationEnvelopeContext, 'localityAnchor'> & {
+export type SendContext = Pick<ConversationEnvelopeContext, 'localityAnchor' | 'livePreviewSelection'> & {
   /** 重试时把原消息的附件一起带回去——只带文本等于让用户丢文件（ai-review #1694 第四轮）。 */
   attachments?: MessageAttachment[];
   /**
@@ -41,8 +51,16 @@ type RestoreComposerDraft = {
   clientMessageId?: string;
 };
 
-type SendFn = (content: string, context?: SendContext) => void | Promise<void>;
+type SendFn = (content: string, context?: SendContext) => void | Promise<ChatSendDelivery | void>;
 type RestoreComposerFn = (draft: RestoreComposerDraft) => void;
+
+/** 实时预览里还没送达的反馈。放 store 不放组件：跳去源码、让出聊天列都会卸载预览框。 */
+interface PreviewFeedback {
+  text: string;
+  sending: boolean;
+  /** 最近一次提交的那条消息。原样重发沿用它的编号，宿主据此和离线重放、失败卡去重。 */
+  submitted?: { clientMessageId: string; sessionId: string | null; content: string; target: string };
+}
 
 interface MessageActionState {
   /** Registered send function (set by ChatView) */
@@ -60,8 +78,26 @@ interface MessageActionState {
   ) => void;
   /** Unregister on unmount */
   unregister: () => void;
-  /** Send a plain prompt through the registered chat sender. */
-  sendPrompt: (content: string, context?: SendContext) => Promise<void>;
+  /**
+   * Send a plain prompt through the registered chat sender. Brings the chat back first when the
+   * workbench has taken its place. Never throws: anything but a 'failed' outcome means accepted.
+   */
+  sendPrompt: (content: string, context?: SendContext) => Promise<ChatSendDelivery>;
+
+  /** Unsent Live Preview feedback by preview tab id. */
+  previewFeedback: Record<string, PreviewFeedback>;
+  setPreviewFeedbackText: (tabId: string, text: string) => void;
+  /** Send a tab's feedback once, about the element selected right now. Keeps the text unless it was accepted. */
+  submitPreviewFeedback: (tabId: string) => Promise<void>;
+  /** Selection each undelivered message was written about, by clientMessageId. A retry must not pick up a newer one. */
+  undeliveredSelections: Record<string, SelectedElementInfo>;
+  /** Record how a send ended, whichever entry sent it. */
+  settleSend: (clientMessageId: string, delivery: ChatSendDelivery, selection?: SelectedElementInfo | null) => void;
+  /** Merge what the caller pinned to this message into the composer context. */
+  resolveSendContext: (
+    composer: ConversationEnvelopeContext | undefined,
+    context: SendContext | undefined,
+  ) => ConversationEnvelopeContext | undefined;
 
   /** Regenerate an assistant message: re-send the preceding user message (a user message id re-sends that question itself). Returns true if a send was dispatched. */
   regenerateMessage: (messageId: string) => boolean;
@@ -85,10 +121,72 @@ function isResendableQuestion(message: Message): boolean {
   return message.role === 'user' && !message.isMeta && Boolean(message.content?.trim() || message.attachments?.length);
 }
 
+/**
+ * 右栏会占掉聊天的位置（专注模式，或窄窗里展开的右栏），ChatView 随之卸载，发送口也没了。
+ * 把位置还给聊天，返回撤销动作。窄窗不走 setWorkbenchCollapsed：那会记成用户自己收起的。
+ */
+function uncoverChat(): () => void {
+  const { workbenchFocused, setWorkbenchFocused } = useWorkbenchFocusStore.getState();
+  if (workbenchFocused) {
+    setWorkbenchFocused(false);
+    return () => setWorkbenchFocused(true);
+  }
+  const app = useAppStore.getState();
+  if (app.workbenchCollapsed || isSecondaryPageActive(app)) return () => {};
+  useAppStore.setState({ workbenchCollapsed: true });
+  return () => useAppStore.setState({ workbenchCollapsed: false });
+}
+
+/** 等 ChatView 挂上发送口。订阅到就走，时限只兜「一直没挂上」。 */
+function waitForSender(): Promise<boolean> {
+  if (useMessageActionStore.getState()._send) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(ready);
+    };
+    const timer = setTimeout(() => finish(false), STARTUP_TIMEOUTS.RENDERER_WINDOW_READY);
+    const unsubscribe = useMessageActionStore.subscribe((state) => {
+      if (state._send) finish(true);
+    });
+  });
+}
+
+/** 反馈说的是哪个元素。列表项共用一行源码，所以连文字一起认；布局位置会自己变，不算。 */
+const feedbackTarget = (selection: SelectedElementInfo | null): string => (
+  selection ? JSON.stringify([selection.location.file, selection.location.line, selection.location.column, selection.text]) : ''
+);
+
+// 和失败气泡（failedSendOutbox）一样落盘：断线恢复会整页重载再自动补发，只留内存的话那一次就不知道要改哪个元素。
+const UNDELIVERED_SELECTIONS_KEY = 'neo-undelivered-selections';
+/** 一直没重发的失败消息没有别的清理时机，只留最近这么多条。 */
+const MAX_UNDELIVERED_SELECTIONS = 50;
+
+function readUndeliveredSelections(): Record<string, SelectedElementInfo> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(UNDELIVERED_SELECTIONS_KEY) ?? '{}');
+    return saved && typeof saved === 'object' ? { ...saved } : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeUndeliveredSelections(selections: Record<string, SelectedElementInfo>): void {
+  try {
+    if (Object.keys(selections).length) localStorage.setItem(UNDELIVERED_SELECTIONS_KEY, JSON.stringify(selections));
+    else localStorage.removeItem(UNDELIVERED_SELECTIONS_KEY);
+  } catch {
+    logger.warn('Undelivered selections not saved, kept in memory only');
+  }
+}
+
 export const useMessageActionStore = create<MessageActionState>((set, get) => ({
   _send: null,
   _getMessages: null,
   _restoreComposer: null,
+  previewFeedback: {},
+  undeliveredSelections: readUndeliveredSelections(),
 
   register: (send, getMessages, restoreComposer) => set({
     _send: send,
@@ -98,9 +196,85 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
   unregister: () => set({ _send: null, _getMessages: null, _restoreComposer: null }),
 
   sendPrompt: async (content: string, context?: SendContext) => {
+    const refuse = (reason: string, error?: unknown): ChatSendDelivery => {
+      logger.warn('Prompt not sent', { reason, error: error instanceof Error ? error.name : undefined });
+      toast.error(languages[useAppStore.getState().language].turnCard.sendFailed);
+      return { outcome: 'failed' };
+    };
+    if (!get()._send) {
+      const sessionId = useSessionStore.getState().currentSessionId;
+      const coverAgain = uncoverChat();
+      if (!await waitForSender()) {
+        coverAgain();
+        return refuse('sender_unavailable');
+      }
+      if (useSessionStore.getState().currentSessionId !== sessionId) return refuse('session_changed');
+    }
     const { _send } = get();
-    if (!_send) return;
-    await _send(content, context);
+    if (!_send) return refuse('sender_unavailable');
+    try {
+      return (await _send(content, context)) ?? { outcome: 'sent' };
+    } catch (error) {
+      return refuse('sender_threw', error);
+    }
+  },
+
+  setPreviewFeedbackText: (tabId, text) => set(({ previewFeedback }) => ({
+    previewFeedback: { ...previewFeedback, [tabId]: { ...previewFeedback[tabId], sending: previewFeedback[tabId]?.sending ?? false, text } },
+  })),
+
+  submitPreviewFeedback: async (tabId) => {
+    const draft = get().previewFeedback[tabId];
+    const content = draft?.text.trim();
+    if (!draft || !content || draft.sending) return;
+    const sessionId = useSessionStore.getState().currentSessionId;
+    // 现在就取选区：等聊天挂回来的工夫里，当前页签和选中元素都可能变。
+    const livePreviewSelection = useComposerStore.getState().buildContext()?.livePreviewSelection ?? null;
+    const target = feedbackTarget(livePreviewSelection);
+    // 只有原样重发才是同一条。改了字或换了元素还沿用旧编号，会被在途的旧重试顶替掉；旧的那条留在聊天里自己重试。
+    const last = draft.submitted;
+    const clientMessageId = last?.sessionId === sessionId && last.content === content && last.target === target
+      ? last.clientMessageId
+      : generateMessageId();
+    set(({ previewFeedback }) => ({
+      previewFeedback: { ...previewFeedback, [tabId]: { text: draft.text, sending: true, submitted: { clientMessageId, sessionId, content, target } } },
+    }));
+    const delivery = await get().sendPrompt(content, { clientMessageId, livePreviewSelection });
+    get().settleSend(clientMessageId, delivery, livePreviewSelection);
+  },
+
+  settleSend: (clientMessageId, delivery, selection) => {
+    const accepted = isChatSendAccepted(delivery);
+    const { [clientMessageId]: known, ...others } = get().undeliveredSelections;
+    const keep = !accepted && selection;
+    if (known || keep) {
+      const undeliveredSelections = Object.fromEntries(
+        Object.entries(keep ? { ...others, [clientMessageId]: selection } : others).slice(-MAX_UNDELIVERED_SELECTIONS),
+      );
+      set({ undeliveredSelections });
+      writeUndeliveredSelections(undeliveredSelections);
+    }
+    set(({ previewFeedback }) => ({
+      previewFeedback: Object.fromEntries(Object.entries(previewFeedback).flatMap(([tabId, draft]) => {
+        if (draft.submitted?.clientMessageId !== clientMessageId) return [[tabId, draft]];
+        if (!accepted) return [[tabId, { ...draft, sending: false }]];
+        return draft.text.trim() === draft.submitted.content ? [] : [[tabId, { text: draft.text, sending: false }]];
+      })),
+    }));
+  },
+
+  resolveSendContext: (composer, context) => {
+    const { livePreviewSelection: current, ...rest } = composer ?? {};
+    const retryId = context?.clientMessageId;
+    const pinned = context?.livePreviewSelection !== undefined
+      ? context.livePreviewSelection
+      : retryId ? get().undeliveredSelections[retryId] : current;
+    const resolved: ConversationEnvelopeContext = {
+      ...rest,
+      ...(pinned ? { livePreviewSelection: pinned } : {}),
+      ...(context?.localityAnchor ? { localityAnchor: context.localityAnchor } : {}),
+    };
+    return Object.keys(resolved).length > 0 ? resolved : undefined;
   },
 
   regenerateMessage: (messageId: string) => {
