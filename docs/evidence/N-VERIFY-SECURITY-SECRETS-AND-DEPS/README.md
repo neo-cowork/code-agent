@@ -1,5 +1,72 @@
 # N-VERIFY-SECURITY-SECRETS-AND-DEPS
 
+## 最终复验 R3
+
+基线 `bc78d19e0dc0a2e4e84a2ac80e2886f1dc273cbd`（合并提交 `f37989ae8d` 带入的 `origin/main`），实测代码 `f686e46ed411bc7356cddc64e17319091fcf693a`，Darwin arm64，Node 24。本节取代下文 R2 的测试、审计、页面和变异结果。六张 PNG 已换成本提交的新图，旧图在 `4c2cc153ce` 可查。
+
+|条款|结果|文件与行|
+|---|---|---|
+|①a/b|6 文件 89/89，退出 0。替换后只用新值、两个旧读口拒绝、非管理员三项拒绝|settings-tests.txt:884–1160，用例 989、1005–1008|
+|①c|两值先存后探，旧读口分别 INVALID_ACTION 与 404，两值命中 0 次|settings-live.txt:346–357|
+|①d|中英文各一实例，未配、保存、更换三态，两次保存均 200，重载后状态与页面一致|settings-live.txt:297–346，脚本 365–432，zh/en-1..3 PNG|
+|②a|空缓存 `npm ci` 退出 0。生产审计全 0。全量 high 0、critical 0，仍有 31 中 9 低，默认退出 1|deps-graph.txt:164–181，版本与 SDK 搜索 deps-runtime.txt:160–258|
+|②b|12 文件 87/87，退出 0|deps-tests.txt:871–1021|
+|②c|onnxruntime-node 1.31.1 真实推理 0.04426267743110657|deps-runtime.txt:250–253|
+|③|见下。安全与相邻 29 文件 754/754，安装文件相关脚本测试 7 文件 123/123|修复后全文 mutation.txt:2245–3895（9 文件 1077/1077，含附件流程 889 条），修复前失败步骤 3896–5233 与完整日志 ci-*.txt.xz，摘录 914–1073，deps-tests.txt:1022–1058|
+|④|三个题定变异红 2、2、1。三个新增变异红 1、9、1。从备份恢复后 170/170|mutation.txt:1074–2132|
+
+### R2 的 CI 为什么红，怎么修
+
+CI 53103346560（`4c2cc153ce`）有 7 个任务失败，四个原因都来自全量依赖升级。升级不能撤：四个包的旧版都有 high 或 critical 公告。
+
+- **unzipper 0.12.5** 的总入口引用未安装的 `@aws-sdk/client-s3`，所有包含 ExcelJS 的宿主打包都失败。ExcelJS 只用 `Parse`，由 `packages/internal/exceljs-unzipper` 只导出它。
+- **SheetJS 0.20.3** 改走 ESM 入口，不带代码页表，也不自带文件读写。前者是用户可见的退化：旧版 `.xls` 的 GBK 中文会变成乱码，CI 没有用例覆盖。宿主两个读取入口现在共用 `loadXlsx` 补上代码页。测试夹具改用 buffer 写文件。
+- **shell-quote 1.12.0** 把 `<>`、`>|`、`&>` 等合并成一个操作符，并自行解码 `$'…'`。不适配时 `$$'rm'` 会被认成 `rm`，`3<>f` 的写入目标会丢失。`commandParse.ts` 拆回原来的部分，并隔开 `$` 与自加的引号。约 250 万条随机命令对比新旧解析器，抽出 400 条两者不同的字面命令交给真实 bash 判定，旧版对 0 条，新版对 400 条（mutation.txt:2133–2244）。其余差异含展开或语法错误，未逐条判定。
+- **zod 4.6.7** 把 `anyOf [string, null]` 写成 `type: ["string","null"]`，含义相同，用 `--write` 重新生成事件 schema。
+
+`tests/unit/runtime/localDependencyAdapters.test.ts` 覆盖两个本地适配包，也是依赖门要求的真实消费方。
+
+### 归档处理
+
+新增日志只做了这些改动：家目录改为 `~`、系统临时根改为 `<tmp>`、合成值和访问令牌改为标签、实跑工具自带密钥的 8 位状态改为 `<driver key status>`、去掉颜色码和行尾空格、回车写成 `\r`。mutation.txt:914–1073 是便于查阅的摘录，其中随机目录名已归一。全文在 2245–5233：修复后运行的每一行，以及 7 个失败任务中每个失败步骤的命令、完整失败段、失败与跳过计数和退出码，另去掉了每行的任务名前缀。7 份 CI 完整日志（共 197 MB）逐字节压缩为 `ci-<job>.txt.xz`（6.5 MB），没有任何改动，解压后的 sha256 与 mutation.txt 对应段首记录的一致，用 `xz -dc <文件>` 查看。入库前扫描过凭据、邮箱和家目录，只有测试用的假值。选段之外还有同一打包错误的早先输出，例如 `ci-164441591496.txt.xz` 第 115147 行（07:01:10.6244899Z）和 `ci-164441591628.txt.xz` 第 180953 行（07:02:38.9365812Z），以完整日志为准。`git diff --stat f686e46ed4 HEAD` 只含本目录。未重跑 Whisper，未验真机，未构建 Docker 镜像。
+
+## 最终复验 R2
+
+基线 `b680df65f82239e9b0f1f491e816e5ff0b735e58`，实测代码 `ee5bfa518fe8bd27c87091f8fca4d6da578d466e`。以下结果取代下文返工首轮的安装、测试和审计结果。旧页面、旧变异和下载例外仍按原运行归档。
+
+- **② 全量 high 0、critical 0**。RECHECK 2027-01-01T06:50:04Z，deps-graph.txt:109–143。生产全部为 0。全量仍有 9 低、31 中，默认退出 1，另以 high 为失败阈值退出 0。两次全量计数相同。144–163 为安装版本、共享树原有 npm ls 报错和 SDK 范围搜索无匹配。无共享树写入。
+- **③ 红转绿**。在 b2dca0812c 增加 A3 反例，mutation.txt:755–896 记录 A1:B3 只有 A3:B3 有值时，预览缺少 rangeStart，CSV 错报第 1 行。B3 对照通过。移除提前返回后，settings-tests.txt:757–758 证明 A3 和 B3 均通过。预览起点分别为 (2,0)、(2,1)，文本都标第 3 行。断言见 tests/unit/ipc/settings.domain.ipc.test.ts:111–137。
+- **冷安装**。mutation.txt:897–913 记录强制改写全部来源时 SheetJS 的 404。两份云端安装配置现在只改写 registry.npmmirror.com。两份 Dockerfile 在安装前复制本地依赖和 .npmrc。install-links=true 让 npm 打包安装本地依赖，锁文件具有真实版本。以两份 Dockerfile 的安装输入在空缓存实测，再用独立临时检出运行 `npm ci --cache <empty> --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=registry.npmmirror.com --no-audit --fetch-retries=1 --fetch-timeout=30000`，退出 0。未构建 Docker 镜像。deps-runtime.txt:99–159 记录干净树 npm ls、全部直接依赖版本核对、HTML/XML、Excel、PPTX、实际 VAD 推理，退出 0。VAD 输出 0.04426267743110657。
+- **①、②、③、⑤**。并行 settings 与 deps 06:50:35Z，settings-tests.txt:601–874（88/88，短值 790–792，替换、拒绝 828–831、863），deps-tests.txt:509–657（87/87）。adjacent 06:50:50Z，deps-tests.txt:658–870（137/137）。三个命令均退出 0，0 失败或跳过。输入和逐例结果在每段开头及正文，证据档位沿用下表。④ 见原 M。
+- `git diff --stat ee5bfa518f HEAD` 只含本目录。CI 待核。旧报告中的安装命令仅记录当时运行，不用于新环境。
+
+## 返工复验 ② 全量依赖
+
+本轮从 `origin/main` 的 `b680df65f82239e9b0f1f491e816e5ff0b735e58` 开始，实测 `95d66c0c85c34f008366e08ac6b3bfd811c20672`（Node 24.22.3、npm 11.19.1、Darwin arm64）。运行 ID 为 RECHECK 2027-01-01T06:35:30Z。**包含开发依赖的审计从高危 43、严重 6 降到两项均 0**。保留旧报告及其当时的范围说明，旧报告的统计只适用于旧提交。
+
+|检查及档位|输入与预期|实测及原始行|
+|---|---|---|
+|②a static-contract|完整锁文件，含 dev，要求 high 和 critical 均为 0|deps-graph.txt:50–56 基线与新锁指纹，81–84 全量审计退出 1，低 9、中 31、高 0、严重 0。85–88 同一全量树加 `--audit-level=high` 退出 0，计数相同|
+|②a static-contract|生产依赖单独检查，三版本不变，指定范围内 SDK 无匹配|deps-graph.txt:57–80 退出 0，所有级别 0。89–91 为声明、锁定、共享树实装，107–108 搜索退出 1。deps-runtime.txt:39–88 干净安装与 npm ls 均退出 0，75–76、83 为 1.31.1、0.6.1、0.35.6|
+|①a/b hermetic-protocol|两个已删除读口、替换后宿主使用新值、非管理员拒绝、1/8/9 字符|settings-tests.txt:308–580，运行 settings 06:35:52Z，496–498、534–537、569，6 文件 87 通过，0 失败或跳过，退出 0|
+|②b hermetic-protocol + real-runtime|图像与语音 12 文件，替身范围同旧报告|deps-tests.txt:147–295，运行 deps 06:35:52Z，87 通过，0 失败或跳过，退出 0。与 settings 并行，命令在各自第 2 行|
+|③ real-runtime + hermetic-protocol|HTML/XML 选择器、工作簿往返、PNG 嵌入 PPTX、B3 偏移和中间空行|deps-runtime.txt:90 与 deps-tests.txt:296–508，运行 adjacent 06:36:04Z，9 文件 137 通过，0 失败或跳过，退出 0。偏移前后见 settings-tests.txt:464、deps-tests.txt:495|
+|②c、⑤ real-runtime|同 deps-runtime.txt:2–25 推理脚本，要求有限值|deps-runtime.txt:97–98 真实 onnxruntime-node 1.31.1，静音输出 0.04426267743110657，退出 0|
+
+### 失败、修正与复跑
+
+共享树的 `npm ls sharp onnxruntime-node adm-zip --all` 报 ELSPROBLEMS（deps-graph.txt:92–106）。未向该链接安装。独立临时检出执行 `npm ci --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit --fetch-retries=1 --fetch-timeout=30000`、`npm ls domutils-modern sharp onnxruntime-node adm-zip xlsx domutils parse5 image-size unzipper --all`、`bash scripts/rebuild-native-system.sh`。清理临时检出后保留日志。审计均使用 npm 官方 registry，完整命令见 deps-graph.txt。
+
+- 仅在原版本范围内自动修复仍有 13 个高危。定向更新锁文件，SheetJS 改用带完整性校验的上游 0.20.3，更新 parse5、ExcelJS 的 unzipper 与 PPTX 的 image-size。
+- 直接覆盖 domutils 为 4.1.2 使 Cheerio 选择器在 `b46ef9c6b3` 抛出 `adapter.isTag is not a function`（mutation.txt:489–556）。本地依赖 @neo/cheerio-domutils 按 3.2.2 接口提供 domhandler 的 isTag，实际实现为 npm:domutils@4.1.2（deps-runtime.txt:67）。验证 HTML、XML 的 `p > b` 提取文本均为 ok。
+- 中间试验有 109 通过、1 失败（mutation.txt:557–754）。SheetJS 0.20.3 把 B3:C3 前的缺省单元格计入 A1:C3。预览和文本共用的 sheetRowsWithRealNumbers 去掉前缘缺省格并同步坐标，保留显式空串与内部空行。新增测试强制 !ref 为 A1:C3，同时断言预览列 B/C 和文本行号 3。没有修改已有断言。
+
+### 范围与复核
+
+本轮复用判官已确认的 ①c/d、③ 旧短值红绿、④ 变异及 ⑤ 页面原件，均绑定下文旧提交。未重拍页面，未重跑旧变异、Whisper 或原生设备。未发送模型请求。旧结果不算作本轮的新运行。CI 待核。新增日志仅将家目录改为 ~、系统随机用户临时根改为 <tmp>，全量审计按要求仅列计数和包名。证据提交用 `git diff --stat 95d66c0c85 HEAD` 核对，范围仅本目录。用 `shasum -a 256 -c sha256.txt` 复核。
+
+## 上轮归档（保留原始基线与结果）
+
 基线 `origin/main` 为 `3ebb299f0bf6044cf6f9550d723f0e2618df8f5e`。本次 fetch 后新建分支。被测代码为 `022d008faa70ccc9d9e86a55a8518741f7f0af94`，Node v24.22.3，Linux x64。下表所有运行绑定此提交，只有修复前 P 使用基线加边界测试。运行 ID 为各文件首部的字母加 UTC 时间，P 用 mutation.txt:1 和 125。原件目录为 `docs/evidence/N-VERIFY-SECURITY-SECRETS-AND-DEPS/`。构建 B 的指纹见 settings-live.txt:17–18。
 
 ## 验收条件对照

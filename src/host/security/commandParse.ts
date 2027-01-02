@@ -65,6 +65,32 @@ function isOperator(entry: ShellEntry): entry is ShellOperator {
   return typeof entry === 'object' && entry !== null && 'op' in entry;
 }
 
+/**
+ * shell-quote 1.11+ (the release that closes GHSA-pqg4-j6r4-53mv) reports these as one operator;
+ * earlier releases reported the parts. Everything below reads the parts: an unsplit `<>` or `&>`
+ * would be an unknown operator, and the file it writes would never reach the path policy.
+ * The heredoc `-` of `<<-` only strips tabs from the body, so it has no part of its own.
+ */
+const OPERATOR_PARTS: Readonly<Record<string, readonly string[]>> = {
+  '<<': ['<', '<'],
+  '<<-': ['<', '<'],
+  '<>': ['<', '>'],
+  '>|': ['>', '|'],
+  '>(': ['>', '('],
+  '&>': ['&', '>'],
+  '&>>': ['&', '>>'],
+  ';&': [';', '&'],
+  ';;&': [';;', '&'],
+};
+
+function shellEntries(line: string): ShellEntry[] {
+  return (parse(line, (key) => `\${${key}}`) as ShellEntry[]).flatMap((entry) => (
+    isOperator(entry) && Object.hasOwn(OPERATOR_PARTS, entry.op)
+      ? OPERATOR_PARTS[entry.op].map((op) => ({ op }))
+      : [entry]
+  ));
+}
+
 function entryWord(entry: ShellEntry): { word: string; uncertain: boolean } | null {
   if (typeof entry === 'string') return { word: entry, uncertain: /[$`*?{}]/.test(entry) };
   if (isOperator(entry) && entry.op === 'glob' && 'pattern' in entry) {
@@ -158,6 +184,11 @@ function shellLines(command: string): string[] {
   };
   const lines: string[] = [];
   let result = '';
+  // Our own quote must not land right behind a `$`: shell-quote 1.11+ would read the pair as an
+  // ANSI-C opener and drop the `$`, so `$$'ls'` (the program `<pid>ls`) would pass for `ls`.
+  const appendLiteral = (text: string): void => {
+    result += `${result.endsWith('$') ? '""' : ''}'${text.replaceAll("'", "'\\''")}'`;
+  };
   let quoteMode: 'plain' | 'single' | 'double' = 'plain';
   let inComment = false;
   let atWordStart = true;
@@ -189,7 +220,7 @@ function shellLines(command: string): string[] {
       // to bash but separators to shell-quote (and would make a following `#` look like a comment,
       // hiding `; ./cleanup`). A backslash does not help — shell-quote drops it and still splits — so
       // wrap the byte in single quotes: `a'\u00a0'b` is the same word `a\u00a0b` to bash.
-      result += `'${character}'`;
+      appendLiteral(character);
       atWordStart = false;
       continue;
     }
@@ -211,7 +242,7 @@ function shellLines(command: string): string[] {
       if (quoteMode === 'plain' && escapedNext !== undefined && /\s/.test(escapedNext) && !/[ \t\n]/.test(escapedNext)) {
         // `\<U+00A0>` is that byte to bash; shell-quote would drop the backslash and split on it, so
         // it takes the same quoting path as the unescaped form (round 22).
-        result += `'${escapedNext}'`;
+        appendLiteral(escapedNext);
         index += 1;
         atWordStart = false;
         continue;
@@ -245,7 +276,7 @@ function shellLines(command: string): string[] {
       while (end < command.length && command[end] !== "'") end += command[end] === '\\' ? 2 : 1;
       const decoded = end < command.length ? decodeAnsiCQuotedBody(command.slice(index + 2, end)) : null;
       if (decoded && !decoded.failureReason) {
-        result += `'${decoded.text.replaceAll("'", "'\\''")}'`;
+        appendLiteral(decoded.text);
         index = end;
         atWordStart = false;
         continue;
@@ -315,7 +346,7 @@ function optionCommandIndex(
 function parseEnvSplitWords(value: string): { words: string[]; failed?: string } {
   let entries: ShellEntry[];
   try {
-    entries = parse(shellLines(value).join('\n'), (key) => `\${${key}}`) as ShellEntry[];
+    entries = shellEntries(shellLines(value).join('\n'));
   } catch (error) {
     return { words: [], failed: error instanceof Error ? error.message : String(error) };
   }
@@ -713,7 +744,7 @@ function parseEntries(command: string): {
     // comments end at the line boundary too. Quoted newlines stay inside a word.
     entries = shellLines(command).flatMap((line, index) => [
       ...(index > 0 ? [{ op: '\n' }] : []),
-      ...parse(line, (key) => `\${${key}}`) as ShellEntry[],
+      ...shellEntries(line),
     ]);
   } catch (error) {
     return {
@@ -1036,7 +1067,7 @@ export function parseShellCommand(command: string): ParsedShellCommand {
 export function lenientCommandWords(command: string): string[] {
   try {
     return shellLines(command)
-      .flatMap((line) => parse(line, (key) => `\${${key}}`) as ShellEntry[])
+      .flatMap(shellEntries)
       .flatMap((entry) => {
         if (typeof entry === 'string') return [entry];
         if (!isOperator(entry)) return [];

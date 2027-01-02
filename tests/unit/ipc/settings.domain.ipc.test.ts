@@ -2,8 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import type { AppSettings } from '../../../src/shared/contract';
 
-// settings.ipc.ts 的 SETTINGS / WINDOW domain dispatch 覆盖（文档解析 handler 是外部
-// 工具壳，低价值不测）。重点：admin 门控（admin-only action 拦截 + 非 admin 读取脱敏
+// settings.ipc.ts 的 SETTINGS / WINDOW domain dispatch 覆盖。重点：admin 门控（admin-only action 拦截 + 非 admin 读取脱敏
 // sanitizeSettingsForUser）、testApiKey 各 provider/错误分支、service key 掩码、budget
 // payload 归一化。mock adminGuard/secureStorage/budgetService/providerIconAssets/fetch/platform。
 
@@ -107,6 +106,57 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it.each([
+  { first: 'A3', ref: 'A1:B3', values: ['Fee', 1200], headers: ['A', 'B'], column: 0 },
+  { first: 'B3', ref: 'A1:C3', values: [undefined, 'Fee', 1200], headers: ['B', 'C'], column: 1 },
+])('keeps preview and text aligned when a workbook declares A1 but starts at $first', async ({ ref, values, headers, column }) => {
+  const xlsx = await import('xlsx');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'settings-offset-'));
+  try {
+    const file = join(dir, 'offset.xlsx');
+    const book = xlsx.utils.book_new();
+    const sheet = xlsx.utils.aoa_to_sheet([[], [], values]);
+    sheet['!ref'] = ref;
+    xlsx.utils.book_append_sheet(book, sheet, 'Data');
+    await writeFile(file, xlsx.write(book, { type: 'buffer', bookType: 'xlsx' }));
+    const extract = (channel: string) => (handlers.get(channel) as unknown as
+      (event: null, path: string) => Promise<unknown>)(null, file);
+    await expect.soft(extract('extract-excel-json')).resolves.toMatchObject({
+      sheets: [{ headers, rows: [['Fee', 1200]], rangeStart: { row: 2, column } }],
+    });
+    await expect.soft(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('3,Fee,1200') });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('decodes GBK text from a legacy .xls in both the prompt text and the preview', async () => {
+  const xlsx = await import('xlsx');
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'settings-gbk-'));
+  try {
+    const file = join(dir, 'legacy.xls');
+    const book = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([['ABCD', 'Cost'], ['x', 1200]]), 'Data');
+    const bytes: Buffer = xlsx.write(book, { type: 'buffer', bookType: 'biff5' });
+    // SheetJS cannot write codepage 936. Put the GBK bytes of 项目 and the codepage into the real file.
+    bytes.set([0xcf, 0xee, 0xc4, 0xbf], bytes.indexOf('ABCD', 0, 'latin1'));
+    bytes.writeUInt16LE(936, bytes.indexOf(Buffer.from([0x42, 0, 2, 0])) + 4);
+    await writeFile(file, bytes);
+    const extract = (channel: string) => (handlers.get(channel) as unknown as
+      (event: null, path: string) => Promise<unknown>)(null, file);
+    await expect.soft(extract('extract-excel-text')).resolves.toMatchObject({ text: expect.stringContaining('项目,Cost') });
+    await expect.soft(extract('extract-excel-json')).resolves.toMatchObject({ sheets: [{ headers: ['项目', 'Cost'] }] });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe('admin 门控', () => {
