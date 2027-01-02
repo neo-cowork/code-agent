@@ -84,8 +84,8 @@ describe('预算暂存队列落盘与重启补发', () => {
     const [digest] = restarted.getRecentNotifications();
     expect(digest).toMatchObject({ type: 'digest', title: '4 more notifications', sessionIds });
     expect(digest.body.length).toBeLessThanOrEqual(320);
-    const [header, ...rows] = digest.body.split('\n');
-    expect(header).toBe('4 notifications:');
+    const rows = digest.body.split('\n');
+    expect(rows).toHaveLength(4);
     expect(rows.map(row => row.slice(-6))).toEqual(names.map(name => `·${name}`));
   });
 
@@ -113,8 +113,8 @@ describe('预算暂存队列落盘与重启补发', () => {
     vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
     const [, digest] = service.getRecentNotifications();
     const [header, ...rows] = digest.body.split('\n');
-    expect(header).toBe('2 notifications (2 more not shown):');
-    expect(rows).toEqual(names.slice(0, 2).map(name => `Task completed - ${name}`));
+    expect(header).toBe('1 notifications (3 more not shown):');
+    expect(rows).toEqual(['Task completed - Weekly Weekly Weekly…']);
     expect(digest.sessionIds).toEqual(names);
   });
 

@@ -116,7 +116,8 @@ describe('notification budget one-hour replay', () => {
     expect(ordinary).toHaveLength(5);
     expect(entries.filter((entry) => entry.type === 'digest')).toHaveLength(4);
     expect(entries[1]).toMatchObject({ type: 'digest', title: '另有 4 条通知' });
-    expect(entries[1]?.body).toContain('共 4 条通知');
+    expect(entries[1]?.body.split('\n')).toHaveLength(4);
+    expect(entries[1]?.body).toContain('任务完成 - role-b task 1');
     expect(entries[1]?.body).toContain('任务完成 - role-c task 2');
     expect(entries[1]?.body).toContain('任务完成 - cron-a task 3');
     expect(entries[1]?.body).toContain('任务完成 - cron-b task 4');
