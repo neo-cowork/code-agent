@@ -1304,4 +1304,27 @@ describe('user declined background through settleForegroundToolDenial', () => {
     expect(nonExecDeps.injected.join('\n')).toContain('calling delegate_task with the original objective');
     expect(assistantTexts(nonExecCtx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
   });
+
+  it('leaves dispatching to the model in a background-result wake turn, whose prompt is host text', async () => {
+    const wake = '后台任务 删除草稿 已完成，结果摘要：草稿已删除。\n该后台任务已经结束，不要再对用户说它仍在后台运行或等待后台通知。';
+    const ctx = prepare(wrapWithTurnSystemContext(['<background_task_hidden_wake>'], wake), {
+      sessionId: 'continuation-wake',
+      allowedToolNames: ['Read', 'delegate_task'],
+      messages: [
+        { id: 'u-1', role: 'user', content: '删掉草稿，然后把纪要整理成 summary.md', timestamp: 1 },
+        { id: 'w-1', role: 'user', content: wake, isMeta: true, timestamp: 2, metadata: { relayedInput: { source: 'background-wake', taskId: 't-1' } } },
+      ] as Message[],
+    });
+    const deps = buildDeps(ctx);
+    expect(await settleForegroundToolDenial({
+      ctx: ctx as unknown as RuntimeContext,
+      contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('continue');
+    expect(getSessionCommandCenter().list(ctx.sessionId)).toHaveLength(0);
+    expect(deps.injected.join('\n')).toContain('calling delegate_task with the original objective');
+  });
 });

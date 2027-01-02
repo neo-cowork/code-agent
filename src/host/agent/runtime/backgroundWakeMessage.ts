@@ -1,3 +1,4 @@
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { RuntimeContext } from './runtimeContext';
 
 // 后台任务终态唤醒消息的识别：宿主注入的隐藏用户消息，正文是子任务结果，不是用户自己的请求。
@@ -32,8 +33,9 @@ export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
 const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(完成|失败)，结果摘要：/u;
 const IDLE_WAKE_AUTOMATION_PREFIX = 'background-subagent:';
 
+/** Also recognizes the run prompt, which carries the wake text inside turnSystemContext scaffolding. */
 export function parseForegroundWakeOutcome(content: string): 'completed' | 'failed' | null {
-  const match = FOREGROUND_WAKE_PROMPT_RE.exec(content);
+  const match = FOREGROUND_WAKE_PROMPT_RE.exec(extractUserRequest(content));
   if (!match) return null;
   return match[1] === '失败' ? 'failed' : 'completed';
 }

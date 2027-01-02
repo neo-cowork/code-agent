@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTask, getTask, clearTasks } from '../../../../src/host/services/planning/taskStore';
@@ -187,6 +187,7 @@ describe('draft deletion through foreground denial and delegate admission', () =
   let request: string;
   beforeEach(() => {
     vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+    vi.stubEnv('CODE_AGENT_JEV_ROUTER', '0');
     dir = mkdtempSync(join(tmpdir(), 'draft-'));
     target = join(dir, 'temp-draft.txt');
     writeFileSync(target, 'draft');
@@ -207,6 +208,27 @@ describe('draft deletion through foreground denial and delegate admission', () =
       },
     });
   }
+
+  it.each([
+    ['zh', CHINESE_REQUEST, '删除草稿'],
+    ['en', ENGLISH_REQUEST, 'Delete draft'],
+  ])('scopes the original %s wording and vetoes a summary-only completion', async (language, prompt, shortName) => {
+    settings.ui.language = language;
+    vi.stubEnv('HOME', dir);
+    mkdirSync(join(dir, 'Desktop'));
+    const file = join(dir, 'Desktop', 'temp-draft.txt');
+    writeFileSync(file, 'original');
+    const task = await taskFromHandoff(prompt, ['Check file'], 'ls -la ~/Desktop');
+    expect.soft(task.pendingDraftPath).toBe(file);
+    expect.soft(task.shortName).toBe(shortName);
+    expect.soft(delegatedPlanText(task.prompt)).toContain(file);
+    expect.soft(delegatedPlanText(task.prompt)).not.toMatch(/meeting-notes|summary/);
+    const summary = join(dir, 'summary.md');
+    writeFileSync(summary, 'notes');
+    finish(task.id, summary);
+    expect(getSessionCommandCenter().list(task.sessionId)[0]).toMatchObject({ status: 'failed', leftoverPaths: [file] });
+    expect(readFileSync(file, 'utf8')).toBe('original');
+  });
 
   it('scopes a probe-first draft deletion handoff', async () => {
     const task = await taskFromHandoff(request, ['Check file'], `ls -la "${target}"`);
