@@ -21,6 +21,7 @@ const CONTRACT_FILE = path.resolve('src/shared/contract/permission.ts');
 const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   demoSend: 'Only delivered for forced, outside-turn browser_action.demo_send approvals. The command probe must drop it.',
   calendarApprovalSnapshotFields: 'reaches WritebackFields.tsx via rawArgs for editable calendar tools',
+  calendarApprovalOriginal: 'reaches WritebackFields.tsx and PermissionCard.tsx via rawArgs for calendar_update_event',
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',

@@ -15,7 +15,7 @@ const REDACTED = '***REDACTED***';
 /** Card facts only the host may fill in. A model that passes one of these names must not get its text onto the card. */
 const HOST_ONLY_DETAILS: ReadonlySet<string> = new Set<keyof PermissionRequest['details']>([
   'pathDisplay', 'pathDisplays', 'connectorAccess', 'connectorWriteTarget', 'localConnector',
-  'calendarBatchReadScopes', 'calendarApprovalSnapshotFields', 'userRequest', 'scheduledTaskName', 'triggeredByAgentMessage',
+  'calendarBatchReadScopes', 'calendarApprovalSnapshotFields', 'calendarApprovalOriginal', 'userRequest', 'scheduledTaskName', 'triggeredByAgentMessage',
   'folderGrant', 'browserSessionGrant', 'sandbox', 'commandSecurityFlags', 'affectedFileCount', 'sensitiveStep',
   'demoSend', 'screenshotSend', 'preview',
 ]);

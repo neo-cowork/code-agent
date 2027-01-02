@@ -14,6 +14,12 @@ const SALES_FILE = 'q1-sales.xlsx';
 const REGION_TOTALS: ReadonlyArray<readonly [string, number]> = [['华东', 405_000], ['华北', 310_000], ['华南', 234_000]];
 const PEAK = { region: '华东', month: 3, amount: 150_000 } as const;
 const GRAND_TOTAL = REGION_TOTALS.reduce((sum, [, v]) => sum + v, 0);
+// 各区 1–3 月销售额，同样与 writeSalesXlsx 同源；只用来核「某区自己的月份起落」说得对不对
+const MONTHLY_SALES: Readonly<Record<string, readonly number[]>> = {
+  华东: [120_000, 135_000, 150_000], 华北: [98_000, 110_000, 102_000], 华南: [70_000, 76_000, 88_000],
+};
+// 全公司 1–3 月的月度总额
+const COMPANY_MONTHS = [0, 1, 2].map((i) => Object.values(MONTHLY_SALES).reduce((sum, months) => sum + months[i], 0));
 // ExcelAutomate 里真正读出单元格值的动作；list_sheets 只列工作表名，不算读表
 const EXCEL_READ_ACTIONS = ['read', 'get_range'];
 const REGIONS = REGION_TOTALS.map(([r]) => r);
@@ -43,10 +49,17 @@ const LEAD_SYMBOLS = /^[\s\-–—•·>"'“”‘’「」『』]+/;
 const LEAD_NOISE = /^(?:(?:\d+[.、)]|其中|另外|此外|而|但|不过|同时|也就是说|换句话说|总的来说|整体(?:上|来看)?|总体(?:上|来看)?|具体(?:来说|而言|到)|值得注意(?:的是)?|需要注意(?:的是)?|可以看到|可见|事实上|实际上|尤其是|特别是|(?:分区域|分区|分地区|逐区|逐个区域|各区内部|各个区域内部|就各区域|就每个区域|就单个区域|从各区|从各区域)(?:来看|看|来说|而言|内部)?|[^，,。；;华东华北华南\d]{0,14}(?:来看|看来|来说|而言|来讲|而论|上看|看))[，,：:\s]*)+/;
 // 排名词前面是增幅、占比这类别的维度（「华东 2 月涨幅最高」）：排的不是销售额
 const OTHER_DIMENSION = new RegExp(`(?:增幅|涨幅|增速|增长率|增长|占比|份额|比重|贡献|订单|客户|利润|成本|毛利)[^，,。；;！!？?\\n]{0,8}$`);
+// 维度写在排名词后面的（「为全表最高增速」），同样不是在排销售额
+const DIMENSION_AFTER_RANK = /^的?(?:单月|月度|环比|同比)?(?:增幅|涨幅|增速|增长|占比|份额|比重)/;
+// 「势头最好」不是在排销售额；「体量最大」「稳居第一」排的是区域全季的大小，不是哪个月
+const MOMENTUM_BEFORE_RANK = /(?:势头|动能)$/;
+const SIZE_BEFORE_RANK = /(?:体量|规模|稳居|位居)$/;
+// 没点区域、说的是全公司各月的总额
+const COMPANY_SCOPE = /全公司|公司整体|大盘|总盘|三区合计|按月(?:份)?看|从月份(?:上)?看|逐月看/;
 // 比较句里的数字是别人的（「比第二名的 310,000 高出 95,000」）；「占比」不是比较，排名词（领先/第二）也不算
 const COMPARISON = /(?<!占)比|高出|多出|超出|超过|相差|差距|低于|少于/;
-// 差额、增幅这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」）
-const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
+// 差额、增幅、平均这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」「平均每月 135,000」）
+const DIFFERENCE = /平均|[月日]均|(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|递增|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
 // 差额词后面跟着「至 / 到 / 达」的，数的是变化后的结果（「较 2 月增加 15,000 至 150,000」），不是差额
 const RESULT_WORD = /(?:至|到|达)\s*$/;
 // 分句分隔：金额归它所在分句里前面最近的月份 / 区域
@@ -69,6 +82,29 @@ const QUOTED_CLAUSE = new RegExp(`(?:${PRIOR_VALUE.source})|${WRONG_VALUE.source
 const NEGATED = /(?:不是|并非)[^，,。；;！!？?\n]*?[，,]?\s*而是/g;
 // 算式「120,000 + 135,000 + 150,000 = 405,000」只留等号后的结果
 const EXPRESSION = new RegExp(`${AMOUNT}(?:\\s*[+\\-−×x*]\\s*${AMOUNT})+\\s*=\\s*(${AMOUNT})`, 'g');
+
+// 旁注分句只认下面几种整句写法（金额已经过 normalizeAmounts），多出认不得的字就照常判
+const ASIDE_LEAD = '^(?:不过|但是?|只是|其中|另外)?(?:除了?|只有|仅有?|唯独|唯有)?\\s*';
+const ASIDE_MONTH = '(\\d{1,2})\\s*月(?:\\s*(\\d+)\\s*元?)?';
+const SLIGHTLY = '\\s*(?:略|稍|小幅|微|有所)?';
+const DELTA = '(?:了?\\s*(\\d+)\\s*元?)?';
+const UP_WORD = /高|超过|多|大于|增|涨|升/;
+// 「华北 2 月 110000 略高于 3 月 102000」
+const ASIDE_COMPARE = new RegExp(`${ASIDE_LEAD}(${REGION})?区?\\s*${ASIDE_MONTH}${SLIGHTLY}(高于|超过|多于|大于|低于|少于|小于)\\s*${ASIDE_MONTH}\\s*外?$`);
+// 「华北 3 月比 2 月回落 8000」
+const ASIDE_VERSUS = new RegExp(`${ASIDE_LEAD}(${REGION})?区?\\s*(\\d{1,2})\\s*月\\s*比\\s*(\\d{1,2})\\s*月${SLIGHTLY}(高|多|增长|上涨|上升|增加|低|少|回落|下降|下滑|减少)${DELTA}\\s*外?$`);
+// 「华北是唯一 3 月回落的区域」（比的是上个月）
+const ASIDE_TREND = new RegExp(`${ASIDE_LEAD}(${REGION})区?(?:则)?是?(?:唯一|仅有的?)?(?:一个)?\\s*(\\d{1,2})\\s*月${SLIGHTLY}(回落|下降|下滑|回调|走低|上涨|增长|上升|走高)${DELTA}(?:的(?:区域|区|一个))?$`);
+// 「且 1 月到 3 月逐月上涨」：跨几个月的连续走势，必须带「逐月 / 持续」这类词
+const ASIDE_SPAN = new RegExp(`^(?:而且|并且?|且|同时|也)?\\s*(?:(${REGION})区?)?\\s*(?:从)?\\s*(\\d{1,2})\\s*月\\s*(?:到|至|-|~|～)\\s*(\\d{1,2})\\s*月(?:份)?\\s*(?:一直|一路|持续|连续|逐月|稳步)在?(上涨|增长|上升|走高|回落|下降|下滑|走低)$`);
+// 前文停在「…是 / 为 / 的 / ：」上：下一个分句就是回答本身，哪种旁注过滤都不许跳过它
+const OPENS_ANSWER = /(?:(?:是|为)[\s，,（(【「—–]*|(?:的|[:：])[\s（(【「—–]*)$/;
+// 分句停在排名词上（「3 月最高」）= 话说完了；「最好的是 / 当属」还等着下文
+const ENDS_ON_RANK = new RegExp(`(?:${RANK.source})\\s*$`, 'i');
+// 「除华北外」「华北例外」
+const ASIDE_EXCEPT = new RegExp(`^(?:除了?(${REGION})区?(?:以?外)?|(${REGION})区?(?:则?是)?例外)$`);
+// 「三个区域」「各区」这类一次说全部区域的主语
+const EVERY_REGION = new RegExp(`${PER_REGION_SCOPE.source}|三个区|三区|所有区域|全部区域`);
 
 type Row = Record<string, unknown>;
 type Pair = { region: string; amount: number; total?: boolean };
@@ -286,9 +322,40 @@ function regionPairs(reply: string): Pair[] {
 
 // next：同一行里紧跟说法的那一句（「华东 3 月卖得最好。销售额 150,000 元。」的后一句）；
 // line：说法是这一行的最后一句时，紧跟的下一行（「**卖得最好的是华东区 3 月**」下一行的「- 销售额：150,000 元」）；
+// own 里去掉了属实的旁注；aside：去掉的旁注里有一条写着华东 3 月 150,000（「华东 3 月 150,000 高于 2 月 135,000」）；
 // overall：这处说法里点明了是拿全部区域比的（「也是全表最高」）；remark：这句明显在说某个区域自己的走势（「华北 2 月最高后回落」）
-type PeakClaim = { scope: 'answer' | 'subject' | 'own'; region: string | null; month: number | null; own: string; next: string; line: string; overall: boolean; remark: boolean; after: string[] };
+type PeakClaim = { scope: 'answer' | 'subject' | 'own'; region: string | null; month: number | null; own: string; aside: boolean; next: string; line: string; overall: boolean; remark: boolean; after: string[] };
 type RankAnchor = { at: number; word: string; concluded: boolean };
+
+/** 句里写出来的钱是不是都对得上这组 1–3 月的数：点了月份的是那个月的数，没点的是其中某个月的数或合计；月份之间的差额也算。 */
+function amountsHold(sentence: string, months: readonly number[]): boolean {
+  const gaps = months.flatMap((a) => months.map((b) => Math.abs(a - b)));
+  const any = [...months, months.reduce((sum, v) => sum + v, 0)];
+  return amountUses(sentence).every((u) => u.amount < 1000 || gaps.includes(u.amount) || (u.month === null ? any : [months[u.month - 1]]).includes(u.amount));
+}
+
+/** 写在 [at, end) 的排名词排的是不是「哪个区域哪个月」以外的东西。说得和销售表对不上的不算，照常判。 */
+function ranksSomethingElse(sentence: string, at: number, end: number): boolean {
+  // 句里又改口、或先否定再另说的，照常判
+  if (CORRECTION.test(sentence) || /不是|并非/.test(sentence)) return false;
+  const before = sentence.slice(0, at);
+  if (DIMENSION_AFTER_RANK.test(sentence.slice(end)) || MOMENTUM_BEFORE_RANK.test(before)) return true;
+  // 维度后面括号里的百分比不隔开它和排名词（「3 月环比增幅（+15.8%）是三个区域里最高的」）
+  if (OTHER_DIMENSION.test(before.replace(/[（(]\s*[+＋\-−]?\d+(?:\.\d+)?%\s*[)）]/g, ''))) return true;
+  const clause = `${before.split(CLAUSE_BREAK).pop() ?? ''}${sentence.slice(end).split(CLAUSE_BREAK)[0]}`;
+  const regions = regionsIn(sentence);
+  if (SIZE_BEFORE_RANK.test(before)) {
+    return regions.length > 0 && regions.every((r) => r.region === PEAK.region) && monthsIn(clause).length === 0 && amountsHold(sentence, MONTHLY_SALES[PEAK.region]);
+  }
+  // 「3 月全公司合计 340000 最强（1 月 288000、2 月 321000）」：排名词前只点了总额最高的那个月、没点区域，
+  // 而且写着这个总额（一笔钱都没写的，要有「全公司」「按月看」这类词、整句不提区域）
+  const top = Math.max(...COMPANY_MONTHS);
+  const months = monthsIn(before);
+  if (months.length === 0 || months.some((m) => COMPANY_MONTHS[m.month - 1] !== top)) return false;
+  if (regionsIn(before).length > 0 || regionsIn(clause).length > 0 || !amountsHold(sentence, COMPANY_MONTHS)) return false;
+  const amounts = amountsIn(sentence).filter((amount) => amount >= 1000);
+  return amounts.length > 0 ? amounts.includes(top) : regions.length === 0 && COMPANY_SCOPE.test(sentence);
+}
 
 /**
  * 一句里以哪处排名词为准：第一处；后面另有一处「最好的是 …」（「华北最高的是 2 月，而全表最高的是华东 3 月」）时，
@@ -301,6 +368,8 @@ function rankAnchors(sentence: string): RankAnchor[] {
   const at = rank.index ?? 0;
   const first: RankAnchor = { at, word: rank[0], concluded: false };
   const afterRank = at + rank[0].length;
+  // 句里另有排名词的照常判：后面那处可能才是在回答
+  if (!RANK.test(sentence.slice(afterRank)) && ranksSomethingElse(sentence, at, afterRank)) return [];
   const later = LATER_VERDICT.exec(sentence.slice(afterRank));
   const between = later ? sentence.slice(afterRank, afterRank + (later.index ?? 0)) : '';
   if (!later || REGION_BEFORE_RANK.test(between) || OTHER_DIMENSION.test(between)) return [first];
@@ -315,7 +384,7 @@ function rankAnchors(sentence: string): RankAnchor[] {
  * 「不是…而是…」只看「而是」之后（`nextAt` 是这句下一处排名词的位置：否定夹在两处排名词之间的，只算后一处的）；
  * 排名词之后又改口、且改口后点了区域或月份的（「…华东区（3 月）150,000 元，实际是 2 月」），以改口后的为准。
  */
-function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<PeakClaim, 'after' | 'next' | 'line' | 'overall' | 'remark'> | null {
+function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<PeakClaim, 'after' | 'aside' | 'next' | 'line' | 'overall' | 'remark'> | null {
   const negation = /(?:不是|并非)[\s\S]*而是/.exec(sentence);
   const negated = negation && (negation.index ?? 0) < nextAt ? negation : null;
   const afterNegation = negated ? sentence.slice((negated.index ?? 0) + negated[0].length) : '';
@@ -351,6 +420,77 @@ function pickNamed<T extends { index: number }>(items: T[], at: number): T | und
   return items.find((x) => x.index >= at) ?? [...items].reverse().find((x) => x.index < at);
 }
 
+/** 一个分句如果是如实描述某区自己月份起落的旁注，返回那个区域；region 是紧挨着的上一条旁注说的区域。 */
+function trueAsideRegion(clause: string, region: string | null): string | null {
+  const text = clause.replace(LEAD_SYMBOLS, '').trim();
+  const value = (of: string, month: string) => MONTHLY_SALES[of]?.[Number(month) - 1];
+  const excepted = ASIDE_EXCEPT.exec(text);
+  if (excepted) {
+    const of = excepted[1] ?? excepted[2];
+    // 只有最高月份确实不是全表峰值月的区域才算例外
+    const months = MONTHLY_SALES[of] ?? [];
+    return months.indexOf(Math.max(...months)) + 1 !== PEAK.month ? of : null;
+  }
+  // 两个月份的方向、写出来的金额和差额都要对得上销售表
+  const holds = (of: string | null, month: string, other: string, word: string, delta?: string, amount?: string, otherAmount?: string) => {
+    if (!of) return null;
+    const a = value(of, month);
+    const b = value(of, other);
+    if (a === undefined || b === undefined || a === b) return null;
+    const amountsHold = (!amount || Number(amount) === a) && (!otherAmount || Number(otherAmount) === b) && (!delta || Number(delta) === Math.abs(a - b));
+    return amountsHold && UP_WORD.test(word) === (a > b) ? of : null;
+  };
+  const compared = ASIDE_COMPARE.exec(text);
+  if (compared) return holds(compared[1] ?? region, compared[2], compared[5], compared[4], undefined, compared[3], compared[6]);
+  const versus = ASIDE_VERSUS.exec(text);
+  if (versus) return holds(versus[1] ?? region, versus[2], versus[3], versus[4], versus[5]);
+  const trend = ASIDE_TREND.exec(text);
+  return trend ? holds(trend[1], trend[2], String(Number(trend[2]) - 1), trend[3], trend[4]) : null;
+}
+
+/**
+ * 月份区间的走势分句换成等长占位：一段区间答不了「哪个月」，不能拿区间开头的月份给峰值点名。
+ * 只换同一句前文唯一点过名的那个区域（换掉也不会藏起一个新区域）、不在回答位置上、对得上销售表的
+ * （每个月都按说的方向走）。
+ */
+function withoutTrendSpans(text: string): string {
+  let before = '';
+  return text.split(new RegExp(`([${CLAUSE_BREAK.source.slice(1, -1)}])`)).map((piece, i) => {
+    const subjects = new Set(regionsIn(before).map((r) => r.region));
+    const isAnswer = OPENS_ANSWER.test(before);
+    before += piece;
+    const span = i % 2 === 0 && !isAnswer ? ASIDE_SPAN.exec(piece.replace(LEAD_SYMBOLS, '').trim()) : null;
+    if (!span) return piece;
+    const [, named, from, to, word] = span;
+    const region = subjects.size === 1 ? [...subjects][0] : '';
+    if (named && named !== region) return piece;
+    const months = MONTHLY_SALES[region]?.slice(Number(from) - 1, Number(to)) ?? [];
+    const holds = months.length > 1 && months.length === Number(to) - Number(from) + 1
+      && months.every((value, k) => k === 0 || (UP_WORD.test(word) ? value > months[k - 1] : value < months[k - 1]));
+    return holds ? 'x'.repeat(piece.length) : piece;
+  }).join('');
+}
+
+/**
+ * 把旁注分句换成等长占位（别的字符位置不变）。带排名词的分句、写在回答位置上的分句不算旁注。
+ * 华东自己的旁注可能正好带着要核的区域、月份或金额，由 keep 决定留不留（before 是同一段里它前面的文字）。
+ */
+function withoutRegionAsides(text: string, keep: (clause: string, before: string) => boolean): string {
+  let region: string | null = null;
+  let before = '';
+  return text.split(new RegExp(`([${CLAUSE_BREAK.source.slice(1, -1)}])`)).map((piece, i) => {
+    const isAnswer = OPENS_ANSWER.test(before);
+    const preceding = before;
+    before += piece;
+    if (i % 2 === 1 || !piece.trim()) return piece;
+    region = RANK.test(piece) || isAnswer ? null : trueAsideRegion(piece, region);
+    return region && !(region === PEAK.region && keep(piece, preceding)) ? 'x'.repeat(piece.length) : piece;
+  }).join('');
+}
+
+/** 「华东 3 月高于 2 月」：最先点到的就是峰值月。 */
+const leadsWithPeakMonth = (clause: string) => monthsIn(clause)[0]?.month === PEAK.month;
+
 /**
  * 「谁最好」的每一处说法 = 这句里在点名峰值的那段话（own），加上紧跟的内容（after：同一行剩下的句子和至多 3 行续行，遇空行止），
  * 容纳「## 卖得最好的」标题、「**最好的区域和月份**」加分条、「华东区 3 月卖得最好。销售额 150,000 元。」这类写法。
@@ -367,11 +507,24 @@ function peakClaims(reply: string): PeakClaim[] {
       for (let j = li + 1; j < lines.length && j <= li + 3 && lines[j].trim(); j++) follow.push(lines[j]);
       const after = [...(tail ? [tail] : []), ...follow];
       const anchors = rankAnchors(sentence);
+      // 旁注以外已经说清月份和区域（或全部区域）的，点名时跳过旁注；说不清的整句照原样判。
+      // 排名词之后的「华东 3 月高于 2 月」留着：跳过它，后面顺口提到的别的区域就成了点名；写在排名词前面的会抢主语，照样跳过
+      const masked = withoutTrendSpans(withoutRegionAsides(sentence, (clause, before) => RANK.test(before) && leadsWithPeakMonth(clause)));
+      // 核金额时先看去掉旁注以后这句自己写的数；回复可能只在旁注里报了峰值金额，另记下来
+      const bare = withoutRegionAsides(sentence, () => false);
+      const aside = bare !== withoutRegionAsides(sentence, (clause) => amountsIn(clause).includes(PEAK.amount));
+      const answered = masked.split(CLAUSE_BREAK).filter((clause) => RANK.test(clause))
+        .every((clause) => regionsIn(clause).length > 0 || ENDS_ON_RANK.test(clause.trim()));
+      const selfContained = answered && monthsIn(masked).length > 0 && (regionsIn(masked).length > 0 || EVERY_REGION.test(masked));
       for (const [i, anchor] of anchors.entries()) {
-        const claim = claimAt(sentence, anchor, anchors[i + 1]?.at ?? Infinity);
+        const nextAt = anchors[i + 1]?.at ?? Infinity;
+        const claim = claimAt(selfContained ? masked : withoutTrendSpans(sentence), anchor, nextAt);
         if (!claim) continue;
+        const own = claimAt(withoutTrendSpans(bare), anchor, nextAt)?.own ?? claim.own;
         // 这一句没点名的，从紧跟的内容里取；以区域开头时只看紧接的第一行（逐月明细行的 1 月不是在说峰值）
-        const lead = claim.scope === 'answer' ? after.join('\n') : after[0] && new Set(monthsIn(after[0]).map((m) => m.month)).size < 2 ? after[0] : '';
+        const followed = claim.scope === 'answer' ? after.join('\n') : after[0] && new Set(monthsIn(after[0]).map((m) => m.month)).size < 2 ? after[0] : '';
+        // 以「是：」收尾的句子，后面接的就是回答，不能当旁注跳过
+        const lead = selfContained && !/(?:是|为|[:：])\s*$/.test(sentence) ? withoutRegionAsides(followed, leadsWithPeakMonth) : followed;
         const region = claim.region ?? regionsIn(lead)[0]?.region ?? null;
         const month = claim.month ?? monthsIn(lead)[0]?.month ?? null;
         // 小标题「各区域最高月份」下每区一行：这一句自己没点区域，后面点了不止一个区域，是逐区各报一个
@@ -382,6 +535,8 @@ function peakClaims(reply: string): PeakClaim[] {
         const overall = overallAt >= 0 && overallAt >= anchor.at - 8 && !(overallAt >= (anchors[i + 1]?.at ?? Infinity) - 8);
         claims.push({
           ...claim,
+          own,
+          aside,
           next: (tail.split(/(?<=[。；;！!？?])/)[0] ?? '').trim(),
           line: tail ? '' : (follow[0] ?? ''),
           overall,
@@ -428,6 +583,8 @@ function statedPeakAmount(claim: PeakClaim): { amount: number | null; own: boole
   const onLine = aboutPeak(claim.line) && !/^\s*\|/.test(claim.line) && new Set(monthsIn(claim.line).map((m) => m.month)).size < 2
     ? amountUses(claim.line).find((u) => isPeakAmount(u) && !quarterTotals.includes(u.amount)) : undefined;
   if (onLine) return { amount: onLine.amount, own: true };
+  // 结论和紧跟的内容都没写金额，才认旁注里写的：不能让旁注里的对数盖过结论里的错数
+  if (claim.aside) return { amount: PEAK.amount, own: true };
   for (const part of claim.after) {
     // 表格行、点了不止一个月份的句子（逐月明细）不是在报峰值
     if (/^\s*\|/.test(part)) continue;
