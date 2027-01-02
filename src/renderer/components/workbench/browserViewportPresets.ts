@@ -25,7 +25,7 @@ export function resolvePresetViewportPlan(
   devicePixelRatio: number,
 ): StageFollowPlan | null {
   const def = BROWSER_VIEWPORT_PRESETS.find((item) => item.id === presetId);
-  if (!def || !def.viewport) {
+  if (!def?.viewport) {
     return stageSize ? resolveStageFollowPlan(stageSize, devicePixelRatio) : null;
   }
   return {

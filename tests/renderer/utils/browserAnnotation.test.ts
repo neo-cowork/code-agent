@@ -6,7 +6,6 @@ import {
   buildBrowserAreaAnnotationMessageText,
   buildBrowserElementAnnotationMessageText,
   buildBrowserStructuredAnnotationCapture,
-  buildBrowserStyleDiffText,
 } from '../../../src/renderer/utils/browserAnnotation';
 
 describe('browserAnnotation 附件构造（N3）', () => {
@@ -80,7 +79,6 @@ describe('browserAnnotation 附件构造（N3）', () => {
       { selector: '[data-testid="cta-btn"]', property: 'backgroundColor' as const, before: 'rgb(14, 165, 233)', after: '#10b981' },
       { selector: '[data-testid="cta-btn"]', property: 'textContent' as const, before: 'Start now', after: 'Get started' },
     ];
-    expect(buildBrowserStyleDiffText(styleDiffs, 'en')).toContain('backgroundColor: "rgb(14, 165, 233)" -> "#10b981"');
 
     const msg = buildBrowserElementAnnotationMessageText({
       element,
@@ -94,6 +92,7 @@ describe('browserAnnotation 附件构造（N3）', () => {
     expect(msg).toContain('[data-testid="cta-btn"]');
     expect(msg).toContain('<HeroCtaButton />');
     expect(msg).toContain('HeroCtaButton < HeroSection');
+    expect(msg).toContain('backgroundColor: "rgb(14, 165, 233)" -> "#10b981"');
     expect(msg).toContain('textContent: "Start now" -> "Get started"');
     expect(msg).toContain('Apply this green CTA style in source code');
 

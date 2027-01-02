@@ -1,9 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  clampScreencastQuality,
   DEFAULT_PAGE_SCREENCAST_OPTIONS,
-  resolveAdaptiveScreencastIntervalMs,
   startPageScreencast,
 } from '../../../../../src/host/services/infra/browser/pageScreencast';
 
@@ -115,53 +113,29 @@ describe('pageScreencast adaptive pacing and Retina quality clamping', () => {
     expect(DEFAULT_PAGE_SCREENCAST_OPTIONS.idleMinIntervalMs).toBeGreaterThan(DEFAULT_PAGE_SCREENCAST_OPTIONS.minIntervalMs);
   });
 
-  it('clamps Retina capture quality to [80, 88] and standard bounds to [50, 92]', () => {
-    expect(clampScreencastQuality(72, 1920, 1080)).toBe(80);
-    expect(clampScreencastQuality(95, 2560, 1440)).toBe(88);
-    expect(clampScreencastQuality(84, 1600, 900)).toBe(84);
-    expect(clampScreencastQuality(30, 1024, 640)).toBe(50);
-    expect(clampScreencastQuality(99, 1024, 640)).toBe(92);
-    expect(clampScreencastQuality(72, 1024, 640)).toBe(72);
+  it.each([
+    ['Retina floor', 72, 1920, 1080, 80],
+    ['Retina cap', 95, 2560, 1440, 88],
+    ['Retina mid', 84, 1600, 900, 84],
+    ['Standard floor', 30, 1024, 640, 50],
+    ['Standard cap', 99, 1024, 640, 92],
+    ['Standard pass-through', 72, 1024, 640, 72],
+  ] as const)('clamps CDP quality (%s)', async (_label, quality, maxWidth, maxHeight, expectedQuality) => {
+    const send = vi.fn(async () => ({}));
+    const page = Object.assign(new EventEmitter(), {
+      context: () => ({ newCDPSession: async () => ({ on: vi.fn(), send, detach: async () => undefined }) }),
+      viewportSize: () => ({ width: 1024, height: 640 }),
+    });
+    const handle = await startPageScreencast(
+      page as never,
+      { ...DEFAULT_PAGE_SCREENCAST_OPTIONS, quality, maxWidth, maxHeight },
+      vi.fn(),
+    );
+    expect(send).toHaveBeenCalledWith('Page.startScreencast', expect.objectContaining({ quality: expectedQuality }));
+    await handle.stop();
   });
 
-  it('uses active 33ms interval during burst, backs off to idle interval, and re-boosts after quiet gap', () => {
-    const opts = {
-      minIntervalMs: 33,
-      idleMinIntervalMs: 120,
-      idleBackoffAfterMs: 1500,
-      activeBurstWindowMs: 1500,
-    };
-    const first = resolveAdaptiveScreencastIntervalMs(
-      { nowMs: 1000, lastIncomingAtMs: 0, activeUntilMs: 0 },
-      opts,
-    );
-    expect(first.intervalMs).toBe(33);
-    expect(first.nextActiveUntilMs).toBe(2500);
-
-    // Still inside burst window
-    const active = resolveAdaptiveScreencastIntervalMs(
-      { nowMs: 1500, lastIncomingAtMs: 1450, activeUntilMs: 2500 },
-      opts,
-    );
-    expect(active.intervalMs).toBe(33);
-
-    // Past burst window with continuous passive frames -> backs off to 120ms
-    const backedOff = resolveAdaptiveScreencastIntervalMs(
-      { nowMs: 2600, lastIncomingAtMs: 2560, activeUntilMs: 2500 },
-      opts,
-    );
-    expect(backedOff.intervalMs).toBe(120);
-
-    // Motion resumes after quiet gap -> re-enters active 33ms burst
-    const resumed = resolveAdaptiveScreencastIntervalMs(
-      { nowMs: 5000, lastIncomingAtMs: 2600, activeUntilMs: 2500 },
-      opts,
-    );
-    expect(resumed.intervalMs).toBe(33);
-    expect(resumed.nextActiveUntilMs).toBe(6500);
-  });
-
-  it('passes Retina-clamped quality to CDP and boosts interval on handle.notifyActivity()', async () => {
+  it('uses active 33ms burst, backs off to idle interval, re-boosts on quiet gap or notifyActivity()', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     try {
@@ -219,6 +193,13 @@ describe('pageScreencast adaptive pacing and Retina quality clamping', () => {
       vi.advanceTimersByTime(40);
       emitFrame({ data: 'F5_BOOSTED', sessionId: 5 });
       expect(frames).toEqual(['F1', 'F2', 'F3', 'F5_BOOSTED']);
+
+      // After quiet gap >= idleBackoffAfterMs -> re-enters active 33ms burst automatically
+      vi.advanceTimersByTime(1600);
+      emitFrame({ data: 'F6_RESUMED', sessionId: 6 });
+      vi.advanceTimersByTime(35);
+      emitFrame({ data: 'F7_ACTIVE', sessionId: 7 });
+      expect(frames).toEqual(['F1', 'F2', 'F3', 'F5_BOOSTED', 'F6_RESUMED', 'F7_ACTIVE']);
 
       await handle.stop();
     } finally {

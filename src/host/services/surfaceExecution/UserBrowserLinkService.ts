@@ -487,14 +487,14 @@ export class UserBrowserLinkService {
         run.browser = browserService;
         if (action === 'new') {
           await browserService.newTab(url, { agentControlled: false });
-        } else if (action === 'switch') {
-          await browserService.switchTab(tabId!);
-        } else {
+        } else if (action === 'switch' && tabId) {
+          await browserService.switchTab(tabId);
+        } else if (tabId) {
           const targetTab = browserService.getSessionState().tabs?.find((tab) => tab.id === tabId);
           if (targetTab?.agentControlled) {
             throw new Error('Cannot close a tab currently controlled by Neo.');
           }
-          await browserService.closeTab(tabId!);
+          await browserService.closeTab(tabId);
         }
         noteUserActivity(browserService);
         managedSession = browserService.getSessionState();

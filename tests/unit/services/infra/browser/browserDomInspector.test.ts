@@ -4,49 +4,54 @@ import {
   clearBrowserStylePreviewOnPage,
   inspectBrowserElementAtPointOnPage,
   inspectBrowserElementsInRectOnPage,
-  isLocalhostUrl,
-  validateStylePreviewPatch,
 } from '../../../../../src/host/services/infra/browser/browserDomInspector';
 import { buildManagedBrowserSessionState } from '../../../../../src/host/services/infra/browser/browserSessionState';
 import type { BrowserTab } from '../../../../../src/host/services/infra/browser/types';
 
 describe('browserDomInspector helpers', () => {
-  it('detects localhost / loopback URLs accurately for React fiber opt-in', () => {
-    expect(isLocalhostUrl('http://localhost:3000/dashboard')).toBe(true);
-    expect(isLocalhostUrl('http://127.0.0.1:8180/')).toBe(true);
-    expect(isLocalhostUrl('http://[::1]:5173/app')).toBe(true);
-    expect(isLocalhostUrl('http://app.localhost:8080/')).toBe(true);
-    expect(isLocalhostUrl('https://example.com/')).toBe(false);
-    expect(isLocalhostUrl('not-a-url')).toBe(false);
+  it('enables React fiber extraction ONLY on localhost / loopback URLs', async () => {
+    const cases: Array<[string, boolean]> = [
+      ['http://localhost:3000/dashboard', true],
+      ['http://127.0.0.1:8180/', true],
+      ['http://[::1]:5173/app', true],
+      ['http://app.localhost:8080/', true],
+      ['https://example.com/', false],
+      ['not-a-url', false],
+    ];
+    for (const [url, expected] of cases) {
+      let seenFlag: boolean | undefined;
+      const page = {
+        url: () => url,
+        evaluate: vi.fn(async (_fn: unknown, arg: { allowReactFiber: boolean }) => {
+          seenFlag = arg.allowReactFiber;
+          return null;
+        }),
+      } as never;
+      await inspectBrowserElementAtPointOnPage(page, 10, 10);
+      expect(seenFlag, url).toBe(expected);
+    }
   });
 
-  it('validates whitelisted style preview patches and blocks unsafe CSS/keys', () => {
-    expect(validateStylePreviewPatch({
+  it('validates whitelisted style preview patches and blocks unsafe CSS/keys', async () => {
+    const evaluate = vi.fn(async () => []);
+    const page = { evaluate } as never;
+
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', {
       textContent: 'Save changes',
       color: '#ffffff',
       backgroundColor: 'rgb(14, 165, 233)',
       fontSize: '16px',
       padding: '8px 16px',
       margin: '4px 0',
-    })).toEqual({
-      ok: true,
-      patch: {
-        textContent: 'Save changes',
-        color: '#ffffff',
-        backgroundColor: 'rgb(14, 165, 233)',
-        fontSize: '16px',
-        padding: '8px 16px',
-        margin: '4px 0',
-      },
-    });
+    })).resolves.toMatchObject({ applied: true, selector: '#btn' });
 
-    expect(validateStylePreviewPatch({})).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ position: 'fixed' })).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ backgroundColor: 'url(https://evil.test/x)' })).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ color: 'red; background: url(x)' })).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ color: 'expression(alert(1))' })).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ textContent: 'a\x01b' })).toMatchObject({ ok: false });
-    expect(validateStylePreviewPatch({ textContent: 'x'.repeat(501) })).toMatchObject({ ok: false });
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', {})).rejects.toThrow('at least one property');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { position: 'fixed' } as never)).rejects.toThrow('Unsupported');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { backgroundColor: 'url(https://evil.test/x)' })).rejects.toThrow('forbidden');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { color: 'red; background: url(x)' })).rejects.toThrow('forbidden');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { color: 'expression(alert(1))' })).rejects.toThrow('forbidden');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { textContent: 'a\x01b' })).rejects.toThrow('control characters');
+    await expect(applyBrowserStylePreviewOnPage(page, '#btn', { textContent: 'x'.repeat(501) })).rejects.toThrow('maximum preview length');
   });
 
   it('passes localhost flag to page.evaluate for point and rect inspection and rejects invalid bounds', async () => {

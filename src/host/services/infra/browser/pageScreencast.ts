@@ -98,7 +98,7 @@ export function clampScreencastBounds(
  * Clamp JPEG quality for CDP screencast; high-DPR Retina bounds get a crisp
  * floor (80) and tight upper cap (88) to avoid bloated IPC base64 payloads.
  */
-export function clampScreencastQuality(
+function clampScreencastQuality(
   quality: number | undefined,
   maxWidth: number,
   maxHeight: number,
@@ -124,7 +124,7 @@ interface AdaptiveScreencastPacingState {
  * idleMinIntervalMs during sustained passive animation. Static pages emit zero
  * CDP frames and incur zero CPU regardless of this interval.
  */
-export function resolveAdaptiveScreencastIntervalMs(
+function resolveAdaptiveScreencastIntervalMs(
   state: AdaptiveScreencastPacingState,
   options: Pick<
     PageScreencastOptions,

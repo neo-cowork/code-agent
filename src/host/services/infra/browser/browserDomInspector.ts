@@ -29,7 +29,7 @@ const STYLE_PROPERTIES: ReadonlyArray<Exclude<keyof BrowserStylePreviewPatch, 't
   'margin',
 ];
 
-export function isLocalhostUrl(url: string): boolean {
+function isLocalhostUrl(url: string): boolean {
   try {
     const { hostname } = new URL(url);
     return (
@@ -44,7 +44,17 @@ export function isLocalhostUrl(url: string): boolean {
   }
 }
 
-export function validateStylePreviewPatch(
+function hasForbiddenControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateStylePreviewPatch(
   rawPatch: unknown,
 ): { ok: true; patch: BrowserStylePreviewPatch } | { ok: false; error: string } {
   if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
@@ -67,7 +77,7 @@ export function validateStylePreviewPatch(
       if (value.length > MAX_TEXT_PATCH_LENGTH) {
         return { ok: false, error: 'textContent exceeds maximum preview length.' };
       }
-      if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) {
+      if (hasForbiddenControlChar(value)) {
         return { ok: false, error: 'textContent contains forbidden control characters.' };
       }
       patch.textContent = value;
@@ -141,21 +151,22 @@ export async function inspectBrowserElementAtPointOnPage(
         const parts: string[] = [];
         let current: Element | null = el;
         let depth = 0;
-        while (current && current.nodeType === 1 && depth < 6) {
-          let seg = current.tagName.toLowerCase();
-          const classes = Array.from(current.classList)
+        while (current?.nodeType === 1 && depth < 6) {
+          const currentEl: Element = current;
+          let seg = currentEl.tagName.toLowerCase();
+          const classes = Array.from(currentEl.classList)
             .filter((cls) => cls && !cls.startsWith('hover:') && !cls.includes(':'))
             .slice(0, 2);
           if (classes.length > 0) {
             seg += `.${classes.map(escapeIdent).join('.')}`;
           }
-          const parent: Element | null = current.parentElement;
+          const parent: Element | null = currentEl.parentElement;
           if (parent) {
             const siblings = Array.from(parent.children).filter(
-              (child) => child.tagName === current!.tagName,
+              (child) => child.tagName === currentEl.tagName,
             );
             if (siblings.length > 1) {
-              const index = siblings.indexOf(current) + 1;
+              const index = siblings.indexOf(currentEl) + 1;
               seg += `:nth-of-type(${index})`;
             }
           }
@@ -423,7 +434,7 @@ export async function applyBrowserStylePreviewOnPage(
       };
       win.__neoStylePreviewBackups ??= new Map();
       let backup = win.__neoStylePreviewBackups.get(sel);
-      if (!backup || backup.element !== el) {
+      if (backup?.element !== el) {
         backup = { element: el, inlineStyles: {} };
         win.__neoStylePreviewBackups.set(sel, backup);
       }
@@ -505,7 +516,7 @@ export async function clearBrowserStylePreviewOnPage(
       >;
     };
     const backups = win.__neoStylePreviewBackups;
-    if (!backups || backups.size === 0) return false;
+    if (!backups?.size) return false;
 
     const restoreOne = (key: string) => {
       const entry = backups.get(key);

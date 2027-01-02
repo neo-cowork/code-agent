@@ -75,6 +75,7 @@ export const BrowserDeviceViewportBar: React.FC<BrowserDeviceViewportBarProps> =
         {BROWSER_VIEWPORT_PRESETS.map((preset) => {
           const selected = activePreset === preset.id;
           const label = presetLabel(preset.id, copy);
+          const icon = presetIcon(preset.id);
           return (
             <button
               key={preset.id}
@@ -90,7 +91,7 @@ export const BrowserDeviceViewportBar: React.FC<BrowserDeviceViewportBarProps> =
                   : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
               }`}
             >
-              {presetIcon(preset.id)}
+              {icon}
               <span>{label}</span>
             </button>
           );

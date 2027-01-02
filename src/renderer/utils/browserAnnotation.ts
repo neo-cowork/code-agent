@@ -69,7 +69,7 @@ export function buildBrowserAnnotationMessageText(input: {
 }
 
 /** Format structured CSS/text preview diffs into a readable diff block for the agent. */
-export function buildBrowserStyleDiffText(
+function buildBrowserStyleDiffText(
   diffs: BrowserStylePreviewEntry[],
   language: Language = defaultLanguage,
 ): string {
