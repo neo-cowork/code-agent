@@ -975,6 +975,155 @@ describe('SessionCommandCenter', () => {
     }
   });
 
+  describe('ledger launch time', () => {
+    const sessionId = 'session-a';
+    const epoch = Date.UTC(2026, 11, 25);
+    const tick = () => vi.setSystemTime(Date.now() + 1000);
+    let manager: FakeTaskManager;
+    let center: SessionCommandCenter;
+
+    beforeEach(() => {
+      vi.setSystemTime(epoch);
+      manager = new FakeTaskManager();
+      center = new SessionCommandCenter(manager as unknown as TaskManager, {
+        projectTerminalResult: vi.fn(), wakeForegroundBrain: vi.fn(),
+      });
+    });
+
+    afterEach(() => {
+      center.dispose();
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ['failed call', 'task_completed', 'completed'],
+      ['declined call', 'task_cancelled', 'cancelled'],
+      ['registered failure', 'task_error', 'failed'],
+    ] as const)('keeps launch through %s and %s', async (step, type, status) => {
+      const spawned = await center.spawn(input(1));
+      if (spawned.outcome !== 'started') throw new Error('expected immediate launch');
+      const taskId = spawned.task.id;
+      const read = () => getBackgroundTaskLedger().getTask(taskId);
+      const publish = (event: AgentEvent, label: string) => {
+        tick();
+        manager.emitAgent(sessionId, event, taskId);
+        expect(read()?.updatedAt, label).toBe(Date.now());
+        expect.soft(read()?.startedAt, label).toBe(epoch);
+      };
+      expect(read()).toMatchObject({ startedAt: epoch, updatedAt: epoch });
+      publish({
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex: 0, toolTotal: 2, toolCallId: 'first' },
+      }, 'first step');
+      publish({
+        type: 'tool_call_start',
+        data: { id: 'first', name: 'Bash', arguments: {}, guiTakeoverDisclosure: { code: 'gui_takeover', app: 'Keynote' } },
+      }, 'gui_takeover');
+      expect(read()?.progress?.guiDisclosures).toEqual([{ app: 'Keynote', callId: 'first' }]);
+      const beforeSuccess = Date.now();
+      tick();
+      manager.emitAgent(sessionId, { type: 'tool_call_end', data: { toolCallId: 'first', success: true, output: 'ok' } }, taskId);
+      expect(read()?.updatedAt).toBe(beforeSuccess);
+      expect.soft(read()?.startedAt, 'success').toBe(epoch);
+
+      const registered = step === 'registered failure';
+      const declined = step === 'declined call';
+      const toolCallId = registered ? 'call-music-1' : 'second';
+      publish({
+        type: 'task_progress',
+        data: { turnId: 'turn-2', phase: 'tool_running', tool: registered ? 'music_generate' : 'Bash', toolIndex: 1, toolTotal: 2, toolCallId },
+      }, 'second step');
+      expect(read()?.progress?.toolSteps).toBe(2);
+      publish(registered ? musicFailureEnd() : {
+        type: 'tool_call_end',
+        data: {
+          toolCallId, success: false, error: declined ? 'Permission denied by user.' : 'command failed',
+          metadata: declined ? {
+            executionStarted: false, failureCode: AgentFailureCode.PermissionDenied, denialSource: 'user',
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+          } : undefined,
+        },
+      }, step);
+      expect(read()?.progress?.failedToolCalls).toBe(1);
+      if (declined) expect(read()?.progress?.lastToolStep?.notRun).toBe(true);
+      if (registered) expect(read()?.progress?.lastToolFailure?.code).toBe('MUSIC_SERVICE_UNAVAILABLE');
+
+      tick();
+      manager.emitTask({ type, sessionId, data: { taskId, conclusion: 'done', error: 'failed' } });
+      await vi.waitFor(() => expect(read()?.status).toBe(status));
+      expect(read()).toMatchObject({ updatedAt: Date.now(), completedAt: Date.now() });
+      expect.soft(read()?.startedAt, status).toBe(epoch);
+    });
+
+    it('projects the queued task launch through failure, continued work and completion', async () => {
+      const first = await center.spawn(input(1, 'report'));
+      if (first.outcome !== 'started') throw new Error('expected occupied slot');
+      tick();
+      const queued = await center.spawn({ ...input(2, 'report'), queueWhenFull: true });
+      if (queued.outcome !== 'queued') throw new Error('expected queued task');
+      const taskId = queued.task.id;
+      const createdAt = Date.now();
+      const task = () => center.list(sessionId).find(row => row.id === taskId);
+      const row = () => getBackgroundTaskLedger().getTask(taskId);
+      tick();
+      const startedAt = Date.now();
+      manager.emitTask({ type: 'task_completed', sessionId, data: { taskId: first.task.id, conclusion: 'done' } });
+      await vi.waitFor(() => expect(row()?.status).toBe('running'));
+      const checkTimes = () => {
+        const times = { createdAt, startedAt, updatedAt: Date.now() };
+        expect(task(), 'SessionCommandCenter').toMatchObject(times);
+        expect(row(), 'projectSessionCommandTask').toMatchObject(times);
+      };
+      checkTimes();
+
+      const startStep = (toolCallId: string, toolIndex: number) => {
+        tick();
+        manager.emitAgent(sessionId, {
+          type: 'task_progress',
+          data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Read', toolIndex, toolTotal: 2, toolCallId },
+        }, taskId);
+      };
+      startStep('missing', 0);
+      tick();
+      manager.emitAgent(sessionId, {
+        type: 'tool_call_end', data: { toolCallId: 'missing', success: false, error: 'File missing' },
+      }, taskId);
+      expect(row()?.progress?.failedToolCalls).toBe(1);
+      checkTimes();
+      startStep('retry', 1);
+      expect(row()?.progress?.toolSteps).toBe(2);
+      checkTimes();
+
+      tick();
+      manager.emitTask({ type: 'task_completed', sessionId, data: { taskId, conclusion: 'done' } });
+      await vi.waitFor(() => expect(row()?.status).toBe('completed'));
+      expect(row()?.completedAt).toBe(Date.now());
+      checkTimes();
+    });
+
+    it.each([true, false])('excludes queue time with cancelBeforeLaunch=%s', async (cancelBeforeLaunch) => {
+      const first = await center.spawn(input(1, 'report'));
+      if (first.outcome !== 'started') throw new Error('expected immediate launch');
+      tick();
+      const queued = await center.spawn({ ...input(2, 'report'), queueWhenFull: true });
+      if (queued.outcome !== 'queued') throw new Error('expected queued task');
+      const read = () => getBackgroundTaskLedger().getTask(queued.task.id);
+      const createdAt = Date.now();
+      expect(read()).toMatchObject({ status: 'queued', createdAt, updatedAt: createdAt });
+      expect(read()?.startedAt).toBeUndefined();
+      tick();
+      if (cancelBeforeLaunch) {
+        await center.cancel(sessionId, queued.task.id);
+        expect(read()).toMatchObject({ status: 'cancelled', updatedAt: Date.now(), completedAt: Date.now() });
+        expect(read()?.startedAt).toBeUndefined();
+      } else {
+        manager.emitTask({ type: 'task_completed', sessionId, data: { taskId: first.task.id, conclusion: 'done' } });
+        await vi.waitFor(() => expect(read()?.status).toBe('running'));
+        expect(read()).toMatchObject({ createdAt, startedAt: Date.now(), updatedAt: Date.now() });
+      }
+    });
+  });
+
   it('publishes a Bash success without moving the update time the ledger reads the start time from', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));

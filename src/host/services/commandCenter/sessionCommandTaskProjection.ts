@@ -25,7 +25,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
       status: task.browserTakeoverWaiting ? 'failed' : task.status === 'cancelling' ? 'running' : task.status,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
-      startedAt: task.status === 'running' ? task.updatedAt : undefined,
+      startedAt: task.startedAt,
       completedAt: terminal ? task.updatedAt : undefined,
       progress: task.progress,
       ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
