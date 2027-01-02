@@ -23,6 +23,7 @@ const entry = `
   import { createRoot } from 'react-dom/client';
   import { flushSync } from 'react-dom';
   import { LivePreviewFrame } from '@renderer/components/LivePreview/LivePreviewFrame';
+  import { LocalityFeedbackBar } from '@renderer/components/LivePreview/LocalityFeedbackBar';
   import { ChatView } from '@renderer/components/ChatView';
   import { useAppStore as app } from '@renderer/stores/appStore';
   import { useMessageActionStore as actions } from '@renderer/stores/messageActionStore';
@@ -44,9 +45,12 @@ const entry = `
   const decoy = state().activePreviewTabId;
   state().openLivePreview(url, 'demo-preview');
   const id = state().activePreviewTabId;
+  const preview = createRoot(document.querySelector('main'));
+  const frame = createElement(LivePreviewFrame, {tabId:id, devServerUrl:url});
+  let submitted = 0;
   flushSync(() => {
     createRoot(document.querySelector('aside')).render(createElement(ChatView));
-    createRoot(document.querySelector('main')).render(createElement(LivePreviewFrame, {tabId:id, devServerUrl:url}));
+    preview.render(frame);
   });
   window.fixture = {
     locale(language) { app.setState({ language }); },
@@ -56,7 +60,15 @@ const entry = `
       state().openLivePreview(url, 'demo-preview');
       state().setSelectedElement(id, value);
     },
-    trace() { return { jumps, keys, sends:window.sends, live:state().activePreviewTabId === id }; }
+    answer(outcome) { window.outcome = outcome; },
+    remount() { flushSync(() => preview.render(null)); flushSync(() => preview.render(frame)); },
+    cellBar() {
+      flushSync(() => preview.render(createElement(LocalityFeedbackBar, {
+        anchor:{kind:'sheet', filePath:'/demo/budget.xlsx', sheetName:'Q3', cell:'B7'}, locationLabel:'B7',
+        onSubmitted() { submitted += 1; },
+      })));
+    },
+    trace() { return { jumps, keys, submitted, sends:window.sends, live:state().activePreviewTabId === id }; }
   };
 `;
 
@@ -74,7 +86,11 @@ beforeAll(async () => {
         if (id === input) return entry;
         if (id === '\0capture') return `
           window.sends = [];
-          const agent = {messages:[], sendMessage: envelope => window.sends.push(envelope)};
+          window.outcome = 'sent';
+          const agent = {messages:[], sendMessage: async envelope => {
+            window.sends.push(envelope);
+            return {outcome: window.outcome};
+          }};
           export const useAgent = () => agent;
         `;
       },
@@ -150,8 +166,11 @@ declare global {
     fixture: {
       locale(language: string): void;
       seed(value: Seed): void;
-      trace(): { jumps: unknown[][]; keys: unknown[][]; live: boolean; sends: {
-        content: string; context: { livePreviewSelection: unknown };
+      answer(outcome: 'sent' | 'failed'): void;
+      remount(): void;
+      cellBar(): void;
+      trace(): { jumps: unknown[][]; keys: unknown[][]; live: boolean; submitted: number; sends: {
+        content: string; clientMessageId: string; context: { livePreviewSelection: unknown };
       }[] };
     };
   }
@@ -160,24 +179,29 @@ declare global {
 const unsafe = /fixture-user|(?:^|[\s"'(])(?:\/|\\|[a-z]:|file:)/i;
 const alias = (value: unknown) => JSON.stringify(value).replaceAll(file, '[PROJECT]/src/Hero.tsx');
 
+async function openFixture(width: number) {
+  const context = await browser.newContext({ viewport: { width, height: 700 }, serviceWorkers: 'block', offline: true });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    const body = assets.get(url.pathname);
+    if (url.origin !== 'https://frame.invalid' || !body) return route.abort();
+    const contentType = url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript';
+    return route.fulfill({ body, contentType: contentType + '; charset=utf-8' });
+  });
+  const page = await context.newPage();
+  page.on('pageerror', error => console.error(error.message));
+  await page.goto('https://frame.invalid', { waitUntil: 'commit' });
+  await page.waitForFunction(() => !!window.fixture);
+  page.setDefaultTimeout(5000);
+  return { context, page };
+}
+
 for (const language of ['zh', 'en']) {
   for (const width of [390, 900]) {
     const id = language + '-' + width;
     it(id + ' private label, complete hint, jump and targeted feedback', async () => {
-      const context = await browser.newContext({ viewport: { width, height: 700 }, serviceWorkers: 'block', offline: true });
+      const { context, page } = await openFixture(width);
       try {
-        await context.route('**/*', route => {
-          const url = new URL(route.request().url());
-          const body = assets.get(url.pathname);
-          if (url.origin !== 'https://frame.invalid' || !body) return route.abort();
-          const contentType = url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript';
-          return route.fulfill({ body, contentType: contentType + '; charset=utf-8' });
-        });
-        const page = await context.newPage();
-        page.on('pageerror', error => console.error(error.message));
-        await page.goto('https://frame.invalid', { waitUntil: 'commit' });
-        await page.waitForFunction(() => !!window.fixture);
-        page.setDefaultTimeout(5000);
         const bar = page.getByTestId('live-preview-selection-bar');
         const input = bar.getByRole('textbox');
         const zh = language === 'zh';
@@ -297,3 +321,56 @@ for (const language of ['zh', 'en']) {
     }, 60_000);
   }
 }
+
+it('refused feedback survives a remount and goes out once as the same message', async () => {
+  const { context, page } = await openFixture(390);
+  try {
+    const trace = () => page.evaluate(() => window.fixture.trace());
+    const bar = page.getByTestId('live-preview-selection-bar');
+    const input = bar.getByRole('textbox');
+    await page.evaluate(value => { window.fixture.locale('en'); window.fixture.answer('failed'); window.fixture.seed(value); }, selection);
+    await input.fill('Make the button blue');
+    // WebKit reports the Enter that commits a composition as key code 229 with isComposing already false.
+    await input.evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })));
+    expect((await trace()).sends).toHaveLength(0);
+
+    await input.press('Enter');
+    await expect.poll(() => input.isEnabled()).toBe(true);
+    expect((await trace()).sends).toHaveLength(1);
+    await page.evaluate(() => window.fixture.remount());
+    expect(await input.inputValue()).toBe('Make the button blue');
+    expect(await bar.innerText()).toContain('src/Hero.tsx:42:7');
+
+    await page.evaluate(() => window.fixture.answer('sent'));
+    await bar.getByRole('button', { name: 'Send', exact: true }).dblclick();
+    await expect.poll(() => input.inputValue()).toBe('');
+    const { sends } = await trace();
+    expect(sends).toHaveLength(2);
+    expect(sends[1].clientMessageId).toBe(sends[0].clientMessageId);
+    expect(sends[1].context.livePreviewSelection).toEqual({ ...target, location });
+  } finally {
+    await context.close();
+  }
+}, 30_000);
+
+it('the cell feedback bar shares the sender and keeps refused text', async () => {
+  const { context, page } = await openFixture(390);
+  try {
+    const trace = () => page.evaluate(() => window.fixture.trace());
+    await page.evaluate(() => { window.fixture.locale('en'); window.fixture.answer('failed'); window.fixture.cellBar(); });
+    const input = page.locator('main').getByRole('textbox');
+    await input.fill('Use bold');
+    await input.press('Enter');
+    await expect.poll(() => input.isEnabled()).toBe(true);
+    expect(await input.inputValue()).toBe('Use bold');
+    expect(await trace()).toMatchObject({ submitted: 0, sends: [{}] });
+    await page.evaluate(() => window.fixture.answer('sent'));
+    await page.locator('main').getByRole('button').dblclick();
+    await expect.poll(() => input.inputValue()).toBe('');
+    const { submitted, sends } = await trace();
+    expect([submitted, sends.length]).toEqual([1, 2]);
+    expect(sends[1].content).toContain('Use bold');
+  } finally {
+    await context.close();
+  }
+}, 30_000);
