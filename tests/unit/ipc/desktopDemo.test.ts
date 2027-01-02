@@ -645,7 +645,7 @@ if (process.platform === 'darwin') {
       gridDetail,
       { ...moveE3, wait: 0.6 },
     ]);
-    expect(lateCommit).toMatchObject({ steps: [], gaps: ['late-commit'] });
+    expect(lateCommit).toMatchObject({ steps: [expectedThree[0]], gaps: [] });
 
     // unfinished-entry on save
     const saveUnfinished = replay([
