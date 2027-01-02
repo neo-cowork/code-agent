@@ -20,6 +20,22 @@ describe('firstWakeSuggestionsFence — linear parser & stripper', () => {
     expect(result.strippedText).toBe('一。二。三。四。五。');
   });
 
+  it('retains the first fence line and normalizes the preceding CRLF only when stripping', () => {
+    const prefix = '开头\r\n\r\n第二段含 ` 和 ``\r\n';
+    const prose = prefix + '结尾。';
+    expect(extractFirstWakeSuggestionsBlock(prose)).toEqual({ rawJson: null, strippedText: prose });
+    const input = prose + '```first_wake_suggestions\r\n[]\r\n```\r\n后记';
+    const strippedText = '开头\n\n第二段含 ` 和 ``\n结尾。\n后记';
+    expect(extractFirstWakeSuggestionsBlock(input)).toEqual({ rawJson: '[]', strippedText });
+    expect(stripExplicitFirstWakeSuggestionsFences(input)).toBe(strippedText);
+  });
+
+  it('keeps an earlier ordinary code fence in scope even when the tag is on a later line', () => {
+    const input = 'introduction\n```text\n```first_wake_suggestions\n[]\n```';
+    expect(extractFirstWakeSuggestionsBlock(input)).toEqual({ rawJson: null, strippedText: input });
+    expect(stripExplicitFirstWakeSuggestionsFences(input)).toBe(input);
+  });
+
   it('extracts and strips generic json/untagged fences ONLY when strictly a suggestion array', () => {
     const validJson = '已连好。\n``` JSON\n[{"title":"整理周报","prompt":"汇总本周会议"}]\n```';
     expect(extractFirstWakeSuggestionsBlock(validJson)).toEqual({
