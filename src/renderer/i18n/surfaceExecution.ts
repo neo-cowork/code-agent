@@ -744,7 +744,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     verification: {
       captured: 'Captured',
       verified: 'Verified',
-      failed: 'Failed',
+      failed: outcomeWordsEn.outcomeWords['failed-tool'].badge.label,
     },
   },
 };
