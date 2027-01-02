@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
-import { postOsNotification } from '../../../src/renderer/utils/osNotification';
+import { getOsNotificationPermissionSnapshot, postOsNotification } from '../../../src/renderer/utils/osNotification';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import {
   selectShowNotificationDeniedBanner,
@@ -403,5 +403,47 @@ describe('ordinary chat notifications', () => {
       useBackgroundTaskStore.setState({ tasks: [] });
       useTaskNoticeStore.getState().dismiss();
     }
+  });
+});
+
+describe('notification triage across repeated meetings', () => {
+  it.each(['「项目周会」快开始了', '"Weekly team meeting" is starting soon'])('keeps only the latest reminder for %s', async title => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    await mount();
+    for (const id of ['first', 'latest']) {
+      await deliver({ ...meeting, id, title }, { ...denialReport, fallbackToast: true });
+      expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({ id, title });
+      expect(useToastStore.getState().toasts).toEqual([]);
+      expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    }
+  });
+
+  it('ignores an older permission grant after a new denial while storage is unavailable', async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    await mount();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    await deliver(meeting, { ...denialReport, fallbackToast: true });
+    useNotificationEnvFaultStore.getState().dismissBanner();
+    const status = { schemaVersion: 1, checkedAtMs: Date.now(), platform: 'macos',
+      permissions: [{ kind: 'notifications', label: 'Notifications', status: 'granted', required: false }],
+      summary: { granted: 1, denied: 0, unknown: 0, unsupported: 0, wrongBundleId: 0, needsRestart: 0 },
+    };
+    let resolve!: (value: typeof status) => void;
+    invoke.mockImplementationOnce(() => new Promise<typeof status>(done => { resolve = done; }));
+    const older = getOsNotificationPermissionSnapshot();
+    await deliver({ ...meeting, id: 'newer' }, { ...denialReport, fallbackToast: true });
+    resolve(status);
+    expect((await older).permission).toBe('granted');
+    expect(useNotificationEnvFaultStore.getState()).toMatchObject({ denied: true, bannerDismissed: true });
+  });
+
+  it('flushes an away meeting only once on return', async () => {
+    await mount();
+    await deliver(meeting, denialReport);
+    focusWindow();
+    const notice = useMeetingReminderNoticeStore.getState().notice;
+    expect(notice?.id).toBe(meeting.id);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice).toBe(notice);
   });
 });

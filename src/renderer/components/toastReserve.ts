@@ -1,3 +1,7 @@
+import { create } from 'zustand';
+
+export const useToastSurface = create<{ target: HTMLDivElement | null }>(() => ({ target: null }));
+
 export const SHORT_FEEDBACK_TOAST_MS = 3_000;
 
 // 全局 toast 让位机制的中枢契约：发布方是 ToastContainer（components/Toast.tsx），

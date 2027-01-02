@@ -99,7 +99,7 @@ afterEach(() => {
 describe('toast placement keeps page-header actions clear', () => {
   it('anchors the global stack below headers and lets clicks pass through gaps', () => {
     const undo = vi.fn();
-    render(<ToastContainer />);
+    const { container: app } = render(<ToastContainer />);
     act(() => {
       useToastStore.getState().addToast('success', 'Expert deleted', 0, { label: 'Undo', onClick: undo });
       useToastStore.getState().addToast('error', 'Could not save changes', 0);
@@ -108,6 +108,7 @@ describe('toast placement keeps page-header actions clear', () => {
     const cards = screen.getAllByRole('alert');
     const container = cards[0].parentElement!;
     expectTopRightCorner(container);
+    expect(app.querySelectorAll('[role="alert"]')).toHaveLength(2);
     expect(container.classList.contains('pointer-events-none')).toBe(true);
     expect(cards.map((card) => card.textContent)).toEqual(['Expert deletedUndo', 'Could not save changes']);
     for (const card of cards) {
@@ -125,6 +126,193 @@ describe('toast placement keeps page-header actions clear', () => {
     render(<SaaSConnectorFeedback receipt={{ kind, text: 'Connection updated' }} error={null} />);
     expectBottomCenter(screen.getByTestId('saas-connector-toast'));
   });
+});
+
+describe('shared application feedback surface', () => {
+
+  it('keeps the collapsed meeting clear of run summaries and welcome text until dismissed', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const { useMeetingReminderNoticeStore: meetings } = await import('../../../src/renderer/stores/meetingReminderNoticeStore');
+    const { MeetingReminderSlot } = await import('../../../src/renderer/components/MeetingReminderSlot');
+    const previous = useAppStore.getState().sidebarCollapsed;
+    try {
+      useAppStore.setState({ sidebarCollapsed: true });
+      meetings.getState().show({ id: 'weekly', title: 'Weekly', body: 'Join' });
+      const shell = <><ToastContainer /><MeetingReminderSlot /></>;
+      const { rerender } = render(<>{shell}<div data-testid="cron-center-panel"><header><p>Summary</p></header></div></>);
+      const meeting = screen.getByTestId('meeting-reminder-slot');
+      vi.spyOn(meeting, 'offsetLeft', 'get').mockReturnValue(16);
+      vi.spyOn(meeting, 'offsetWidth', 'get').mockReturnValue(280);
+      fireEvent.resize(window);
+      const runs = screen.getByTestId('cron-center-panel');
+      expect(runs.style.marginLeft).toBe('312px');
+      vi.spyOn(screen.getByText('Summary'), 'getBoundingClientRect').mockReturnValue(new DOMRect(384, 100, 300, 20));
+      act(() => { useToastStore.getState().addToast('info', 'Saved', 0); });
+      fireEvent.resize(window);
+      expect(screen.getByTestId('toast-container').style.top).toBe('120px');
+      rerender(<>{shell}<section data-testid="chat-welcome">Introduction</section></>);
+      await act(async () => { await Promise.resolve(); });
+      const welcome = screen.getByTestId('chat-welcome');
+      expect(runs.style.marginLeft).toBe('');
+      expect(welcome.style.marginLeft).toBe('312px');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: false }); });
+      expect(welcome.style.marginLeft).toBe('');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: true }); });
+      expect(welcome.style.marginLeft).toBe('312px');
+      rerender(<>{shell}<div data-virtuoso-first-item-index="0"><div role="log">Conversation</div></div></>);
+      await act(async () => { await Promise.resolve(); });
+      const conversation = screen.getByRole('log').parentElement!;
+      expect(welcome.style.marginLeft).toBe('');
+      expect(conversation.style.marginLeft).toBe('312px');
+      await act(async () => { meetings.getState().clear(); });
+      expect(conversation.style.marginLeft).toBe('');
+    } finally {
+      cleanup();
+      meetings.getState().clear();
+      useAppStore.setState({ sidebarCollapsed: previous });
+    }
+  });
+
+  it('keeps the collapsed meeting below preview modes across navigation and resize', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const { useWorkbenchFocusStore } = await import('../../../src/renderer/stores/workbenchFocusStore');
+    const { useMeetingReminderNoticeStore } = await import('../../../src/renderer/stores/meetingReminderNoticeStore');
+    const { MeetingReminderSlot } = await import('../../../src/renderer/components/MeetingReminderSlot');
+    const previous = useAppStore.getState().sidebarCollapsed;
+    try {
+      useAppStore.setState({ sidebarCollapsed: true });
+      useWorkbenchFocusStore.setState({ workbenchFocused: true });
+      useMeetingReminderNoticeStore.getState().show({ id: 'review', title: 'Review', body: 'Join' });
+      const shell = <><ToastContainer /><MeetingReminderSlot /></>;
+      const { rerender } = render(<>{shell}</>);
+      const meeting = screen.getByTestId('meeting-reminder-slot');
+      expect(meeting.style.top).toBe('');
+      rerender(<>{shell}<div data-testid="artifact-follow-complete">
+        <button data-testid="preview-mode-preview">Preview</button>
+        <button data-testid="preview-mode-source">Source</button>
+        <button data-testid="preview-mode-edit">Edit</button>
+      </div><div data-testid="preview-body">First line</div></>);
+      const toolbar = screen.getByTestId('artifact-follow-complete');
+      const bounds = vi.spyOn(toolbar, 'getBoundingClientRect');
+      bounds.mockReturnValue(new DOMRect(0, 86, 1000, 38));
+      const content = screen.getByTestId('preview-body');
+      vi.spyOn(meeting, 'offsetLeft', 'get').mockReturnValue(16);
+      vi.spyOn(meeting, 'offsetWidth', 'get').mockReturnValue(280);
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.resize(window);
+      expect(content.style.marginLeft).toBe('312px');
+      expect(meeting.style.top).toBe('132px');
+      bounds.mockReturnValue(new DOMRect(0, 86, 1000, 52));
+      fireEvent.resize(window);
+      expect(meeting.style.top).toBe('146px');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: false }); });
+      expect(content.style.marginLeft).toBe('');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: true }); });
+      expect(content.style.marginLeft).toBe('312px');
+      rerender(<>{shell}</>);
+      await act(async () => { await Promise.resolve(); });
+      expect(meeting.style.top).toBe('');
+    } finally {
+      cleanup();
+      useAppStore.setState({ sidebarCollapsed: previous });
+      useWorkbenchFocusStore.setState({ workbenchFocused: false });
+      useMeetingReminderNoticeStore.getState().clear();
+    }
+  });
+
+  it.each(['info', 'success'] as const)('shares the app corner with connector %s feedback', (kind) => {
+    useToastStore.getState().addToast('info', 'Meeting', 0);
+    const { rerender } = render(<><ToastContainer /><SaaSConnectorFeedback
+      receipt={{ kind, text: 'Connection updated' }} error="Offline" /></>);
+    const status = screen.getByRole('status');
+    const stack = screen.getByText('Meeting').closest('[role=alert]')!.parentElement!;
+    expectTopRightCorner(stack);
+    expect(status.parentElement).toBe(stack);
+    expect(Boolean(status.querySelector('.animate-spin'))).toBe(kind === 'info');
+    expect(stack.contains(screen.getByText('Offline'))).toBe(false);
+    rerender(<ToastContainer />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('Meeting')).toBeTruthy();
+  });
+
+  it.each([true, false])('clears both toolbar buttons after shifting left (refresh first: %s)', (refreshFirst) => {
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    const boxes = [new DOMRect(1018.61, 121, 281.22, 28), new DOMRect(1307.83, 121, 116, 28)];
+    boxes.push(new DOMRect(1272, 288, 128, 28));
+    if (!refreshFirst) boxes.reverse();
+    render(<><button>First</button><button>Second</button><button>Next row</button><ToastContainer /></>);
+    screen.getAllByRole('button').forEach((button, i) => {
+      vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(boxes[i]);
+    });
+    act(() => { useToastStore.getState().addToast('info', 'Meeting', 0); });
+    const stack = screen.getByRole('alert').parentElement!;
+    for (const height of [220, 152]) {
+      Object.defineProperty(stack, 'scrollHeight', { configurable: true, value: height });
+      fireEvent.resize(window);
+      const right = innerWidth - parseFloat(stack.style.right);
+      const top = parseFloat(stack.style.top);
+      expect(right - 384).toBeGreaterThanOrEqual(16);
+      expect(top + height).toBeLessThanOrEqual(innerHeight / 2);
+      for (const box of boxes) {
+        expect(right <= box.left - 8 || right - 384 >= box.right + 8 || top >= box.bottom + 8
+          || top + height + 8 <= box.top).toBe(true);
+      }
+    }
+  });
+
+  it('narrows into the right lane at 1000x670 so clickable Run history rows stay unobstructed', () => {
+    vi.stubGlobal('innerWidth', 1000);
+    vi.stubGlobal('innerHeight', 670);
+    render(
+      <>
+        <table><tbody><tr className="cursor-pointer"><td>Weekly report digest #1</td></tr></tbody></table>
+        <ToastContainer />
+      </>,
+    );
+    const row = screen.getByRole('row');
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(25, 220, 622, 43));
+    act(() => {
+      useToastStore.getState().addToast('info', 'Weekly report', 0);
+      useToastStore.getState().addToast('error', 'Upload interrupted', 3000);
+    });
+    const stack = screen.getAllByRole('alert')[0].parentElement!;
+    Object.defineProperty(stack, 'offsetWidth', { value: 384, configurable: true });
+    fireEvent.resize(window);
+    const rightPx = parseFloat(stack.style.right);
+    const maxWidthPx = parseFloat(stack.style.maxWidth);
+    expect(Number.isFinite(maxWidthPx)).toBe(true);
+    // Stack left edge must clear row.right (25 + 622 = 647) by at least the 8px gap.
+    expect(1000 - rightPx - maxWidthPx).toBeGreaterThanOrEqual(647 + 8);
+  });
+
+  it('remeasures header clearance on resize without moving the footer or leaking the stack', () => {
+    vi.stubGlobal('innerHeight', 768);
+    vi.stubGlobal('innerWidth', 1000);
+    render(<><button>History</button><ToastContainer /></>);
+    const header = screen.getByRole('button');
+    const box = vi.spyOn(header, 'getBoundingClientRect');
+    box.mockReturnValue(new DOMRect(900, 52, 80, 44));
+    act(() => { useToastStore.getState().addToast('warning', 'Slow', 0); });
+    const stack = screen.getByRole('alert').parentElement!;
+    Object.defineProperty(stack, 'offsetWidth', { value: 384 });
+    fireEvent.resize(window);
+    expect(stack.style.top).toBe('104px');
+    expect(stack.style.maxHeight).toBe('280px');
+    box.mockReturnValue(new DOMRect(900, 24, 80, 24));
+    fireEvent.resize(window);
+    expect(stack.style.top).toBe('');
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+    act(() => { useToastStore.setState({ toasts: [] }); });
+    expect(stack.childElementCount).toBe(0);
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+    act(() => { useToastStore.getState().addToast('info', 'Still here', 0); });
+    cleanup();
+    expect(stack.isConnected).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+  });
+
 });
 
 describe('toast reserve contract (corner toast keeps --toast-reserve at 0 while chat list consumer remains compatible)', () => {

@@ -39,6 +39,7 @@ let lastFallbackToastMeta: {
   failure?: boolean;
 } | null = null;
 let detachDeniedNoticeRecoveryListeners: (() => void) | undefined;
+let permissionRevision = 0;
 let deniedNoticeRecheckInFlight: Promise<void> | null = null;
 /** In-flight postOsNotification promises keyed by notification id so same-ID upserts & retracts run in strict order. */
 const inflightPostsById = new Map<string, Promise<void>>();
@@ -77,21 +78,25 @@ type OsNotificationPermissionSnapshot = {
 };
 
 function clearDeniedNotificationFault(): void {
+  ++permissionRevision;
+  deniedNoticeRecheckInFlight = null;
   detachDeniedNoticeRecoveryListeners?.();
   detachDeniedNoticeRecoveryListeners = undefined;
   useNotificationEnvFaultStore.getState().markRecovered();
 }
 
 function markDeniedNotificationFault(): void {
+  ++permissionRevision;
+  deniedNoticeRecheckInFlight = null;
   useNotificationEnvFaultStore.getState().markDenied();
   registerDeniedNotificationRecoveryListeners();
 }
 
 export function openNotificationSettings(): void {
+  useNotificationEnvFaultStore.getState().dismissBanner();
   openNativeDesktopSystemSettings('notifications').catch((err) => {
     console.warn('[osNotification] failed to open system notification settings', err);
   });
-  useNotificationEnvFaultStore.getState().dismissBanner();
 }
 
 function recheckDeniedNotificationPermission(): void {
@@ -140,6 +145,7 @@ function registerDeniedNotificationRecoveryListeners(): void {
 }
 
 export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificationPermissionSnapshot> {
+  const revision = ++permissionRevision;
   if (!isNativeDesktopAvailable()) return { permission: 'unknown', platform: null };
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -154,6 +160,8 @@ export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificat
     const snapshot = raced;
     const status = snapshot.permissions.find((item) => item.kind === 'notifications')?.status;
     const permission: OsNotificationPermission = status === 'granted' || status === 'denied' ? status : 'unknown';
+    // A newer native event or permission read supersedes this snapshot.
+    if (revision !== permissionRevision) return { permission, platform: snapshot.platform };
     if (permission === 'granted') {
       // 即使重启后内存 denied 为 false，只要系统权限已恢复 granted，也要清掉 localStorage 残留的
       // bannerDismissed，避免下次再关闭系统通知时永久不弹状态条。

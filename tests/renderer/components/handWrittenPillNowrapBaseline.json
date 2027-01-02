@@ -161,7 +161,7 @@
     "src/renderer/components/features/settings/permissions/NlRuleTranslator.tsx": 2,
     "src/renderer/components/features/settings/sections/NativeConnectorsSection.tsx": 9,
     "src/renderer/components/features/settings/sections/NativeDesktopSection.tsx": 4,
-    "src/renderer/components/features/settings/sections/SaaSConnectorFeedback.tsx": 2,
+    "src/renderer/components/features/settings/sections/SaaSConnectorFeedback.tsx": 1,
     "src/renderer/components/features/settings/sections/SaaSConnectorsSection.tsx": 4,
     "src/renderer/components/features/settings/sections/localBridge/InstallGuide.tsx": 2,
     "src/renderer/components/features/settings/tabs/AboutSettings.tsx": 1,
