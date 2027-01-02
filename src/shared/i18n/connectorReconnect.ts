@@ -20,6 +20,27 @@ export const CONNECTOR_RECONNECT_ZH = {
 
 export const CONNECTOR_EXIT_PREFIX = 'The complete user-facing answer is exactly this single everyday sentence: “';
 
+export function readConnectorExitSentence(text: string): string | undefined {
+  if (!text.startsWith(CONNECTOR_EXIT_PREFIX)) return undefined;
+  const start = CONNECTOR_EXIT_PREFIX.length;
+  const end = text.indexOf('”', start);
+  return end > start ? text.slice(start, end) : undefined;
+}
+
+export function mailAutomationDenialCode(toolName: string, code: unknown) {
+  return toolName === 'mail' && code === 'not_authorized' ? code : undefined;
+}
+
+export function getConnectorExitDisplayFields(toolName: string, code: unknown, error: string) {
+  const sentence = readConnectorExitSentence(error);
+  if (!sentence) return undefined;
+
+  // Mail's permission code already selects the localized System Settings headline.
+  return mailAutomationDenialCode(toolName, code)
+    ? { error: sentence }
+    : { userMessage: sentence };
+}
+
 // The model must receive one sentence even when the English status card uses two.
 export const CALENDAR_DISCONNECTED_ANSWER_EN =
   'Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.';

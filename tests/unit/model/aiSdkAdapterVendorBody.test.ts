@@ -223,6 +223,27 @@ describe('buildVendorCompatSettings — glm-5.3 默认引擎低推理白名单',
   });
 });
 
+describe('buildVendorCompatSettings — neohorse-1.6-flash', () => {
+  const model = 'neohorse-1.6-flash';
+
+  it('keeps separate system messages as sent (the relay accepts them)', () => {
+    const messages = [
+      { role: 'system', content: 'root system prompt' },
+      { role: 'system', content: 'surface state update' },
+      { role: 'user', content: 'hello' },
+    ];
+    const body = buildVendorCompatSettings(xiaomi({ model })).transformRequestBody!({ model, messages });
+    expect(body.messages).toBe(messages);
+  });
+
+  it('turns an explicit thinking Off into reasoning_effort none', () => {
+    const body = buildVendorCompatSettings(xiaomi({ model, thinkingEnabled: false }))
+      .transformRequestBody!({ model, messages: [], max_tokens: 768 });
+    expect(body).toMatchObject({ reasoning_effort: 'none', thinking: { type: 'disabled' }, max_completion_tokens: 768 });
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+});
+
 describe('buildVendorCompatSettings — neohorse-1.5-flash-preview singleSystemMessage wire collapsing', () => {
   it('collapses post-takeover multi-system chat-completions messages into a single leading system message', () => {
     const settings = buildVendorCompatSettings(xiaomi({

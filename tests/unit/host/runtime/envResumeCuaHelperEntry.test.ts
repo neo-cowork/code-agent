@@ -168,9 +168,10 @@ const runId = 'env-run';
 function supplyGoal(prompt: string) {
   const contract = buildGoalContract({ goal: prompt, reviewCondition: 'The front window title is reported.' });
   const controller = new GoalModeController(contract);
+  controller.recordTurn(3);
   const context = createRunContext({
     runId, sessionId: 'env-session', workspace, cwd: workspace,
-    goalRecoverySnapshotProvider: () => controller.snapshot(0),
+    goalRecoverySnapshotProvider: () => controller.snapshot(90, 60, 30, 1200),
   });
   // Scope only the initial dispatch. Calling the original avoids re-entering the prototype spy.
   const execute = ToolExecutor.prototype.execute;
@@ -187,8 +188,6 @@ describe('helper accessibility auto-continue from stored entry messages', () => 
     { entry: '② goal (native ports)', prompt: task, hasGoal: true, nativePorts: true },
   ])('$entry finishes the same run without another user turn or manual Continue', async ({ entry, prompt, hasGoal, nativePorts }) => {
     const f = await setupCua('mcp__cua-driver__get_accessibility_tree');
-    // The default route overrides continueLoop and omits goalRecoverySnapshot (see ticket evidence).
-    // Exercise nativeRecoveryHost's contract handoff separately through its explicit ports.
     if (nativePorts) {
       registerEnvResumeContinuer(({ sessionId, runId: expectedRunId, onResumeStarted, autoRecovery }) =>
         continueParkedDurableRun({
@@ -199,7 +198,7 @@ describe('helper accessibility auto-continue from stored entry messages', () => 
     }
     const add = f.sessions.addMessage.bind(f.sessions);
     vi.spyOn(f.sessions, 'addMessage').mockImplementation((id, message, options) =>
-      add(id, message.id === 'env-source' ? { ...message, content: prompt } : message, options));
+      add(id, message.id === 'env-source' ? { ...message, content: prompt, metadata: { desktopVerification: 'unverified' } } : message, options));
     const contract = hasGoal ? supplyGoal(prompt) : undefined;
     const resume = vi.spyOn(f.tasks, 'resumeExistingDurableRun');
     const manual = vi.spyOn(f, 'continueRun');
@@ -219,8 +218,8 @@ describe('helper accessibility auto-continue from stored entry messages', () => 
       runId, status: 'waiting', interruptCause: 'env_blocked',
       envBlocked: { class: 'perm_accessibility', target: 'helperComputer', toolCallId: 'env-call' },
     });
+    const checkpoint = await f.repository.getLatest(runId);
     if (contract) {
-      const checkpoint = await f.repository.getLatest(runId);
       expect(checkpoint?.state).toMatchObject({ isGoalRun: true, goalState: { status: 'pending' } });
       expect(checkpoint?.state).toHaveProperty('goalState.contract', contract);
     }
@@ -258,6 +257,16 @@ describe('helper accessibility auto-continue from stored entry messages', () => 
     process.stdout.write(`${entry} COMPLETED ${JSON.stringify({ runId, elapsedMs, newUsers, manualContinues })}\n`);
     expect(newUsers).toBe(0);
     expect(manualContinues).toBe(0);
-    if (nativePorts) expect(resume.mock.calls[0][3]?.goalRecoverySnapshot?.contract).toEqual(contract);
+    const [session, resumedId, , options, metadata, sourceId] = resume.mock.calls[0];
+    expect([session, resumedId, sourceId, metadata]).toEqual(['env-session', runId, 'env-source', { desktopVerification: 'unverified' }]);
+    if (contract) {
+      expect(options?.goalRecoverySnapshot?.contract).toEqual(contract);
+      expect(checkpoint?.state).toHaveProperty('goalState', options?.goalRecoverySnapshot);
+      expect(options?.goalRecoverySnapshot).toMatchObject({
+        status: 'pending', turnsCompleted: 3, tokensUsed: 90, inputTokensUsed: 60, outputTokensUsed: 30, wallClockElapsedMs: 1200,
+      });
+    } else {
+      expect(Object.hasOwn(options ?? {}, 'goalRecoverySnapshot')).toBe(false);
+    }
   });
 });
