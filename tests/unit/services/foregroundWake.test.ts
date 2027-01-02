@@ -222,11 +222,19 @@ describe('foreground task-result wake', () => {
     for (const banned of WAKE_BANNED_TOOL_NAMES) {
       expect(options.allowedToolNames).not.toContain(banned);
     }
-    for (const allowed of ['Read', 'Glob', 'Grep', 'ListDirectory', 'task_status', 'cancel_task', 'steer_task', 'AskUserQuestion', WAKE_NOOP_TOOL_NAME]) {
+    for (const allowed of ['Read', 'Glob', 'Grep', 'ListDirectory', 'task_status', 'cancel_task', 'steer_task', 'AskUserQuestion']) {
       expect(options.allowedToolNames).toContain(allowed);
     }
     expect(options.turnSystemContext?.join('\n')).toContain('<background_task_hidden_wake>');
-    expect(options.turnSystemContext?.join('\n')).toContain(`只调用 ${WAKE_NOOP_TOOL_NAME}`);
+    const contract = options.turnSystemContext.join('\n');
+    if (status === 'completed') {
+      expect(options.allowedToolNames).not.toContain(WAKE_NOOP_TOOL_NAME);
+      expect(contract).not.toContain(WAKE_NOOP_TOOL_NAME);
+      expect(contract).toContain('历史中的任务结果行是内部记录，用户还没收到这份结果。本轮必须用文字把结论告诉用户。');
+    } else {
+      expect(options.allowedToolNames).toContain(WAKE_NOOP_TOOL_NAME);
+      expect(contract).toContain(`只调用 ${WAKE_NOOP_TOOL_NAME}`);
+    }
     // 前台 brain 块（教模型 Edit/Write/delegate_task）不再进唤醒轮，契约与只读工具面一致
     expect(options.turnSystemContext).not.toContain(SESSION_COMMAND_CENTER_BRAIN_CONTEXT);
     expect(options.turnSystemContext?.join('\n')).not.toContain('<session_command_center>');
@@ -265,7 +273,7 @@ describe('foreground task-result wake', () => {
         expect(allowed).not.toContain(banned);
       }
       expect(allowed).toContain('Read');
-      expect(allowed).toContain(WAKE_NOOP_TOOL_NAME);
+      expect(allowed).not.toContain(WAKE_NOOP_TOOL_NAME);
       expect(sendMessage.mock.calls[0][2].turnSystemContext).not.toContain(SESSION_COMMAND_CENTER_BRAIN_CONTEXT);
     } finally {
       buildBrain.mockRestore();
@@ -711,6 +719,9 @@ describe('foreground task-result wake', () => {
       });
       await createForegroundWake(deps)({ ...task(), resultText: '环境检查完成：python3 与 python-pptx 均可用。' }, 'completed');
       const [prompt, , options] = sendMessage.mock.calls[0];
+      expect(options.allowedToolNames).not.toContain(WAKE_NOOP_TOOL_NAME);
+      expect(options.turnSystemContext.join('\n')).not.toContain(WAKE_NOOP_TOOL_NAME);
+      expect(options.turnSystemContext.join('\n')).toContain('历史中的任务结果行是内部记录，用户还没收到这份结果。本轮必须调用 delegate_task 派发剩余工作，或用文字把结论告诉用户。');
       expect(options.allowedToolNames).toContain('delegate_task');
       expect(options.deniedToolNames).not.toContain('delegate_task');
       expect(options.deniedToolNames).toContain('spawn_agent');
