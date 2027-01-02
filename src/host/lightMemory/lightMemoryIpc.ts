@@ -333,6 +333,9 @@ export async function writeLightMemoryFile(input: {
   directiveConfirmedByUser?: boolean;
 }, options: { createOnly?: boolean } = {}): Promise<LightMemoryFile> {
   assertDirectivePersistenceAuthorized(input.type, input.directiveConfirmedByUser === true);
+  if ((input.status ?? 'active') === 'active' && input.scope === 'project' && !input.projectPath?.trim()) {
+    throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
+  }
   const dir = getMemoryDir();
   await fs.mkdir(dir, { recursive: true });
 
@@ -604,6 +607,7 @@ export async function rebuildLightMemoryIndex(): Promise<LightMemoryRebuildResul
       if ((parseMemoryEntryStatus(parsed.metadata.status) || 'active') !== 'active') {
         continue;
       }
+      if (parseMemoryEntryScope(parsed.metadata.scope) === 'project' && !parsed.metadata.project_path?.trim()) continue;
       indexEntries.push({ filename: entry, description: parsed.description.trim() });
     } catch (error) {
       skippedFiles.push({ filename: entry, reason: errorMessage(error) });

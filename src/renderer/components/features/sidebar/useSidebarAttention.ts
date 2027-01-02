@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { hasProjectTrustFailure } from '../../../stores/failedSendOutbox';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionLoadRecoveryStore } from '../../../stores/sessionLoadRecovery';
 import { useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
@@ -101,6 +102,8 @@ export function useSidebarAttention(
   }, [session, visibleSessionId, failedMessage, startedAt, receipts]);
 
   function viewedFailure(row: SessionWithMeta): boolean {
+    // Viewing the chat does not resolve a failed send that still needs folder confirmation.
+    if (tasks[row.id]?.status === 'error' && hasProjectTrustFailure(row.id)) return false;
     const runStart = failedRun(row.id);
     const receipt = receipts.get(row.id);
     return receipt?.revision === revision(row) && (runStart == null || receipt.startedAt === runStart);

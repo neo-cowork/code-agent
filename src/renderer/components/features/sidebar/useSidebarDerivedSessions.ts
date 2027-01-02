@@ -11,7 +11,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useWorkflowStore } from '../../../stores/workflowStore';
-import { useTaskStore } from '../../../stores/taskStore';
+import { useSidebarSessionStates } from '../../../hooks/useSidebarSessionStates';
 import ipcService from '../../../services/ipcService';
 import { createLogger } from '../../../utils/logger';
 import { groupByWorkspace } from '../../../utils/workspaceGrouping';
@@ -130,7 +130,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   const pendingUserQuestionsBySessionId = useSessionStore((state) => state.pendingUserQuestionsBySessionId);
   const durableBackgroundTasks = useBackgroundTaskStore((state) => state.tasks);
   const workflowRuns = useWorkflowStore((state) => state.runs);
-  const sessionStates = useTaskStore((state) => state.sessionStates);
+  const sessionStates = useSidebarSessionStates();
   const searchQuery = useSessionUIStore((state) => state.searchQuery);
   const sessionStatusFilter = useSessionUIStore((state) => state.sessionStatusFilter);
   const trajectoryTierFilter = useSessionUIStore((state) => state.trajectoryTierFilter);

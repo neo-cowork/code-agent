@@ -5,6 +5,7 @@ import type { MemoryRecord } from '../../../src/host/services/core/repositories'
 const mocks = vi.hoisted(() => ({
   database: {
     listMemories: vi.fn(),
+    findMemoryByEntryId: vi.fn(() => null),
     createMemory: vi.fn(),
     updateMemory: vi.fn(),
     deleteMemory: vi.fn(),
@@ -442,6 +443,7 @@ describe('memory.ipc memoryAudit', () => {
         name: 'Project Rules',
         description: 'Follow project rules',
         type: 'project',
+        projectPath: '/repo/code-agent',
         content: 'Memory audit should explain why a rule was injected.',
         entryId: 'mem_entry_rules',
         status: 'active',
@@ -582,6 +584,7 @@ describe('memory.ipc memoryAudit', () => {
       name: 'Project Rules',
       description: 'Follow project rules',
       type: 'project',
+      projectPath: '/repo/code-agent',
       content: 'Memory audit should explain why a rule was injected.',
       entryId: 'mem_entry_rules',
       status: 'active',
@@ -607,6 +610,7 @@ describe('memory.ipc memoryAudit', () => {
         name: input.name,
         description: input.description,
         type: input.type,
+        projectPath: oldFile.projectPath,
         content: input.content,
         entryId: input.entryId ?? oldFile.entryId,
         status: input.status ?? oldFile.status,

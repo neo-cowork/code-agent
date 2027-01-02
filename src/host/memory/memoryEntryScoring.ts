@@ -34,7 +34,7 @@ export function expandTokensWithWordSegments(query: string, tokens: string[]): s
 }
 
 function projectMemoryMatches(entry: MemoryEntry, match: ProjectMemoryMatch): boolean {
-  if (!entry.projectPath) return true;
+  if (!entry.projectPath?.trim()) return false;
   const entryKey = match.entryKeys.get(entry.id);
   return Boolean(match.requestKey && entryKey && entryKey === match.requestKey);
 }

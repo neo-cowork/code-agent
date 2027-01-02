@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, renderHook, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectTrustConfirmCard } from '../../../src/renderer/components/features/chat/ProjectTrustConfirmCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { clearFailedSend, mergeFailedSendOutbox, recordFailedSend } from '../../../src/renderer/stores/failedSendOutbox';
+import { useSidebarAttention } from '../../../src/renderer/components/features/sidebar/useSidebarAttention';
+import { useSidebarSessionStates } from '../../../src/renderer/hooks/useSidebarSessionStates';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -14,7 +18,7 @@ import type { ProjectDetail } from '../../../src/shared/contract/project';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), domain: vi.fn(), detail: vi.fn(), update: vi.fn() }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({ default: {
-  unsafeInvoke: mocks.confirm, invokeDomain: mocks.domain,
+  on: vi.fn(), unsafeInvoke: mocks.confirm, invokeDomain: mocks.domain,
 } }));
 vi.mock('../../../src/renderer/services/projectClient', () => ({
   getProjectDetail: mocks.detail, getProjectSourceGitStates: async () => [],
@@ -53,15 +57,90 @@ beforeEach(() => {
   }] });
   mocks.detail.mockResolvedValue(detail);
   mocks.update.mockResolvedValue(detail);
-  mocks.domain.mockResolvedValue({});
+  mocks.domain.mockResolvedValue({ canonicalRealpath: '/repo/reselected' });
 });
 afterEach(() => {
   cleanup();
+  clearFailedSend('session-a');
   useMessageActionStore.getState().unregister();
   useSessionStore.setState({ currentSessionId: null, sessions: [], messages: [] });
 });
 
 describe('ProjectTrustConfirmCard rejection recovery', () => {
+  it.each(['running', 'queued', 'paused', 'cancelling'] as const)(
+    'keeps the resent task %s until it settles, then shows the other failure',
+    (status) => {
+      const id = 'session-a';
+      const previous = useTaskStore.getState().sessionStates;
+      for (const clientId of ['first', 'second']) {
+        recordFailedSend(id, { ...messages[0]!, id: clientId }, {
+          ...messages[1]!, id: clientId + '-failure',
+          metadata: { ...messages[1]!.metadata, retryClientMessageId: clientId },
+        });
+      }
+      const { result, unmount } = renderHook(useSidebarSessionStates);
+      try {
+        expect(result.current[id]?.status).toBe('error');
+        act(() => {
+          clearFailedSend(id, 'first');
+          useTaskStore.setState({ sessionStates: { [id]: { status } } });
+        });
+        expect(result.current[id]?.status).toBe(status);
+        act(() => useTaskStore.setState({ sessionStates: { [id]: { status: 'idle' } } }));
+        expect(result.current[id]?.status).toBe('error');
+        act(() => clearFailedSend(id, 'second'));
+        expect(result.current[id]?.status).toBe('idle');
+      } finally {
+        unmount();
+        useTaskStore.setState({ sessionStates: previous });
+      }
+    },
+  );
+
+  it('keeps the trust dot even when the chat already has a viewed failure receipt', () => {
+    const row = useSessionStore.getState().sessions[0]!;
+    const key = 'neo.sidebar.viewedFailures.v1';
+    localStorage.setItem(key, JSON.stringify([[row.id, { revision: '1/0/0' }]]));
+    recordFailedSend(row.id, messages[0]!, messages[1]!);
+    const { result, unmount } = renderHook(() => {
+      const tasks = useSidebarSessionStates();
+      return useSidebarAttention(new Map(), tasks).viewedFailure(row);
+    });
+    try {
+      expect(result.current).toBe(false);
+      act(() => clearFailedSend(row.id));
+      expect(result.current).toBe(true);
+    } finally {
+      unmount();
+      localStorage.removeItem(key);
+    }
+  });
+
+  it('restores the confirmation failure and sidebar error from the outbox', async () => {
+    useSessionStore.setState({ currentSessionId: 'session-a' });
+    recordFailedSend('session-a', messages[0]!, messages[1]!);
+    mocks.confirm.mockResolvedValue({ confirmed: false, reason: 'identity_changed', folderName: 'notes' });
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    const expected = copy.reasons.identity_changed.replace('{name}', 'notes');
+    const first = render(<ProjectTrustConfirmCard node={node} />);
+    fireEvent.click(screen.getByRole('button', { name: copy.button }));
+    await screen.findByText(expected);
+    expect(localStorage.getItem('neo-failed-send-outbox:session-a')).toContain('identity_changed');
+    first.unmount();
+    const restored = mergeFailedSendOutbox('session-a', [], []);
+    const restoredNode = projectTurns(restored, 'session-a', false).turns.flatMap((turn) => turn.nodes)
+      .find((item) => item.messageId === 'trust-error' || item.id.startsWith('trust-error'))!;
+    function SidebarStatus() {
+      return <span>{useSidebarSessionStates()['session-a']?.status}</span>;
+    }
+    render(<><ProjectTrustConfirmCard node={restoredNode} /><SidebarStatus /></>);
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.reselect })).toBeTruthy();
+    expect(screen.getByText('error')).toBeTruthy();
+    act(() => clearFailedSend('session-a', 'original-client-id'));
+    expect(screen.queryByText('error')).toBeNull();
+  });
+
   it.each(['zh', 'en'] as const)('renders a distinct plain sentence for every reason in %s', async (language) => {
     useAppStore.setState({ language });
     const copy = languages[language].turnCard.projectTrustConfirm;

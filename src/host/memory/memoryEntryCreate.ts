@@ -35,12 +35,14 @@ export async function createManualMemoryEntry(
   const kind = request?.kind;
   if (!kind || !MANUAL_CREATE_KINDS.has(kind)) throw new Error(MEMORY_CREATE_ERROR.KIND_FORBIDDEN);
 
+  const projectPath = kind === 'project' ? request?.projectPath?.trim() || null : null;
+  if (kind === 'project' && !projectPath) throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
+
   const normalized = normalizeForCompare(content);
   const { entries } = await listUnifiedMemoryEntries(db);
-  const existing = entries.find((entry) => entry.status === 'active' && normalizeForCompare(entry.content) === normalized);
+  const existing = entries.find((entry) => entry.status === 'active' && entry.projectPath === projectPath && normalizeForCompare(entry.content) === normalized);
   if (existing) return { created: false, duplicate: true, entry: existing };
 
-  const projectPath = kind === 'project' ? request?.projectPath?.trim() || null : null;
   const now = Date.now();
   const built = buildActiveMemoryEntryFromInbox({
     candidateId: `manual:${now}:${Math.random().toString(36).slice(2, 10)}`,

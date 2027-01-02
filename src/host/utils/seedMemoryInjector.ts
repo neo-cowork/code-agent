@@ -130,6 +130,7 @@ export function buildSeedMemoryBlock(
     const excluded = new Set(excludeEntryIds);
     const memories = candidates.filter((memory) => {
       const entry = storedMemoryToEntry(memory);
+      if (entry.scope === 'project' && (!projectPath || !entry.projectPath?.trim())) return false;
       if (allowedScopes && !allowedScopes.includes(entry.scope)) return false;
       if (blockGlobal && !memory.projectPath) return false;
       return !pausedEntryIds.has(entry.id) && !excluded.has(entry.id);

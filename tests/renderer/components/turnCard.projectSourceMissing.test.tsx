@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnBasedTraceView } from '../../../src/renderer/components/features/chat/TurnBasedTraceView';
 import { useAgentIPC } from '../../../src/renderer/hooks/agent/useAgentIPC';
+import { useSidebarSessionStates } from '../../../src/renderer/hooks/useSidebarSessionStates';
 import { languages, type Language } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { clearFailedSend } from '../../../src/renderer/stores/failedSendOutbox';
@@ -142,7 +143,7 @@ describe('source_missing send failure vs not_trusted confirm card', () => {
     expect(text).not.toContain('需要你确认');
     expect(text).not.toContain('Confirm and resend');
     expect(text).not.toContain('needs your confirmation');
-    expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('idle');
+    expect(renderHook(useSidebarSessionStates).result.current[SESSION_ID]?.status).toBe('idle');
     expect(useSessionStore.getState().messages.find((message) => message.role === 'assistant')?.metadata).toMatchObject({
       sendFailureCode: 'PROJECT_SOURCE_TRUST',
       sendFailureKind: 'source_missing',
@@ -156,7 +157,7 @@ describe('source_missing send failure vs not_trusted confirm card', () => {
     expect(screen.getByText('这个项目文件夹需要你确认后 Neo 才能使用。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认并重发' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重新选择文件夹' })).toBeNull();
-    expect(useTaskStore.getState().sessionStates[SESSION_ID]?.status).toBe('error');
+    expect(renderHook(useSidebarSessionStates).result.current[SESSION_ID]?.status).toBe('error');
   });
 
   it('reselect then save still confirms and resends the original message', async () => {

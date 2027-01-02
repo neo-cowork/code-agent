@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { IpcMain } from '../platform';
 import { getDefaultWorkDirectory } from '../config/configPaths';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
@@ -99,7 +101,10 @@ const folderTrustHandlers: RawDomainRouteHandlers<FolderTrustDomainRequest, Fold
         error: { code: 'INVALID_PAYLOAD', message: 'folderTrust:set requires state trusted or blocked.' },
       };
     }
-    return { success: true, data: await setFolderTrust(workingDirectory, payload.state, payload.decidedBy) };
+    const path = payload.decidedBy === 'project-settings' && /^~(?:[\\/]|$)/.test(workingDirectory)
+      ? join(homedir(), workingDirectory.slice(2))
+      : workingDirectory;
+    return { success: true, data: await setFolderTrust(path, payload.state, payload.decidedBy) };
   },
   revoke: async (getAppService, payload) => ({
     success: true,
