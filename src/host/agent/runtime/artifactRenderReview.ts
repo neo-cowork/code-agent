@@ -426,7 +426,8 @@ export type ArtifactRenderReviewDeps = {
   rasterize?: (filePath: string, screenshotDir: string, signal?: AbortSignal) => Promise<string[]>;
   checkXlsx?: (filePath: string) => Promise<ArtifactRenderIssue[]>;
   checkPptx?: (filePath: string) => Promise<ArtifactRenderIssue[]>;
-  checkHtml?: (filePath: string) => Promise<HtmlQualityCheckResult>;
+  checkHtml?: (filePath: string, options?: { screenshotDir?: string }) => Promise<HtmlQualityCheckResult>;
+  captureHtmlScreenshots?: (filePath: string, screenshotDir: string, signal?: AbortSignal) => Promise<string[]>;
   checkImage?: (filePath: string, options?: ImageQualityCheckOptions) => Promise<ImageQualityCheckResult>;
   checkVideo?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<VideoQualityCheckResult>;
   extractVideoFrames?: (filePath: string, outDir: string, durationSec: number, signal?: AbortSignal) => Promise<string[]>;
@@ -523,7 +524,7 @@ async function reviewRenderableDeliverables(
   const rasterize = deps.rasterize ?? rasterizeDeliverable;
   const checkXlsx = deps.checkXlsx ?? checkXlsxStructure;
   const checkPptx = deps.checkPptx ?? inspectPptxQuality;
-  const checkHtml = deps.checkHtml ?? ((p: string) => inspectHtmlQuality(p));
+  const checkHtml = deps.checkHtml ?? ((p: string, options?: { screenshotDir?: string }) => inspectHtmlQuality(p, options));
   const checkImage = deps.checkImage ?? inspectImageQuality;
   const checkVideo = deps.checkVideo ?? inspectVideoQuality;
   const extractVideoFrames = deps.extractVideoFrames ?? extractVideoReviewFrames;
@@ -531,6 +532,7 @@ async function reviewRenderableDeliverables(
   const issues: ArtifactRenderIssue[] = [];
   const filesReviewed: string[] = [];
   const videoDurations = new Map<string, number>();
+  const htmlScreenshots = new Map<string, { dir: string; canonicalDir: string | null; screenshots: string[] }>();
   const recordReviewed = (filePath: string) => {
     if (!filesReviewed.includes(filePath)) filesReviewed.push(filePath);
   };
@@ -541,6 +543,7 @@ async function reviewRenderableDeliverables(
   const remainingTurn = (): number => Math.max(0, turnBudget - priorCalls - vlmCalls);
   const remainingDelivery = (): number => Math.max(0, deliveryBudget - vlmCalls);
 
+  try {
   // Phase 1: Deterministic structural / geometric / DOM / pixel checks FIRST.
   for (const { filePath, canonicalPath } of authorizedFiles) {
     if (abortSignal?.aborted) {
@@ -557,7 +560,13 @@ async function reviewRenderableDeliverables(
       issues.push(...docIssues);
       if (needsRevision(docIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
     } else if (HTML_EXTENSIONS.has(ext)) {
-      const htmlRes = await checkHtml(canonicalPath);
+      const shotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'html-render-review-'));
+      const htmlRes = await checkHtml(canonicalPath, { screenshotDir: shotDir });
+      htmlScreenshots.set(filePath, {
+        dir: shotDir,
+        canonicalDir: canonicalizeExistingDir(shotDir),
+        screenshots: htmlRes.screenshots ?? [],
+      });
       const htmlIssues = normalizeIssueFile(htmlRes.issues, filePath);
       issues.push(...htmlIssues);
       if (needsRevision(htmlIssues)) { recordReviewed(filePath); setFileResult(filePath, 'failed'); }
@@ -630,7 +639,6 @@ async function reviewRenderableDeliverables(
   let stopPhase2 = false;
   for (const { filePath, canonicalPath } of authorizedFiles) {
     const ext = extensionOf(filePath);
-    if (HTML_EXTENSIONS.has(ext)) continue;
 
     if (stopPhase2 || abortSignal?.aborted) {
       if (abortSignal?.aborted) aborted = true;
@@ -638,7 +646,27 @@ async function reviewRenderableDeliverables(
       continue;
     }
 
-    if (OFFICE_RENDERABLE.has(ext)) {
+    if (HTML_EXTENSIONS.has(ext)) {
+      if (fileResultsMap.get(filePath)?.status !== 'passed') continue;
+      if (remainingTurn() <= 0 || remainingDelivery() <= 0) continue;
+      const entry = htmlScreenshots.get(filePath);
+      if (!entry) continue;
+      const issueCountBefore = issues.length;
+      try {
+        const shots = deps.captureHtmlScreenshots
+          ? await deps.captureHtmlScreenshots(filePath, entry.dir, abortSignal)
+          : entry.screenshots;
+        for (let index = 0; index < shots.length; index += 1) {
+          const outcome = await runVlmOnImage(filePath, shots[index], index + 1, ext, entry.canonicalDir);
+          if (outcome === 'aborted' || outcome === 'budget_exhausted') { stopPhase2 = true; break; }
+          if (outcome === 'blocked_boundary') { setFileResult(filePath, 'skipped', 'skipped_boundary'); break; }
+        }
+      } catch (error: unknown) {
+        if (isAbortError(error) || abortSignal?.aborted) { aborted = true; stopPhase2 = true; }
+        else logger.warn(`html visual review failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (needsRevision(issues.slice(issueCountBefore))) setFileResult(filePath, 'failed');
+    } else if (OFFICE_RENDERABLE.has(ext)) {
       if (ext !== 'pdf' && !hasLibreOffice) {
         setFileResult(filePath, 'skipped', 'skipped_no_libreoffice');
         continue;
@@ -742,6 +770,11 @@ async function reviewRenderableDeliverables(
     return stampOf(aggregateStatus, issues, filesReviewed, used, fileResults);
   }
   return stampOf('passed', issues, filesReviewed, used, fileResults);
+  } finally {
+    for (const entry of htmlScreenshots.values()) {
+      fs.rmSync(entry.dir, { recursive: true, force: true });
+    }
+  }
 }
 
 function buildVisualRepairPrompt(issues: readonly ArtifactRenderIssue[]): string {
