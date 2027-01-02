@@ -8,7 +8,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -560,6 +560,108 @@ it('keeps a non-empty delegated conclusion without a file receipt', async () => 
   expect(result.headline).toContain('已完成');
   expect(result.parentChat).not.toContain('重试');
   expect(host.logger.info).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
+});
+
+describe('undeclared pre-startedAt timestamp anchor', () => {
+  const editRequest = 'Edit and save the image camera-front.jpg in place.';
+  const frontCamera = 'camera-front.jpg';
+
+  it('completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'pre-started-edit-'));
+    const path = join(host.workspace, frontCamera);
+    writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    utimesSync(path, 1, 1);
+    const beforeHash = digest(readFileSync(path));
+    expect(beforeHash).toBe('188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060');
+
+    // Match macOS birthtime-anchored fixtures: staged mtime=1000, user timestamp=1001, rewritten mtime=1011.
+    const timestamp = 1001;
+    const rewrittenMtime = 1011;
+    host.toolMessages = [
+      { id: 'request', role: 'user', content: editRequest, timestamp },
+      { id: 'c-edit', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'edit', name: 'image_generate', arguments: { output_path: frontCamera } }] },
+      { id: 'r-edit', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'edit', success: true, metadata: {
+          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: frontCamera, path, mimeType: 'image/jpeg' },
+        },
+      }] },
+    ];
+    host.duringRun = () => {
+      writeFileSync(path, readFileSync('tests/fixtures/background-output/edited.jpg'));
+      utimesSync(path, new Date(rewrittenMtime), new Date(rewrittenMtime));
+    };
+
+    const launchBefore = Date.now();
+    const result = await project('completed', { prompt: editRequest });
+    const afterHash = digest(readFileSync(path));
+    const finalMtime = statSync(path).mtimeMs;
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({
+      leg: 'pre-started-edit', request: editRequest, bound: false, timestamp, finalMtime, launchBefore, decision,
+      before: { [frontCamera]: beforeHash }, after: { [frontCamera]: afterHash }, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat,
+    }) + '\n');
+
+    expect(timestamp).toBeLessThan(launchBefore);
+    expect(finalMtime).toBeGreaterThanOrEqual(timestamp);
+    expect(finalMtime).toBeLessThan(launchBefore);
+    expect(afterHash).toBe('3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94');
+    expect(result.event.type).toBe('task_completed');
+    expect(result.row.status).toBe('completed');
+    expect(result.stored.status).toBe('completed');
+    expect(decision).toMatchObject({ event: 'deliverable_undeclared_check', outcome: 'written_this_run', reason: 'explicit_edit' });
+    expect(result.event.data).toMatchObject({ requestedWrite: { outcome: 'written_this_run', files: [{ path }] } });
+    expect(result.stored.outputRefs.map(ref => ref.path)).toEqual([path]);
+    expect(result.headline).toContain('已完成');
+    expect(result.parentChat).toContain(frontCamera);
+    expect(result.parentChat).not.toContain('重试');
+  });
+
+  it('rejects an untouched pre-existing file stamped 1 ms before the user-message timestamp', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'pre-started-untouched-'));
+    const path = join(host.workspace, frontCamera);
+    writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    utimesSync(path, 1, 1);
+    const beforeHash = digest(readFileSync(path));
+
+    const timestamp = 1001;
+    host.toolMessages = [
+      { id: 'request', role: 'user', content: editRequest, timestamp },
+      { id: 'c-edit', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'edit', name: 'image_generate', arguments: { output_path: frontCamera } }] },
+      { id: 'r-edit', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'edit', success: true, metadata: {
+          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: frontCamera, path, mimeType: 'image/jpeg' },
+        },
+      }] },
+    ];
+    host.duringRun = () => undefined;
+
+    const result = await project('failed', { prompt: editRequest });
+    const afterHash = digest(readFileSync(path));
+    const finalMtime = statSync(path).mtimeMs;
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({
+      leg: 'pre-started-untouched', request: editRequest, bound: false, timestamp, finalMtime, decision,
+      before: { [frontCamera]: beforeHash }, after: { [frontCamera]: afterHash }, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat,
+    }) + '\n');
+
+    expect(afterHash).toBe(beforeHash);
+    expect(finalMtime).toBe(1000);
+    expect(result.event.type).toBe('task_completed');
+    expect(decision).toMatchObject({ event: 'deliverable_undeclared_check', outcome: 'unverified', reason: 'no_verified_write' });
+    expect(result.row.status).toBe('failed');
+    expect(result.stored.status).toBe('failed');
+    expect(result.event.data).not.toHaveProperty('requestedWrite');
+    expect(result.stored.outputRefs).toEqual([]);
+    expect(result.headline).toContain('没有完成');
+    expect(result.parentChat).toContain('重试');
+    expect(result.parentChat).not.toContain(frontCamera);
+  });
 });
 
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
