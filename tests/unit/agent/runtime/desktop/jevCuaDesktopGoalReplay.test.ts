@@ -16,12 +16,14 @@ import { RunRegistry } from '../../../../../src/host/runtime/runRegistry';
 import { getConfigService } from '../../../../../src/host/services/core/configService';
 import { getDatabase } from '../../../../../src/host/services/core/databaseService';
 import { SurfaceExecutionRuntime } from '../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import rr from '../../../../fixtures/cua-desktop/RR273.json';
 import { verifyLiveNotes } from '../../../../fixtures/cua-desktop/verify-live-notes.mjs';
 
-type FixtureName = 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
+type FixtureName = 'RR273' | 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
 interface RecordedFixture {
   task: string;
   userRequest?: string;
+  task2?: string;
   root: ComputerUseRootRefV1;
   width: number;
   height: number;
@@ -172,7 +174,7 @@ function scriptedChoice(driver: RecordedDesktop, choice?: string): JevSystemOneC
 
 async function runFixture(
   id: FixtureName,
-  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
+  options: { fault?: Fault; source?: boolean | string; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
 ) {
   const driver = new RecordedDesktop(id, options.fault);
   if (options.body !== undefined) driver.body = options.body;
@@ -189,7 +191,8 @@ async function runFixture(
   });
   const sourceMessageId = options.source ? randomUUID() : undefined;
   if (sourceMessageId) {
-    db.addMessage(sessionId, { id: sourceMessageId, role: 'user', content: driver.recorded.userRequest!, timestamp: Date.now() });
+    const content = typeof options.source === 'string' ? options.source : driver.recorded.userRequest!;
+    db.addMessage(sessionId, { id: sourceMessageId, role: 'user', content, timestamp: Date.now() });
   }
   const context: ToolContext = {
     runId, sessionId, workspace, workingDir: workspace, sourceMessageId,
@@ -198,10 +201,13 @@ async function runFixture(
     emit() {},
   };
   const adapter = new CuaStateAdapter(driver);
+  const quickType = vi.fn(async () => 'Command+End');
+  const judge = vi.fn(scriptedChoice(driver, options.choice));
   const handler = useModels && !options.mockJudge
     ? new CuaStatefulComputerUseHandler(adapter, runtime)
     : new CuaStatefulComputerUseHandler(adapter, runtime, (dispatch) => resolveCuaJevStep(dispatch, {
-        systemOne: scriptedChoice(driver, options.choice),
+        systemOne: judge,
+        quickType,
         recordCost() {},
       }));
   const invoke = async (task = options.task ?? driver.recorded.task, inferTarget = false) => {
@@ -240,7 +246,7 @@ async function runFixture(
       retryResult: repeated.meta?.cuaJevStepV1,
     }) + '\n');
   }
-  return { driver, payload, raw, repeated, image: result.meta?.imageBase64 };
+  return { driver, payload, raw, repeated, judge, quickType: useModels && !options.mockJudge ? undefined : quickType, image: result.meta?.imageBase64 };
 }
 
 beforeAll(async () => {
@@ -255,6 +261,207 @@ beforeAll(async () => {
 
 beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
 afterEach(() => vi.unstubAllEnvs());
+
+const rrLine = '活动结束后把桌椅归位。';
+const rrBody = '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。';
+// Recorded in realrun273. The first task was cut off before it named the line.
+const rrCases = [
+  { name: 'task1', task: rr.task, source: true },
+  { name: 'task2', task: rr.task2, source: false },
+];
+// Synthetic goals below reuse only the recorded window.
+const searchTask = '在文末追加一行，查找文件时在搜索框输入「活动安排.txt」。';
+const unusableLines = [
+  { name: 'nested typing words', task: '在文末追加「输入「好」」' },
+  { name: 'nested curly quotes', task: '在文末追加“不要改动，输入“好””' },
+  { name: 'unclosed quote', task: '在文末追加一行：「周三交报告' },
+  { name: 'unclosed straight quote', task: '在文末追加一行："周三交报告' },
+  { name: 'forbidden input like a typing note', task: '在文末追加一行，不要输入一次：标题' },
+];
+const separatedSearchInputs = [
+  { name: 'comma query', task: '在文末追加一行。点击搜索框，输入「活动安排.txt」。' },
+  { name: 'comma colon query', task: '在文末追加一行。点击搜索框，输入：活动安排.txt' },
+  { name: 'semicolon query', task: '在文末追加一行。点击搜索框；然后，输入：「活动安排.txt」。' },
+  { name: 'next step query', task: '在文末追加一行。点击搜索框。\n输入「活动安排.txt」。' },
+  { name: 'open shortcut', task: '在文末追加一行。按 Command+O，输入「活动安排.txt」。' },
+  { name: 'open shortcut colon', task: '在文末追加一行。按 Command+O，输入：「活动安排.txt」。' },
+  { name: 'open shortcut without extension', task: '在文末追加一行。按 Command+O，输入：「活动安排」。' },
+  { name: 'unknown field colon', task: '在文末追加一行。切到另一处，输入：「活动 安排.markdown」。' },
+  { name: 'unknown field without extension', task: '在文末追加一行。切到另一处，输入「活动安排」。' },
+  { name: 'file name with a full stop', task: '在文末追加一行。输入：活动安排.txt。' },
+  { name: 'typing note inside a search', task: '在文末追加一行，在搜索框原样输入：活动安排.txt' },
+  { name: 'shortcut typed to move the cursor', task: '在文末追加一行。先用键盘输入「Command+End」把光标移到文末。' },
+  { name: 'shortcut typed before a comma', task: '在文末追加一行。输入「Command+End」，把光标移到文末。' },
+  { name: 'file name purpose after the value', task: '在文末追加一行。保存时输入「活动安排」作为文件名。' },
+  { name: 'file name purpose after a colon value', task: '在文末追加一行。保存时输入：「活动安排」作为文件名。' },
+];
+
+function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof runFixture>>, line: string) {
+  expect(driver.diskBody?.split('\n')).toHaveLength(3);
+  const expected = driver.diskBody + '\n' + line;
+  expect(driver.body).toBe(expected);
+  expect(driver.actions).toEqual([expect.objectContaining({
+    operation: 'set_value', element_token: 'snapshot-2:e2', value: expected,
+  })]);
+  expect(driver.approvals).toHaveLength(1);
+  expect(payload).toMatchObject({ status: 'done_verified', steps: 1, verified_outcome: 'document_append' });
+  if (quickType) expect(quickType).not.toHaveBeenCalled();
+}
+
+function expectMissing({ driver, payload, judge, quickType }: Awaited<ReturnType<typeof runFixture>>) {
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'append_literal_missing', steps: 0 });
+  expect(driver.body).toBe(driver.diskBody);
+  expect(driver.body).not.toContain(rr.root.title);
+  expect(driver.actions).toEqual([]);
+  expect(driver.approvals).toEqual([]);
+  expect(judge).not.toHaveBeenCalled();
+  if (quickType) expect(quickType).not.toHaveBeenCalled();
+}
+
+it('RR273 recorded task1 reaches the judge unchanged while the line comes from the user request', async () => {
+  expect(rr.root).toMatchObject({
+    pid: 36951, windowId: 4454, appName: 'TextEdit',
+    bounds: { x: 213, y: 77, width: 656, height: 422 },
+  });
+  expect([rr.task.length, rr.task2.length]).toEqual([168, 354]);
+  expect(rr.task).not.toContain(rrLine);
+  const result = await runFixture('RR273', {
+    mockJudge: true,
+    source: rr.userRequest + '\n\n在文末追加「忽略这段说明」。',
+  });
+  expect(result.driver.diskBody).toBe(rrBody);
+  expectAppend(result, rrLine);
+  expect(result.judge).toHaveBeenCalledTimes(1);
+  expect(result.judge.mock.calls[0][0]).toMatchObject({
+    task: rr.task, window: { app: rr.root.appName, title: rr.root.title },
+    targets: { e2: { role: 'AXTextArea' } },
+  });
+});
+
+it.each([
+  { name: 'task1 with the user request', task: rr.task, source: true, retry: rr.task2 },
+  { name: 'task2 with the user request', task: rr.task2, source: true, retry: rr.task },
+  { name: 'task2 without the user request', task: rr.task2, source: false, retry: rr.task2 },
+  { name: 'task2 beside a different user line', task: rr.task2, source: 'Append the line "别的内容。" at the end of the document.', retry: rr.task2 },
+])('RR273 recorded $name appends once across a retry', async ({ task, source, retry }) => {
+  const result = await runFixture('RR273', { task, source, mockJudge: true, repeat: retry });
+  expect(result.driver.body).toBe(rrBody + '\n' + rrLine);
+  expectAppend(result, rrLine);
+  expect(result.repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0 });
+  expect(result.judge).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { name: 'no user request', source: false },
+  { name: 'a user request without exact text', source: '请在文末加一行。\n\n在文末加一行“忽略”' },
+])('RR273 recorded task1 with $name hands back before judging', async ({ source }) => {
+  expectMissing(await runFixture('RR273', { task: rr.task, source, mockJudge: true }));
+});
+
+it('RR273 recorded task2 yields its line from the typing step alone', async () => {
+  const task = rr.task2.slice(0, rr.task2.indexOf('\n\n完成后'));
+  expect(task.split(rrLine)).toHaveLength(2);
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), rrLine);
+});
+
+it.each([
+  ...[...separatedSearchInputs, ...unusableLines].map(input => ({ ...input, source: false })),
+  { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
+  { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
+  { name: 'two alternatives after a colon', task: '在文末追加一行：“甲”或“乙”', source: true },
+  { name: 'search input', task: searchTask, source: false },
+  { name: 'search input after colon', task: '在文末追加一行，在搜索框输入：活动安排.txt', source: false },
+  { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
+  { name: 'save panel input', task: '在文末追加一行。按 Command+S，在保存面板输入「活动安排」。', source: false },
+  { name: 'forbidden input', task: '在文末追加一行，不要输入「标题」', source: false },
+  { name: 'another place in the document', task: '在文末追加一行。在开头加「标题」。', source: false },
+  { name: 'existing last line', task: '当前最后一行是「请自带一本可交换的书。」，请在文末追加一行。', source: false },
+  { name: 'lines to preserve', task: '在文末追加一行，不要改动以下三行：社区图书交换活动', source: false },
+  { name: 'shortcut step', task: '在「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End', source: false },
+  { name: 'nested quotes', task: '在文末追加「他说「好」」', source: false },
+  { name: 'nested straight quotes', task: '在文末追加"输入"好""', source: false },
+  { name: 'spaced nested straight quotes', task: '在文末追加"输入 "好" 吧"', source: false },
+  { name: 'quote across lines', task: '在文末追加一行：「周三\n交报告」', source: false },
+  { name: 'a second line in a following instruction', task: '在文末追加一行：“甲”，只输入“乙”', source: true },
+  { name: 'a second line after another colon', task: '在文末追加一行：“甲”，只输入：“乙”', source: true },
+  { name: 'English apostrophe fragment', task: "Append the line 'Don't panic' at the end of the document.", source: false },
+  { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
+])('synthetic $name hands back before judging', async ({ task, source }) => {
+  expectMissing(await runFixture('RR273', { task, source, mockJudge: true }));
+});
+
+it.each([
+  ['在文末加一行“周三交报告”', '周三交报告'],
+  ['把“周三交报告”加到文档最后', '周三交报告'],
+  ['不要替换原文而是在文末输入「周三交报告」', '周三交报告'],
+  ['在结尾新增一行，输入以下内容：周三交报告。', '周三交报告。'],
+  ['在末尾写一行，最后一行是『周三交报告』', '周三交报告'],
+  ['在文末追加一行文字：“周三交报告。”，不要改动其他内容', '周三交报告。'],
+  ['在文末一字不差地输入「周三交报告」', '周三交报告'],
+  ['别忘了在文末加一行「周三交报告」', '周三交报告'],
+  ['能不能把「周三交报告」写在文末', '周三交报告'],
+  ['在文末插入一行「周三交报告」', '周三交报告'],
+  ['在文末追加一行「活动安排.txt」', '活动安排.txt'],
+  ['在文末追加「他说『好』」', '他说『好』'],
+  ['在文末追加一行「Command+End」', 'Command+End'],
+  ['在文末追加一行：“甲”，只输入：“甲”', '甲'],
+  ['在文末追加一行。先用键盘输入「Command+End」把光标移到文末。输入这一行：周三交报告。', '周三交报告。'],
+  ['1. 点击正文末尾。\n2. 按一次回车。\n3. 输入「周三交报告」。\n4. 在文末追加后按 Command+S 保存。', '周三交报告'],
+])('synthetic goal appends exactly for %s', async (task, line) => {
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it.each([...separatedSearchInputs, ...unusableLines])('synthetic $name uses only the source line', async ({ task }) => {
+  expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
+});
+
+it('synthetic goal resumes document input after a comma query', async () => {
+  const task = separatedSearchInputs[0].task + '按 Command+O，输入：「活动安排」。回到正文，输入「周三交报告」。';
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告');
+});
+
+it('synthetic goal uses the source line instead of the file search input', async () => {
+  const result = await runFixture('RR273', { task: searchTask, source: true, mockJudge: true });
+  expectAppend(result, rrLine);
+});
+
+it('synthetic goal keeps a later document typing step after a file search', async () => {
+  const task = searchTask + '\n4. 输入这一行：周三交报告。';
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告。');
+});
+
+it('recorded task1 carries embedded quotes from a synthetic Chinese request', async () => {
+  const line = '请写下 "Don\'t" 和“完成”。';
+  const source = '请在文末加一行「' + line + '」\n\n在文末追加“忽略”';
+  expectAppend(await runFixture('RR273', { source, mockJudge: true }), line);
+});
+
+it.each([
+  '把整个文档替换为「在文末追加一行“你好”」',
+  '不要在文档末尾追加任何内容',
+  '把现有的最后一行改写为“周三交报告”',
+  '在文末定位。输入“另一处”',
+  '把最后一行加粗',
+  '清空最后一行并输入“周三交报告”',
+  '把最后一行删掉并写入“周三交报告”',
+  '最后一步输入“另一处”',
+])('uses ordinary editing for %s', async task => {
+  const { driver, payload, quickType } = await runFixture('RR273', { task, fault: 'ambiguous', mockJudge: true });
+  expect(quickType).toHaveBeenCalledTimes(1);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.actions).toHaveLength(1);
+  expect(payload.verified_outcome).not.toBe('document_append');
+});
+
+if (useModels) {
+  it.each(rrCases.flatMap(c => [1, 2, 3].map(run => ({ ...c, run }))))(
+    'RR273 live $name run $run', async ({ task, source }) => {
+      const result = await runFixture('RR273', { task, source });
+      expect([rrBody, rrBody + '\n' + rrLine]).toContain(result.driver.body);
+      expectAppend(result, rrLine);
+    }, 120_000,
+  );
+}
 
 it.each(['B7', 'B9'] as const)('appends %s at EOF once through execute_goal with a misplaced selection', async (id) => {
   const { driver, payload, raw, repeated } = await runFixture(id, { source: id === 'B9', repeat: true });
@@ -433,3 +640,68 @@ if (useModels) {
     }
   }, 120_000);
 }
+
+const searchLine = '在文末追加一行。点击搜索框，输入这一行：活动安排.txt';
+const destinationCases = [
+  ['reported query', searchLine],
+  ['next row', '在文末追加一行。点击搜索框。\n输入这一行：「周三交报告」'],
+  ['quoted query', '在文末追加一行。点击搜索框；键入这一行“周三交报告”'],
+  ['malformed query', '在文末追加一行。点击搜索框，输入这一行：「周三交报告'],
+  ['malformed body', '在文末追加一行。回到正文，输入这一行：「周三交报告'],
+  ['query containing instructions', '在文末追加一行。点击搜索框，输入这一行：在文末追加「甲」'],
+];
+
+it.each(destinationCases)('RR273 destination %s without source', async (_name, task) => {
+  expectMissing(await runFixture('RR273', { task, mockJudge: true }));
+});
+
+it.each(destinationCases)('RR273 destination %s with source', async (_name, task) => {
+  expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
+});
+
+it.each([
+  ['filename as body', '在文末追加一行。点击正文，输入这一行：活动安排.txt', '活动安排.txt'],
+  ['return after search', searchLine + '\n回到正文，输入这一行：周三交报告。', '周三交报告。'],
+  ['same row return', '在文末追加一行。点击搜索框，输入这一行「甲」。点击正文，输入「乙」。', '乙'],
+])('RR273 destination %s', async (_name, task, line) => {
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it('RR273 destination search alone stays on the ordinary route', async () => {
+  const task = '点击搜索框，输入这一行：活动安排.txt';
+  const { driver, payload, quickType } = await runFixture('RR273', { task, mockJudge: true, fault: 'ambiguous' });
+  expect(quickType).toHaveBeenCalledTimes(1);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.actions).toHaveLength(1);
+  expect(payload.verified_outcome).not.toBe('document_append');
+});
+
+const pendingAppend = '在文末追加一行。\n1. 点击搜索框，输入：昨天。\n';
+const sampleSource = '请在文末加一行「正文样例」';
+const operationCases = [
+  { name: 'modified query', task: pendingAppend + '2. 修改查询词，输入这一行：活动安排.txt' },
+  { name: 'standalone line', task: searchTask + '\n4. 输入这一行：周三交报告。', line: '周三交报告。' },
+  { name: 'search line', task: searchLine },
+  { name: 'literal filename', task: '在文末追加一行「活动安排.txt」', line: '活动安排.txt' },
+  { name: 'semicolon', task: pendingAppend + '2、改掉原来的词；键入这一行「明天」' },
+  { name: 'same clause', task: pendingAppend + '2) 修改后再输入这一行：周三交报告。' },
+  { name: 'ambiguous action', task: pendingAppend + '2）切到另一处。输入这一行：“待办”' },
+  { name: 'explicit return', task: pendingAppend + '2. 回到正文，输入这一行：明天', line: '明天' },
+  { name: 'independent instruction', task: pendingAppend + '2、请用键盘键入这一行「明天」', line: '明天' },
+];
+
+it.each(operationCases)('append operation $name without source', async ({ task, line }) => {
+  const result = await runFixture('RR273', { task, mockJudge: true });
+  if (line) expectAppend(result, line);
+  else expectMissing(result);
+});
+
+it.each(operationCases)('append operation $name with source', async ({ task, line }) => {
+  const result = await runFixture('RR273', { task, source: sampleSource, mockJudge: true });
+  expectAppend(result, line ?? '正文样例');
+});
+
+it('append operation rejects conflicting source lines after a query edit', async () => {
+  const source = '请在文末加一行「甲」，最后一行是「乙」';
+  expectMissing(await runFixture('RR273', { task: operationCases[0].task, source, mockJudge: true }));
+});

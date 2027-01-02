@@ -214,13 +214,14 @@ implements ToolHandler<Record<string, unknown>, string> {
     };
     const driver = this.jevStepFactory(dispatch);
     if (!driver) return cuaJevStepUnarmedResult();
-    let task = request.task;
+    const task = request.task;
+    let sourceAppendLine: string | undefined;
     if (ctx.sourceMessageId && isAppendIntent(task) && !appendLiteral(task)) {
       try {
         const { getDatabase } = await import('../../../services/core/databaseService');
         const source = getDatabase().getMessageById(ctx.sessionId, ctx.sourceMessageId);
         if (source?.role === 'user' && !source.isMeta && typeof source.content === 'string') {
-          task = carryAppendLiteral(task, source.content);
+          sourceAppendLine = carryAppendLiteral(task, source.content);
         }
       } catch {
         // The loop hands back without writing if the originating message is unavailable.
@@ -229,6 +230,7 @@ implements ToolHandler<Record<string, unknown>, string> {
     return driver.run(
       {
         task,
+        sourceAppendLine,
         ...(request.target ? { target: request.target } : {}),
         ...(request.jevBudgetUsd !== undefined ? { jevBudgetUsd: request.jevBudgetUsd } : {}),
       },
