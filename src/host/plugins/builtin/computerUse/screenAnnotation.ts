@@ -48,8 +48,14 @@ function normalizeInstruction(value: unknown): string | null {
   }
   if (word) parts.push(word);
   const collapsed = parts.join(' ');
-  if (collapsed.length === 0 || [...collapsed].length > SCREEN_ANNOTATION_CAPTION_MAX_CHARS) return null;
-  return collapsed;
+  if (collapsed.length === 0) return null;
+  const chars = [...collapsed];
+  if (chars.length <= SCREEN_ANNOTATION_CAPTION_MAX_CHARS) return collapsed;
+  const limit = SCREEN_ANNOTATION_CAPTION_MAX_CHARS - 1;
+  const head = chars.slice(0, limit);
+  const lastSpace = head.lastIndexOf(' ');
+  const shortened = (lastSpace > limit / 2 ? head.slice(0, lastSpace) : head).join('').trimEnd();
+  return `${shortened}…`;
 }
 
 type ReadTarget = (args: Record<string, unknown>, context: CuaDriverCallContext) =>

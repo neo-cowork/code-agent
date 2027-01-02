@@ -1,3 +1,4 @@
+import { pointingContinuation } from '../delegatedPointingProgress';
 import { isUserRequest } from '../../../model/userRequest';
 import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 import { normalizeBackgroundTaskReportText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
@@ -75,7 +76,10 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   // Publish only the complete, normalized message from addAndPersistMessage.
   const wake = isBackgroundWakeRun(ctx.runtime);
   const holdHandoff = isLimitHandoff(ctx.runtime.control.forceFinalResponseReason);
-  const holdContent = wake || holdHandoff;
+  // A tool report may win the race during inference. Publish this short handoff
+  // only at commit, so split deltas and reconnect snapshots cannot outlive it.
+  const holdProgress = !!pointingContinuation(ctx.runtime);
+  const holdContent = wake || holdHandoff || holdProgress;
   // B2 only regenerates the suffix. Keep the unpublished prefix private until
   // the segment ends, then let the existing partial writer save a clean copy.
   let wakeDraft = '';
@@ -135,7 +139,10 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     // Never buffer model prose, reasoning or tool previews for a host-owned reply.
     if (hostReply && (typeof chunk === 'string' || ['text', 'reasoning', 'tool_call_start', 'tool_call_delta'].includes(chunk.type))) return;
     if (holdContent && (typeof chunk === 'string' || chunk.type === 'text')) {
-      if (!holdHandoff) wakeDraft += typeof chunk === 'string' ? chunk : chunk.content ?? '';
+      const text = typeof chunk === 'string' ? chunk : chunk.content ?? '';
+      if (wake && !holdHandoff) wakeDraft += text;
+      // Hide speculative progress from the renderer, but keep interrupted answers recoverable.
+      else if (holdProgress && !holdHandoff) ctx.runtime.turn.appendStreamedContent(text);
       noteStreamProgress(ctx.runtime.sessionId);
       return;
     }
@@ -145,7 +152,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       pushContent(chunk.content ?? '');
     } else if (chunk.type === 'reasoning') {
       // 推理模型的思考过程 (glm-4.7 等)
-      if (wake) noteStreamThinking(ctx.runtime.sessionId);
+      if (wake || holdProgress) noteStreamThinking(ctx.runtime.sessionId);
       else emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
     } else if (chunk.type === 'tool_call_start') {
       const latestUserMessage = modelMessages.findLast(isUserRequest);

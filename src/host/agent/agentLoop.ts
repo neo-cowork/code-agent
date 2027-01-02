@@ -1,3 +1,4 @@
+import { publishUnlessSuperseded } from './runtime/delegatedPointingProgress';
 import type { RunCancelReason } from '../runtime/runContext';
 // ============================================================================
 // Agent Loop - Core event loop for AI agent execution
@@ -178,7 +179,7 @@ export class AgentLoop {
       modelConfig: applyRunServiceTier(config.modelConfig, unattendedRun),
       toolExecutor: config.toolExecutor,
       messages: config.messages,
-      onEvent,
+      onEvent: publishUnlessSuperseded(onEvent),
       modelRouter: new ModelRouter(),
       // Goal 模式：轮次上限用契约的 maxTurns（通常 > 默认 30），否则走默认
       maxIterations: config.maxIterations

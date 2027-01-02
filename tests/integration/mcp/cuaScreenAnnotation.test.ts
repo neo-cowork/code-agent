@@ -8,7 +8,9 @@ import { resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
 import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
 import { activate } from '../../../src/host/plugins/builtin/computerUse';
 import { settleScreenAnnotation } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
-import type { AgentEvent } from '../../../src/shared/contract';
+import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+import type { AgentEvent, Message } from '../../../src/shared/contract';
 import {
   CUA_OBSERVATION_TTL_MS,
   SCREEN_ANNOTATION_FRONT_POLL_MS,
@@ -115,6 +117,18 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     });
   }
 
+  function finish(result: Awaited<ReturnType<typeof point>>) {
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: 'Show me the control.', timestamp: 1 },
+      { id: 'a', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'p', name: 'point_on_screen', arguments: {} }] },
+      { id: 'r', role: 'tool', content: '', timestamp: 3, toolResults: [{
+        toolCallId: 'p', success: result.success, error: result.error, metadata: result.metadata, output: result.output,
+      }] },
+      { id: 'last', role: 'assistant', content: 'I did not click.', timestamp: 4 },
+    ];
+    return resolveBackgroundRunCompletion({ getMessages: () => messages } as AgentOrchestrator, new Set(), undefined);
+  }
+
   function calls(): string[] {
     if (!existsSync(log)) return [];
     return readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).toolName);
@@ -123,7 +137,11 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
   it('emits the native Sign in frame from the authorized look', async () => {
     await install();
     await look();
-    expect(await point()).toMatchObject({ success: true });
+    const result = await point();
+    expect(result).toMatchObject({ success: true });
+    const completion = finish(result);
+    expect(completion.type).toBe('task_completed');
+    expect(completion.data.sensitiveStepReport).toBeUndefined();
     expect(annotations).toEqual([{
       phase: 'show', id: expect.any(String), ...signIn, caption: 'Click Sign in.', durationMs: 5000,
     }]);
@@ -139,6 +157,7 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     expect(result.error).toContain('The mark was not shown.');
     expect(result.error).toContain('untrusted screen text');
     expect(result.error).toContain('"Sign in"');
+    expect(finish(result).data.sensitiveStepReport).toBe('The mark did not appear on your screen. Find “Sign in” in the upper left of the window and click it yourself. Neo did not click or move the mouse.');
     expect(result.error).toContain('upper left of the window');
     expect(result.error).toContain('Give only this location in the task result and reply: upper left of the window.');
     expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(signIn)}`);
@@ -158,6 +177,7 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
     expect(result.error).toContain('The mark was not shown.');
     expect(result.error).toContain('untrusted screen text');
+    expect(finish(result).data.sensitiveStepReport).toBe('The mark did not appear on your screen. Open “Tools” in the menu bar at the top of the screen and find the item inside. Neo did not click or move the mouse.');
     expect(result.error).toContain('"Tools"');
     expect(result.error).toMatch(/menu bar at the top of the screen/i);
     expect(result.error).toMatch(/inside that menu/i);
@@ -175,6 +195,7 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     });
     expect(annotations).toEqual([expect.objectContaining(signIn)]);
     expect(expired).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(finish(expired).data.sensitiveStepReport).toBe('The mark did not appear on your screen.');
     expect(expired.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
   });
 
@@ -671,5 +692,45 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const r7OverlongCases = [
+    { scene: 'realrun:1468', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.' },
+    { scene: 'realrun:1999', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Continue after login" button at the bottom of the Notes window to sign in.' },
+    { scene: 'control-en:1456', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.' },
+    { scene: 'control-en:2095', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Continue after login" button in the "Notes Sign In" window to sign in.' },
+  ] as const;
+
+  it.each(r7OverlongCases)('shortens r7 over-long instruction on a valid first look when not shown ($scene)', async (args) => {
+    await install();
+    expect([...args.instruction].length).toBeGreaterThan(80);
+    await look();
+    const notShownRes = await point(args.element_index, options, args.instruction, undefined, false);
+    expect(notShownRes).toMatchObject({
+      success: false,
+      metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' },
+    });
+    expect(notShownRes.error).toContain('"Sign in"');
+    expect(notShownRes.error).toContain('upper left of the window');
+    const notShownCaption = (annotations.at(-1) as { caption: string }).caption;
+    expect([...notShownCaption].length).toBeLessThanOrEqual(80);
+    expect(notShownCaption.endsWith('…')).toBe(true);
+    expect(finish(notShownRes).data.sensitiveStepReport).toBe(
+      'The mark did not appear on your screen. Find “Sign in” in the upper left of the window and click it yourself. Neo did not click or move the mouse.',
+    );
+  });
+
+  it.each(r7OverlongCases)('shortens r7 over-long instruction on a valid first look when shown ($scene)', async (args) => {
+    await install();
+    expect([...args.instruction].length).toBeGreaterThan(80);
+    await look();
+    const shownRes = await point(args.element_index, options, args.instruction, undefined, true);
+    expect(shownRes).toMatchObject({ success: true });
+    const shownCaption = (annotations.at(-1) as { caption: string }).caption;
+    expect([...shownCaption].length).toBeLessThanOrEqual(80);
+    expect(shownCaption.endsWith('…')).toBe(true);
+    const completion = finish(shownRes);
+    expect(completion.type).toBe('task_completed');
+    expect(completion.data.sensitiveStepReport).toBeUndefined();
   });
 });
