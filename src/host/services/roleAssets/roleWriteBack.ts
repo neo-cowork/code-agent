@@ -56,6 +56,8 @@ export interface WriteBackInput {
   taskPrompt: string;
   /** 实例的最终输出 */
   finalOutput: string;
+  /** The run opened or changed project memory. Its content must stay out of shared history and automatic notes. */
+  usedProjectMemory?: boolean;
   /** 实例产出的产物（履历用） */
   artifacts?: Array<{ label: string; ref?: string }>;
   /** 触发此次写回的会话 ID（记入 journal 以便溯源与判定唤醒 actor） */
@@ -124,7 +126,9 @@ export async function runRoleWriteBack(input: WriteBackInput): Promise<WriteBack
 
 async function doWriteBack(input: WriteBackInput, firstWakeIntro: boolean): Promise<WriteBackResult> {
   // 1. 模型自判断（quick model）
-  const judgment = await judgeWriteBack(input);
+  // A note inferred from a project rule is a second copy. Correcting or deleting the rule never reaches it,
+  // so the old rule returns in the next session. Explicit MemoryWrite calls still save what the user asked for.
+  const judgment = input.usedProjectMemory ? null : await judgeWriteBack(input);
 
   // 2. write gate
   const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId });
@@ -168,13 +172,17 @@ async function doWriteBack(input: WriteBackInput, firstWakeIntro: boolean): Prom
           : hasClosedConflict
             ? getClosedConflictWriteBackHistorySummary(getHostUiLocale())
             : judgment?.historySummary || truncate(input.taskPrompt.replace(/\s+/g, ' '), 60);
-    const primaryArtifact = input.artifacts?.[0];
+    // Both a successful summary and the raw prompt fallback can echo a private rule.
+    const historySummary = input.usedProjectMemory
+      ? (getHostUiLocale() === 'en' ? 'Handled a project memory request.' : '已处理项目记忆请求。')
+      : summary;
+    const primaryArtifact = input.usedProjectMemory ? undefined : input.artifacts?.[0];
     await appendRoleHistory(input.roleId, {
       ...(firstWakeIntro ? { firstWakeIntro: true } : {}),
       date,
-      artifactLabel: primaryArtifact?.label || summary,
+      artifactLabel: primaryArtifact?.label || historySummary,
       artifactRef: primaryArtifact?.ref || '-',
-      summary,
+      summary: historySummary,
     });
     historyAppended = true;
   } catch (err) {

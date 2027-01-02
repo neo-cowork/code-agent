@@ -26,6 +26,7 @@ import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
 import { runRoleWriteBack, recordRoleParticipation } from '../services/roleAssets';
+import { usesProjectMemory } from '../memory/automaticMemoryPolicy';
 import { SubagentDoomLoopStopError } from './subagentDoomLoopGuard';
 import {
   flushSubagentCancellation,
@@ -185,7 +186,7 @@ export interface SubagentCompletionState {
   iterations: number;
   /** 步数上限与对话记录：步数用尽且无文字时据此拼收尾话术 */
   maxIterations?: number;
-  messages?: ReadonlyArray<{ role: string; content?: unknown; toolCalls?: ReadonlyArray<{ arguments?: Record<string, unknown> }> }>;
+  messages?: ReadonlyArray<{ role: string; content?: unknown; toolCalls?: ReadonlyArray<{ name: string; arguments?: Record<string, unknown> }> }>;
   latestContextSnapshot: SubagentContextSnapshot;
 }
 
@@ -334,6 +335,7 @@ export async function finalizeSubagentSuccess(
       workspacePath: context.cwd,
       taskPrompt: prompt,
       finalOutput,
+      ...(usesProjectMemory(state.messages ?? []) ? { usedProjectMemory: true } : {}),
       artifacts: instanceArtifacts,
       sessionId,
     }).catch(silence(logger, 'runRoleWriteBack', 'warn'));

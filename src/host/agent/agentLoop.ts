@@ -68,7 +68,7 @@ import { resolveBudgetScope } from '../services/core/budgetService';
 import { ToolExecutionEngine } from './runtime/toolExecutionEngine';
 import { ContextAssembly } from './runtime/contextAssembly';
 import { RunFinalizer } from './runtime/runFinalizer';
-import { hasUntrustedMemoryInput, skipRunAutomaticMemory } from '../memory/automaticMemoryPolicy';
+import { hasUntrustedMemoryInput, skipRunAutomaticMemory, usesProjectMemory } from '../memory/automaticMemoryPolicy';
 import { LearningPipeline } from './runtime/learningPipeline';
 import { loadPersistedRuntimeState } from './runtime/runtimeStatePersistence';
 import { TurnTraceRecorder } from './runtime/turnTrace';
@@ -586,6 +586,9 @@ export class AgentLoop {
     if (!finalMessage) return;
 
     if (!skipRunAutomaticMemory(this.ctx, 'role_memory')) {
+      // Only consider calls made by this turn.
+      const usedProjectMemory = usesProjectMemory(this.ctx.messages.filter((message) =>
+        message.role === 'assistant' && !assistantMessageIdsBeforeRun.has(message.id)));
       const artifacts = (finalMessage.artifacts ?? []).map((artifact) => ({
         label: artifact.title || artifact.id,
         ref: artifact.id,
@@ -596,6 +599,7 @@ export class AgentLoop {
           workspacePath: this.ctx.workingDirectory,
           taskPrompt,
           finalOutput: finalMessage.content,
+          ...(usedProjectMemory ? { usedProjectMemory } : {}),
           artifacts,
           sessionId: this.ctx.sessionId,
         }))
