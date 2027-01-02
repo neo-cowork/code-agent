@@ -47,6 +47,20 @@ export interface DurableRecoveryRuntime {
   shutdown(): Promise<void>;
 }
 
+/**
+ * Claims expired `waiting` runs paused by `user_stop` before capability/MCP bootstrap completes.
+ * Uses the canonical registry claim path (owner, heartbeat, trace) and wake closure without dispatching handlers.
+ */
+export async function reclaimUserStopParkedRuns(
+  registry: RunRegistry,
+  now = Date.now(),
+): Promise<import('./durableRunStores').RunRehydrationPlan[]> {
+  await retryDeferredParkedRunCloses(now);
+  const plans = await registry.recoverDurable(now, { onlyUserStopParked: true });
+  await closeUnrejoinableWakeRuns(registry, plans, now);
+  return plans;
+}
+
 export function createDurableRecoveryRuntime(input: {
   registry: RunRegistry;
   kernel: RunKernelAdapter;

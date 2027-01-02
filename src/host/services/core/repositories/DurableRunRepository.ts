@@ -268,8 +268,14 @@ export class DurableRunRepository implements DurableRunStores {
       });
   }
 
-  async listParkedForReclaim(now: number, limit: number): Promise<RunEnvelope[]> {
+  async listParkedForReclaim(now: number, limit: number, options?: { onlyUserStop?: boolean }): Promise<RunEnvelope[]> {
     const cause = `COALESCE(json_extract(envelope_json, '$.interruptCause'), json_extract(envelope_json, '$.interrupt_cause'))`;
+    if (options?.onlyUserStop) {
+      const rows = this.db.prepare(`SELECT envelope_json FROM durable_runs
+        WHERE lease_expires_at <= ? AND status = 'waiting' AND ${cause} = 'user_stop'
+        ORDER BY updated_at ASC LIMIT ?`).all(now, limit) as Row[];
+      return rows.map(rowToEnvelope);
+    }
     const rows = this.db.prepare(`SELECT envelope_json FROM durable_runs
       WHERE lease_expires_at <= ? AND (
         (status IN ('running','recovering') AND ${cause} = 'crash_or_quit'

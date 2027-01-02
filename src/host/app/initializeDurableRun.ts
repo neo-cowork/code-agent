@@ -4,6 +4,7 @@ import type { ExternalResumeRunners } from '../runtime/durableRecoveryHandlers';
 import type { MCPClient } from '../mcp/mcpClient';
 import {
   createDurableRecoveryRuntime,
+  reclaimUserStopParkedRuns,
   type DurableRecoveryHandlerOverrides,
   type DurableRecoveryRuntime,
 } from '../runtime/durableRecoveryRuntime';
@@ -80,6 +81,7 @@ interface DurableRunApplicationAssembly {
   policy: DurableRunRolloutPolicy;
   kernel: DurableRunKernel | null;
   readService: DurableRunReadService;
+  claimEarlyParked(now?: number): Promise<{ count: number; durationMs: number }>;
   recover(input: DurableRunRecoveryInput): Promise<DurableRunApplicationRuntime>;
 }
 
@@ -103,6 +105,7 @@ export function assembleDurableRun(
       policy,
       kernel: null,
       readService,
+      claimEarlyParked: async () => ({ count: 0, durationMs: 0 }),
       recover: async () => ({
         policy,
         kernel: null,
@@ -131,6 +134,7 @@ export function assembleDurableRun(
       policy,
       kernel,
       readService,
+      claimEarlyParked: async () => ({ count: 0, durationMs: 0 }),
       recover: async () => ({
         policy,
         kernel,
@@ -170,6 +174,11 @@ export function assembleDurableRun(
       policy,
       kernel,
       readService,
+      claimEarlyParked: async (now = Date.now()) => {
+        const startedAt = Date.now();
+        const plans = await reclaimUserStopParkedRuns(input.registry, now);
+        return { count: plans.length, durationMs: Date.now() - startedAt };
+      },
       recover: async (recoveryInput) => {
         try {
           const handlerOverrides = typeof recoveryInput.recoveryHandlerOverrides === 'function'

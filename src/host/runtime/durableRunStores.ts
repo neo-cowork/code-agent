@@ -85,7 +85,7 @@ export interface RunStore {
    * crash candidates whose automatic resume budget is exhausted, plus runs
    * explicitly parked by user_stop / guard_halt / budget_exhausted / quota_wait (ADR-075 修订 2026-09-29).
    */
-  listParkedForReclaim?(now: number, limit: number): Promise<RunEnvelope[]>;
+  listParkedForReclaim?(now: number, limit: number, options?: { onlyUserStop?: boolean }): Promise<RunEnvelope[]>;
   /** Claims the owner, increments attempt, and appends the attempt row in one transaction. */
   claimLease(claim: RunLeaseClaim): Promise<RunLeaseClaimResult | null>;
   /**

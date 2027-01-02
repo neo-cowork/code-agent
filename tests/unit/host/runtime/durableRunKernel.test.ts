@@ -753,4 +753,100 @@ describe('DurableRunKernel', () => {
       .rejects.toBeInstanceOf(DurableRunPersistenceUnavailableError);
     await expect(kernel.recoverOnStartup(1)).rejects.toBeInstanceOf(DurableRunPersistenceUnavailableError);
   });
+
+  it('pages through all parked runs using limit as page size while keeping the listRecoverable cap', async () => {
+    const { db, kernel, repository } = createKernel();
+    for (let i = 0; i < 5; i += 1) {
+      const parked = await kernel.createNativeRun({
+        runId: `run-paged-parked-${i}`, sessionId: `session-paged-parked-${i}`, now: 10 + i,
+      });
+      await kernel.checkpoint({
+        runId: parked.envelope.runId,
+        attempt: parked.attempt.attempt,
+        owner: parked.owner,
+        now: 20 + i,
+        status: 'waiting',
+        state: { parked: i },
+        pendingOperations: [],
+        interruptCause: 'user_stop',
+        autoResumeCount: 0,
+        events: [{ type: 'run_interrupted', payload: { cause: 'user_stop' }, recordedAt: 20 + i }],
+      });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      const crashed = await kernel.createNativeRun({
+        runId: `run-capped-crash-${i}`, sessionId: `session-capped-crash-${i}`, now: 40 + i,
+      });
+      await kernel.checkpoint({
+        runId: crashed.envelope.runId,
+        attempt: crashed.attempt.attempt,
+        owner: crashed.owner,
+        now: 50 + i,
+        status: 'running',
+        state: { crash: i },
+        pendingOperations: [],
+        interruptCause: 'crash_or_quit',
+        autoResumeCount: 0,
+        events: [{ type: 'run_checkpointed', payload: {}, recordedAt: 50 + i }],
+      });
+    }
+
+    const plans = await new DurableRunKernel({
+      stores: repository,
+      ownerId: 'native-host',
+      processInstanceId: 'process-2',
+      leaseDurationMs: 1_000,
+    }).recoverOnStartup(5_000, 2);
+
+    const parkedPlans = plans.filter((plan) => plan.resumeBlocked);
+    const crashedPlans = plans.filter((plan) => !plan.resumeBlocked);
+    expect(parkedPlans.map((plan) => plan.envelope.runId)).toEqual([
+      'run-paged-parked-0',
+      'run-paged-parked-1',
+      'run-paged-parked-2',
+      'run-paged-parked-3',
+      'run-paged-parked-4',
+    ]);
+    expect(crashedPlans).toHaveLength(2);
+    db.close();
+  });
+
+  it('reclaims only waiting user_stop runs across pages when onlyUserStopParked is set', async () => {
+    const { db, kernel, repository } = createKernel();
+    const causes = ['user_stop', 'user_stop', 'user_stop', 'guard_halt', 'quota_wait', 'budget_exhausted'] as const;
+    for (const [index, cause] of causes.entries()) {
+      const created = await kernel.createNativeRun({
+        runId: `run-filter-${index}`, sessionId: `session-filter-${index}`, now: 10 + index,
+      });
+      await kernel.checkpoint({
+        runId: created.envelope.runId,
+        attempt: created.attempt.attempt,
+        owner: created.owner,
+        now: 20 + index,
+        status: 'waiting',
+        state: { index },
+        pendingOperations: [],
+        interruptCause: cause,
+        autoResumeCount: cause === 'budget_exhausted' ? MAX_AUTO_RESUME_COUNT : 0,
+        events: [{ type: 'run_interrupted', payload: { cause }, recordedAt: 20 + index }],
+      });
+    }
+
+    const plans = await new DurableRunKernel({
+      stores: repository,
+      ownerId: 'native-host',
+      processInstanceId: 'process-2',
+      leaseDurationMs: 1_000,
+    }).recoverOnStartup(5_000, 2, { onlyUserStopParked: true });
+
+    expect(plans.map((plan) => plan.envelope.runId)).toEqual([
+      'run-filter-0',
+      'run-filter-1',
+      'run-filter-2',
+    ]);
+    expect((await repository.get('run-filter-3'))?.attempt).toBe(1);
+    expect((await repository.get('run-filter-4'))?.attempt).toBe(1);
+    expect((await repository.get('run-filter-5'))?.attempt).toBe(1);
+    db.close();
+  });
 });
