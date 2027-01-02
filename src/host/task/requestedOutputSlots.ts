@@ -3,7 +3,7 @@ import { basename, extname, relative, resolve, sep } from 'node:path';
 import { appendRequestedNoneProduced, runTouchedPathValues } from '../agent/runtime/deliverableDiskCheck';
 import { stateAtRunStart } from '../agent/runtime/deliverableProducedFiles';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
-import { checkUndeclaredWrites } from './undeclaredBackgroundWrites';
+import { checkUndeclaredWrites, undeclaredWriteBounds } from './undeclaredBackgroundWrites';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('RequestedOutputSlots');
@@ -144,10 +144,10 @@ function candidates(input: Check, binding: RequestedOutputs, since: number) {
 export function checkBackgroundWrites(input: Check, binding?: RequestedOutputs, since?: number) {
   if (!binding) {
     logger.info('close-out: no requested output binding', { event: 'deliverable_binding_absent', taskId: input.taskId });
+    const bounds = undeclaredWriteBounds(input.messages, since);
     let available: ReturnType<typeof candidates> | undefined;
     try {
-      // Match verifyRequestedWrites' 50 ms allowance for coarse filesystem timestamps.
-      if (since) available = candidates(input, { inputs: [], outputs: [] }, since - 50);
+      if (bounds) available = candidates(input, { inputs: [], outputs: [] }, bounds.cutoff);
     } catch {
       // An unreadable workspace cannot establish delivery.
     }

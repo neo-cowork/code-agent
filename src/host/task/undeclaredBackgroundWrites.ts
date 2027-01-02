@@ -48,11 +48,32 @@ function oldNames(input: Check, since: number): Set<string> {
   return names;
 }
 
+/**
+ * Freshness bounds for the no-binding path. In live runs `startedAt` precedes
+ * the run's user message, so `anchor === startedAt` and `cutoff === startedAt - 50`
+ * (coarse FS tick tolerance). When the run's user message carries an earlier
+ * timestamp (such as macOS birthtime-anchored fixtures), anchor to that timestamp
+ * without subtracting 50 ms below it so pre-run files stamped just before the
+ * request stay rejected.
+ */
+export function undeclaredWriteBounds(
+  messages: Check['messages'],
+  startedAt?: number,
+): { anchor: number; cutoff: number } | undefined {
+  if (!startedAt) return undefined;
+  const userTimestamp = messages.findLast(message => message.role === 'user')?.timestamp;
+  const anchor = typeof userTimestamp === 'number' && Number.isFinite(userTimestamp) && userTimestamp > 0
+    ? Math.min(startedAt, userTimestamp)
+    : startedAt;
+  return { anchor, cutoff: Math.min(startedAt - 50, anchor) };
+}
+
 export function checkUndeclaredWrites(input: Check, writes?: Write[], since?: number): Decision {
   const request = input.delegatedRequest?.normalize('NFC') ?? '';
   const analysis = analyzeRequestedOutputs(request);
   if (!request || analysis.isReadOnlyVerification || analysis.allDeliverablesNegated) return { reason: 'no_write_request' };
-  if (!since || !writes) return { reason: 'unverified_workspace' };
+  const bounds = undeclaredWriteBounds(input.messages, since);
+  if (!since || !bounds || !writes) return { reason: 'unverified_workspace' };
   if (!writes.length) return { reason: 'no_verified_write' };
   if (new Set(writes.map(file => file.id)).size !== writes.length) return { reason: 'aliased_write' };
 
@@ -124,7 +145,7 @@ export function checkUndeclaredWrites(input: Check, writes?: Write[], since?: nu
   for (const format of required) {
     if ([...files.keys()].some(path => formatOf(path) === format)) continue;
     const matched = verifyRequestedWrites(request, input.delegatedPlan, format, input.workingDirectory,
-      since, eligible, input.runBaseline, input.runStartEvidence, input.taskId);
+      bounds.anchor, eligible, input.runBaseline, input.runStartEvidence, input.taskId);
     if (!matched.length) return { reason: 'missing_format' };
     for (const file of matched) files.set(file.path, file);
   }
