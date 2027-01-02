@@ -46,13 +46,30 @@ jobs:
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
 
       - name: Gitleaks diff & sensitivity-marker gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF_NAME: ${{ github.base_ref }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
-          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            node scripts/ci/gitleaks-gate.mjs --base "$BASE_SHA" --head HEAD --trusted-ref "$BASE_SHA"
+          # On pull_request events, actions/checkout checks out refs/remotes/pull/<n>/merge,
+          # so the event base SHA can be stale relative to main (including later main commits
+          # and reading an older allowlist). Use HEAD^1 only when HEAD is verified to be the
+          # merge commit whose second parent matches PR_HEAD_SHA; otherwise fall back to origin/<base_ref>.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            HEAD_P1="$(git rev-parse --verify --quiet 'HEAD^1^{commit}' || true)"
+            HEAD_P2="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' || true)"
+            if [ -n "$HEAD_P1" ] && [ -n "$PR_HEAD_SHA" ] && [ "$HEAD_P2" = "$PR_HEAD_SHA" ]; then
+              BASE_SHA="$HEAD_P1"
+            else
+              BASE_SHA="origin/${BASE_REF_NAME:-main}"
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
           else
-            node scripts/ci/gitleaks-gate.mjs --base origin/main --head HEAD --trusted-ref origin/main
+            BASE_SHA="origin/main"
           fi
+          node scripts/ci/gitleaks-gate.mjs --base "$BASE_SHA" --head HEAD --trusted-ref "$BASE_SHA"
 
   full-history:
     name: Gitleaks full history
