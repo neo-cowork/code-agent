@@ -12,6 +12,10 @@ type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'fa
 export interface SurfaceExecutionTranslationsV1 {
   countdown: { click: string; step: string; hint: string };
   emergencyStop: { hint: string; stopped: string };
+  foregroundOverlay: {
+    operatingApp: string;
+    operatingDesktop: string;
+  };
   panel: {
     /** 面板标题按会话所在的面命名：只有电脑 / 只有浏览器 / 两者都有。 */
     label: Record<'computer' | 'browser' | 'mixed', string>;
@@ -196,6 +200,10 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     hint: '按 Esc 或移动鼠标取消',
   },
   emergencyStop: { hint: '连按两次 Esc 停止', stopped: '已停下，电脑交还给你' },
+  foregroundOverlay: {
+    operatingApp: 'Agent Neo 正在操作 {app} · 双按 Esc 停止',
+    operatingDesktop: 'Agent Neo 正在操作电脑 · 双按 Esc 停止',
+  },
   panel: {
     label: { computer: '电脑操作', browser: '浏览器操作', mixed: '电脑与浏览器操作' },
     sessionCount: { one: '{count} 个执行会话', other: '{count} 个执行会话' },
@@ -445,6 +453,10 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     hint: 'Press Esc or move the mouse to cancel',
   },
   emergencyStop: { hint: 'Press Esc twice to stop', stopped: 'Stopped. The computer is yours again.' },
+  foregroundOverlay: {
+    operatingApp: 'Agent Neo is controlling {app} · Press Esc twice to stop',
+    operatingDesktop: 'Agent Neo is controlling your computer · Press Esc twice to stop',
+  },
   panel: {
     label: { computer: 'Computer use', browser: 'Browser use', mixed: 'Computer and browser use' },
     sessionCount: { one: '{count} execution session', other: '{count} execution sessions' },

@@ -196,10 +196,14 @@ fn start(
 fn stop(state: &AgentHaloState, listener: &impl Listener, notice: Option<String>) {
     let mut takeover = state.takeover.lock().unwrap();
     disarm(&mut takeover, listener);
+    let stopped_with_notice = notice.is_some();
     if let Some(text) = notice {
         takeover.notice = Some((text, Instant::now() + NOTICE));
     }
     drop(takeover);
+    if stopped_with_notice {
+        super::clear_foreground_chrome(state);
+    }
     release_overlay(state);
 }
 
