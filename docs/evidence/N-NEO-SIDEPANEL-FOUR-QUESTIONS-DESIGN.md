@@ -1198,3 +1198,152 @@ Rebuilt `dist/web` and `dist/renderer` (`npm run build:web && npm run build:rend
 - External dogfood model re-run (`~/.ship/grab/realrun-dev-model`) & S-set screenshot review (`ui-shots-body.md`): **NOT_RUN / MISSING ON CLOUD HOST** (pending mini/provisioned worker verification).
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (local built webServer + Chromium E2E; external dogfood model re-run and private `gates:fast` pending mini worker)
+
+---
+
+## Rework r8 (2026-12-29)
+
+- **Seat / Host**: Cloud Linux sandbox (`Antigravity Remote Agents`, Linux x64, `Node v24.15.0`, `npm 11.12.1`, Playwright `1.60.0` + bundled Chromium).
+- **Branch / Base**: `mq/neo-sidepanel-four-questions-design` fast-forwarded to `a35a72559ace3ec0e2893a84ce92096babe19f6f`, then merged `origin/main` (`3553dabeb8e817b647f7c55868e6fd11c51a5b18`) via merge commit `8cc6e6101a2a1a1143e3ecc7d4d6e932db5ad061` (no rebase, no force-push).
+- **Code & Test Commits Built/Tested**:
+  - Product fix commit: `f3e465093` (`fix(sidepanel): keep final folder name visible by truncating parent path first`)
+  - Regression & screenshot commit: `d083c1486` (`test(sidepanel): add folder-path visibility unit/E2E regressions and before/after shots`)
+- **Timestamp**: `2027-01-02T14:05:00Z` – `2027-01-02T14:39:00Z`
+- **Model / Provider (Real Dogfood Run)**: **NOT_RUN (`[MINI PENDING]`)** — per Cloud Sandbox Execution Rules, `[MINI PENDING] authorized model configuration` and `~/.ship/capabilities/WORKER-CAPS.md` are downstream mini-only dependencies and are not executed or substituted with a mock in cloud.
+
+### Merge Conflict Resolution (`origin/main` -> `8cc6e6101`)
+1. `src/shared/ipc/handlers.ts:762-763` and `src/shared/ipc/legacy-channels.ts:190-192`: kept both `IPC_CHANNELS.CRON_JOBS_CHANGED` (R3) and `IPC_CHANNELS.ROLE_PROPOSALS_CHANGED` (`origin/main`).
+2. `tests/scripts/a11yAxeRatchet.test.ts:185-239`: adopted `origin/main`'s stricter manifest-based `check-e2e-spec-routing.mjs` check (zero loosening), wired `tests/e2e/sidepanel-four-questions.spec.ts` into `package.json` (`test:swarm:e2e`) and `tests/e2e/e2e-spec-manifest.json` (`bucket: "pr-required"`, `ciStatus: "wired"`), and raised `ratchets.minAxeCoveredE2eSpecs` from `58` to `59` (computed from merged tree: `60` axe-covered E2E specs, `0` exempt).
+
+### Step 1 · Folder Row Fix & Sibling Audit
+- Added `splitFolderDisplayPath()` in `src/renderer/utils/formatPathForDisplay.ts:104-134` to split already-sanitized display paths into `{ parent, separator, name }` (preserving root/home single-segment paths like `~`, `/`, `C:\` and stripping trailing separators cleanly).
+- Added reusable primitive `src/renderer/components/primitives/FolderPathLabel.tsx:1-63` (`flex min-w-0 items-baseline overflow-hidden`): renders `parent` in a truncatable `min-w-0 shrink truncate` span, `separator` in a `shrink-0` span, and the final folder `name` in a `shrink-0 truncate` span (`max-w-[calc(100%-0.75rem)]` when separator is present, `max-w-full` otherwise), keeping the sanitized full path in `title` (or deferring `title={null}` when an enclosing `<button>`/`<div>` owns `title`).
+- Updated all affected narrow folder-label sites:
+  - `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx:253-273` (`data-testid="sidepanel-env-folder"`, `sidepanel-env-folder-parent`, `sidepanel-env-folder-name`; unbound state keeps `sp.noFolderBound` without split spans).
+  - `src/renderer/components/TaskPanel/WorkingFolder.tsx:144-175` (both Tauri `<button>` and Web `<div>`, preserving `DIV` tag contract for `workingFolder.keyboard.test.tsx`).
+  - `src/renderer/components/features/sidebar/SidebarProjectDrawer.tsx:126-129, 286-293, 546` (header primary path and workspace path list, preserving sanitized `title` tooltips).
+- Also fixed a WCAG `aria-prohibited-attr` violation uncovered by `a11y-axe-ratchet` when running `sidepanel-four-questions.spec.ts` against `origin/main` baseline: added `role="article"` to `src/renderer/components/features/chat/TraceNodeRenderer.tsx:571` and `role="region"` to `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx:233`.
+
+### Step 2 · Regression Coverage & Raw Red/Green Proof (Backup-Copy Restored, Never `git checkout`)
+
+#### (a) Before-Fix RED Proof (Vitest + Playwright on Built Unfixed Web App `8cc6e6101`)
+1. `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx` (before fix, `VITEST_RED_EXIT=1`):
+```text
+ ❯ tests/renderer/components/sidePanelFourQuestions.test.tsx:771:33
+    769|     expect(longZhRow.getAttribute('title')).toBe('~/Documents/Company-…
+    770|     expect(longZhRow.getAttribute('title')).not.toContain('/Users/demo…
+    771|     const longZhParent = screen.getByTestId('sidepanel-env-folder-pare…
+       |                                 ^
+    772|     const longZhName = screen.getByTestId('sidepanel-env-folder-name');
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 20 passed (21)
+VITEST_RED_EXIT=1
+```
+2. `env -u CODE_AGENT_E2E_LOCAL_AGENT_MODEL SIDEPANEL_FOLDER_SHOT_PHASE=before npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts -g "environment folder row keeps the final folder name visible"` (before fix, `PW_RED_EXIT=1`):
+```text
+Error: long-zh@1200: final folder "周报资料" clipped outside visible row bounds (leaf={"left":1316,"right":1364,"width":49}, folder={"left":943,"right":1171,"width":228}, row={"left":923,"right":1171,"width":248}, clipped=true)
+long-zh@390: final folder "周报资料" clipped outside visible row bounds (leaf={"left":422,"right":470,"width":49}, folder={"left":49,"right":361,"width":312}, row={"left":29,"right":361,"width":332}, clipped=true)
+long-en@1200: final folder "Reports" clipped outside visible row bounds (leaf={"left":1316,"right":1359,"width":43}, folder={"left":943,"right":1171,"width":228}, row={"left":923,"right":1171,"width":248}, clipped=true)
+long-en@390: final folder "Reports" clipped outside visible row bounds (leaf={"left":422,"right":465,"width":43}, folder={"left":49,"right":361,"width":312}, row={"left":29,"right":361,"width":332}, clipped=true)
+  1 failed
+    [chromium] › tests/e2e/sidepanel-four-questions.spec.ts:805:1 › environment folder row keeps the final folder name visible without clipping or overlap at 1200px and 390px for long and short paths (zh/en)
+PW_RED_EXIT=1
+```
+
+#### (b) Reverse Mutation on Final Code (Backed Up to `/tmp/rework-r8-bak/`, Restored via `cp`, Zero `diff -q`)
+Reverted `SidePanelFourQuestions.tsx:255-272` back to single `<span className="min-w-0 flex-1 truncate">`, verified RED, then restored via `cp /tmp/rework-r8-bak/SidePanelFourQuestions.tsx src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx`:
+```text
+ ❯ tests/renderer/components/sidePanelFourQuestions.test.tsx:771:33
+ Test Files  1 failed (1)
+      Tests  1 failed | 20 skipped (21)
+MUTATION_RED_EXIT=1
+
+# After cp restore + diff -q clean:
+ ✓ tests/renderer/components/sidePanelFourQuestions.test.tsx (21 tests) 907ms
+ Test Files  1 passed (1)
+      Tests  21 passed (21)
+```
+
+#### (c) After-Fix GREEN Proof (Rebuilt Web App `f3e465093` + `d083c1486`)
+1. `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx tests/renderer/components/absolutePathDisplay.workingFolder.test.tsx tests/renderer/components/workingFolder.keyboard.test.tsx tests/renderer/components/sidebarProjectDrawer.test.tsx tests/renderer/components/absolutePathDisplay.sidebar.test.tsx tests/renderer/absolutePathDisplayGate.test.ts tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/workbenchOverview.test.tsx tests/renderer/components/taskWorkspaceOverview.fourModules.test.tsx tests/renderer/components/sessionAgentsPanel.test.tsx tests/renderer/components/CronLoginWallPause.test.tsx tests/unit/ipc/cron.domain.ipc.test.ts`:
+```text
+ Test Files  12 passed (12)
+      Tests  351 passed (351)
+```
+2. `env -u CODE_AGENT_E2E_LOCAL_AGENT_MODEL SIDEPANEL_FOLDER_SHOT_PHASE=after npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts`:
+```text
+  ✓  4 [chromium] › tests/e2e/sidepanel-four-questions.spec.ts:805:1 › environment folder row keeps the final folder name visible without clipping or overlap at 1200px and 390px for long and short paths (zh/en) (25.8s)
+  4 passed (2.4m)
+```
+3. `node scripts/a11y-axe-ratchet.mjs --compare-baseline origin/main`:
+```text
+Pass: 4 scans; 4 violated rules; 19 violating nodes; 0 new rule types; 5 existing-rule count drifts reported.
+```
+
+### Step 4 · Before & After Folder-Path Screenshots (Visually Opened & Verified)
+
+All 16 before/after screenshots were opened and inspected visually (`0` clipping on after shots, `0` control overlap, `0` horizontal scroll, `0` internal IDs/raw commands/English status words in Chinese UI, `0` personal home paths):
+
+| Case | Before (clipped on long paths) | After (final folder name readable) | Visual check |
+|---|---|---|---|
+| Long path · 1200px · zh | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-long-1200-zh.png` (`neo-sidepanel-long-parent-workspace-...`, `周报资料` hidden) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-long-1200-zh.png` (`neo-sidepanel-long-parent-wo.../周报资料`) | PASS |
+| Long path · 390px · zh | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-long-390-zh.png` (`neo-sidepanel-long-parent-workspace-archive-2026-q4...`, `周报资料` hidden) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-long-390-zh.png` (`neo-sidepanel-long-parent-workspace-archiv.../周报资料`) | PASS |
+| Short path · 1200px · zh | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-short-1200-zh.png` (`weekly-demo/周报资料`) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-short-1200-zh.png` (`weekly-demo/周报资料`) | PASS |
+| Short path · 390px · zh | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-short-390-zh.png` (`weekly-demo/周报资料`) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-short-390-zh.png` (`weekly-demo/周报资料`) | PASS |
+| Long path · 1200px · en | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-long-1200-en.png` (`neo-sidepanel-long-parent-workspace-...`, `Reports` hidden) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-long-1200-en.png` (`neo-sidepanel-long-parent-wor.../Reports`) | PASS |
+| Long path · 390px · en | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-long-390-en.png` (`neo-sidepanel-long-parent-workspace-archive-2026-q4...`, `Reports` hidden) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-long-390-en.png` (`neo-sidepanel-long-parent-workspace-archive.../Reports`) | PASS |
+| Short path · 1200px · en | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-short-1200-en.png` (`weekly-demo/Reports`) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-short-1200-en.png` (`weekly-demo/Reports`) | PASS |
+| Short path · 390px · en | `docs/design/neo-sidepanel-four-questions-assets/folder-path-before-short-390-en.png` (`weekly-demo/Reports`) | `docs/design/neo-sidepanel-four-questions-assets/folder-path-after-short-390-en.png` (`weekly-demo/Reports`) | PASS |
+
+### Evidence Separation: Earlier Real Run vs Integration-Only Scripted SSE vs `[MINI PENDING]`
+- **Earlier real run (r6, preserved separately above)**: executed on earlier commit `7364298831` before R1–R3 and before this r8 folder-path fix (`docs/design/neo-sidepanel-four-questions-assets/realrun-*.png`).
+- **Integration-only scripted SSE evidence (cloud)**: `tests/e2e/sidepanel-four-questions.spec.ts` Tests 2 & 3 (`docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-zh.png`, `sidepanel-live-stopped-zh.png`, refreshed on `f3e465093`) — **integration-only**; does NOT substitute for a real authorized-model dogfood run.
+- **`[MINI PENDING]` items (NOT_RUN in cloud — pending mini follow-up on delivered HEAD)**:
+  1. **Clause `bf9c1e6ddc23211e [③]` (Rework Steps 0, 3, 4 real-run screenshots)** — **NOT_RUN**:
+     - Required input: local mini seat `~/.ship/capabilities/WORKER-CAPS.md` (`headless-web-build`, `cloud-web-server`) + `[MINI PENDING] authorized model configuration` and credentials.
+     - Expected result on delivered HEAD: minimal model preflight succeeds; in one headless session bound to a disposable folder with a long path ending in `周报资料`, (a) creating a scheduled task while the side panel stays open shows its next run time without reopening; (b) sending 「后台把这 3 个网页整理成周报，好了告诉我」 with 3 public URLs runs as a background task with visible task name, live progress, inline Stop button, and scheduled task next run; (c) clicking inline Stop cancels the task cleanly while leaving the scheduled task enabled; (d) original + annotated 1200px running/stopped and 390px running screenshots confirm all four questions and readable `周报资料`.
+  2. **Clause `17bc2571713d85cf [③]` (Expected gain via dogfood real-run screenshots)** — **NOT_RUN**:
+     - Required input: same `[MINI PENDING] authorized model configuration` run as `bf9c1e6ddc23211e [③]` on the delivered HEAD.
+     - Expected result on delivered HEAD: annotated running/stopped screenshots from the real-model run demonstrate a non-programmer can read bound folder (`周报资料`), non-zero context usage, connectors/empty state, and live background task + inline Stop within seconds.
+  3. **`gates:fast` private inputs** — **`NOT_RUN gates:fast / private-inputs / mini`**:
+     - Probe: `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`.
+     - Expected result on delivered HEAD: run `npm run gates:fast` on mini with private answer-side inputs mounted.
+
+### Clause Status Summary (r8 Cloud Delivery)
+
+| Clause ID | Status | Tested Commit | Summary / Raw File & Line |
+|---|---|---|---|
+| `2be60c37759a1efe [①]` | **PASS** | `d083c1486` | `docs/design/neo-sidepanel-four-questions.md` (existing design doc verified intact after merge). |
+| `c04f14592c3d2b0e [②]` | **PASS** | `f3e465093` / `d083c1486` | `tests/e2e/sidepanel-four-questions.spec.ts` (`4 passed, 0 failed, 0 skipped`), `folder-path-after-{long,short}-{1200,390}-{zh,en}.png`, `sidepanel-{1200,390}-{zh,en}.png` — default-closed `#2837`, zero horizontal scroll, final folder name unclipped (`周报资料`/`Reports`), plain localized copy, `a11y-axe-ratchet` `0 new rule types`. |
+| `bf9c1e6ddc23211e [③]` | **NOT_RUN (`[MINI PENDING]`)** | `f3e465093` / `d083c1486` | Requires local mini `[MINI PENDING] authorized model configuration` (Steps 0, 3, 4 real-run screenshots). Integration-only scripted SSE E2E passed (`4 passed`). |
+| `17bc2571713d85cf [③]` | **NOT_RUN (`[MINI PENDING]`)** | `f3e465093` / `d083c1486` | Depends on real-model dogfood screenshots from `bf9c1e6ddc23211e [③]` on delivered HEAD. |
+
+### Verification Summary (r8 Cloud Checks)
+
+- `npm run typecheck`: **PASS** (`0` errors, exit `0`)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`, exit `0`)
+- `npx vitest run --maxWorkers=2 --no-color` (12 files: `sidePanelFourQuestions.test.tsx`, `absolutePathDisplay.workingFolder.test.tsx`, `workingFolder.keyboard.test.tsx`, `sidebarProjectDrawer.test.tsx`, `absolutePathDisplay.sidebar.test.tsx`, `absolutePathDisplayGate.test.ts`, `a11yAxeRatchet.test.ts`, `workbenchOverview.test.tsx`, `taskWorkspaceOverview.fourModules.test.tsx`, `sessionAgentsPanel.test.tsx`, `CronLoginWallPause.test.tsx`, `cron.domain.ipc.test.ts`): **PASS** (`12 passed, 0 failed, 0 skipped` files; `351 passed, 0 failed, 0 skipped` tests)
+- `npm run verify:browser-runtime`: **PASS** (Playwright `1.60.0` + bundled Chromium ready)
+- `env -u CODE_AGENT_E2E_LOCAL_AGENT_MODEL SIDEPANEL_FOLDER_SHOT_PHASE=after npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (`4 passed, 0 failed, 0 skipped (2.4m)`)
+- `npm run test:e2e:workbench-overview`: **PASS** (`3 passed, 0 failed, 0 skipped (2.0m)`)
+- `node scripts/a11y-axe-ratchet.mjs --compare-baseline origin/main`: **PASS** (`0 new rule types`)
+- `npx eslint` (all 8 changed TS/TSX files): **PASS** (`0` errors, `0` warnings)
+- `node scripts/check-copy.mjs`: **PASS** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs`: **PASS** (`hardcoded-hex=0`, `bare-button=645 < 695`, `important-unjustified=21`)
+- `node scripts/renderer-cjk-literal-ratchet.mjs`: **PASS** (`files=10/10 targets=73/73`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`local=86/86`, `voice=103/103`)
+- `node scripts/ci/check-e2e-spec-routing.mjs`: **PASS** (`63 specs, 60 in tests/e2e, 60 axe-wired, 0 axe-exempt, 15 CI-wired`)
+- `git diff --check`: **PASS** (clean)
+- Private input probe: `MISSING` → `NOT_RUN gates:fast / private-inputs / mini`
+- Line counts (all edited files `< 1000`): `formatPathForDisplay.ts` (`134`), `FolderPathLabel.tsx` (`63`), `SidePanelFourQuestions.tsx` (`651`), `WorkingFolder.tsx` (`253`), `SidebarProjectDrawer.tsx` (`579`), `TraceNodeRenderer.tsx` (`961`), `sidePanelFourQuestions.test.tsx` (`816`), `sidepanel-four-questions.spec.ts` (`927`).
+
+### Acceptance Self-Check (r8)
+
+- [x] `2be60c37759a1efe [①]` Design doc intact and aligned (`docs/design/neo-sidepanel-four-questions.md`).
+- [x] `c04f14592c3d2b0e [②]` Long & short folder path visibility fixed (`FolderPathLabel`), unit + E2E layout regressions red-then-green, all 16 before/after web screenshots (1200px & 390px, zh & en) visually verified with zero clipping, overlap, horizontal scroll, or internal IDs; secondary panel stays closed by default (`#2837`).
+- [ ] `bf9c1e6ddc23211e [③]` Real dogfood-model run on final build with `[MINI PENDING] authorized model configuration` (Steps 0, 3, 4 real-run shots — NOT_RUN in cloud; pending mini follow-up on delivered HEAD).
+- [ ] `17bc2571713d85cf [③]` Expected gain proven by final-build dogfood screenshots (NOT_RUN in cloud; pending mini follow-up on delivered HEAD).
+- [ ] `gates:fast` with private answer-side inputs (`NOT_RUN gates:fast / private-inputs / mini` — probe returned `MISSING`).
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + axe ratchet；`[MINI PENDING]` 真模型 dogfood 与私有 `gates:fast` 待本机 mini 在交付 HEAD 补验）
