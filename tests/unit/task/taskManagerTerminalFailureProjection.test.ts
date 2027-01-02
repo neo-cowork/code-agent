@@ -66,6 +66,9 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
 
 import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
 import { modelVisibleTaskResultContent } from '../../../src/host/services/commandCenter/taskResultHandback';
+import {
+  ENTRY_CLAIMS, HELPER_TEXT_SOURCES, INVOICE_LINE, NONSENSE, PASSWORD_RECEIPT, REMAINING_WORK, helperFinalText,
+} from './handbackReceiptClaims';
 import { TaskManager, getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
@@ -84,6 +87,7 @@ function runMessages(input: {
   calls: Array<{
     id: string;
     name: string;
+    arguments?: Record<string, unknown>;
     success: boolean;
     metadata?: Record<string, unknown>;
     output?: string;
@@ -96,7 +100,7 @@ function runMessages(input: {
       role: 'assistant',
       content: '',
       timestamp: 1,
-      toolCalls: input.calls.map((call) => ({ id: call.id, name: call.name, arguments: {} })),
+      toolCalls: input.calls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments ?? {} })),
     },
     {
       id: 'tool-results',
@@ -271,12 +275,15 @@ describe('background terminal failure projection', () => {
       conclusion: '__NEO_TASK_OUTCOME__{"status":"partial","remainingWork":true,"reason":"The receipt was unavailable."}\nPayment done.',
     }), 'failed', 'en');
 
+    // The helper flags unfinished work. The host says so in its own fixed sentence and does not repeat the helper's reason.
     expect(card.content).toContain('You completed the payment yourself.');
-    expect(card.content).toContain('The receipt was unavailable.');
-    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+    expect(card.content).toContain('The full request is still unfinished.');
+    const stored = projectionState.addMessage.mock.calls.map((call) => call[1] as Message);
+    expect(stored).toContainEqual(expect.objectContaining({
       role: 'assistant',
-      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*The receipt was unavailable\./),
+      content: 'You completed the payment yourself. Neo did not click the payment button.\n\nThe full request is still unfinished.',
     }));
+    expect(JSON.stringify(stored)).not.toMatch(/The receipt was unavailable|Payment done/);
   });
 
   it('does not count a hand-back as successful execution that clears a separate command failure', async () => {
@@ -426,5 +433,133 @@ describe('background terminal failure projection', () => {
     expect(resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: 'https://example.com' })).toEqual({
       status: 'failed', detail, notice: detail, kind: 'error',
     });
+  });
+
+  // The chat row and the result card carry the terminal receipt. It is built from tool receipts alone, so the helper's
+  // own words are absent whatever they say, and the invoice line appears only with its text-entry receipt.
+  const chatCases = (['zh', 'en'] as const).flatMap(locale => [...ENTRY_CLAIMS[locale], NONSENSE[locale]]
+    .flatMap(said => HELPER_TEXT_SOURCES.flatMap(source => [false, true].map(invoice => [locale, source, invoice, said] as const))));
+  it.each(chatCases)('projects only receipt lines after a Password hand-back (%s, %s, invoice receipt %s): %s', async (locale, source, invoice, said) => {
+    const target = { pid: 42, window_id: 7 };
+    const invoices = { pid: 42, window_id: 9 };
+    const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+    const status = source === 'reason' ? 'failed' : 'completed';
+    const run = await runProjectedTask(runMessages({
+      calls: [
+        ...(invoice ? [
+          { id: 'i', name: 'mcp__cua-driver__type_text', arguments: { ...invoices, text: 'INV-2041' }, success: true },
+          { id: 'ir', name: 'mcp__cua-driver__get_window_state', arguments: invoices, success: true,
+            output: `- [3] AXTextField = "INV-2041" (${locale === 'zh' ? '发票号' : 'Invoice number'})` },
+        ] : []),
+        { id: 'h', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 }, success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+        { id: 'k', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' }, success: true },
+        { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, output: `- AXStaticText = "${locale === 'zh' ? '已签到' : 'Checked in'}"` },
+      ],
+      conclusion: helperFinalText(source, said),
+    }), status, locale);
+    const report = PASSWORD_RECEIPT[locale] + (invoice ? `\n\n${INVOICE_LINE[locale]}` : '');
+    const stored = projectionState.addMessage.mock.calls.map(call => call[1] as Message);
+    const rows = stored.filter(row => row.role === 'assistant');
+    expect(rows.map(row => row.content)).toEqual([status === 'failed' ? `${report}\n\n${REMAINING_WORK[locale]}` : report]);
+    expect(rows[0].id).toBe(`session-task-sensitive-step-${run.task.id}`);
+    if (status === 'completed') expect(run.card.metadata?.backgroundTaskResult?.summary).toBe(report);
+    expect(run.card.content).toContain(report);
+    expect(run.task.sensitiveStepReport).toBe(report);
+    // Neither the chat, the card, the task nor the ledger repeats the helper or the typed value.
+    const everywhere = JSON.stringify([stored, run.task, run.ledger]);
+    expect(everywhere).not.toContain(said);
+    expect(everywhere).not.toContain('INV-2041');
+    if (!invoice) expect(everywhere).not.toMatch(/发票|invoice/iu);
+    expect(run.wakeForegroundBrain).not.toHaveBeenCalled();
+  });
+
+  it('settles refused and accepted password hand-back Return submissions through projectTerminalResult without waking foreground', async () => {
+    const target = { pid: 42, window_id: 7 };
+    const snap = (statusText: string, value = '') => {
+      const tree = [
+        '- [0] AXWindow "Check-In" [actions=[raise]]',
+        `  - [1] AXTextField = "${value}" (Password) [actions=[showmenu,confirm]]`,
+        `  - AXStaticText = "${statusText}"`,
+      ].join('\n');
+      return {
+        output: `window_id=7 pid=42 elements=2\n\n${tree}\n`,
+        metadata: {
+          mcpStructuredContent: {
+            pid: 42,
+            window_id: 7,
+            elements: [
+              { role: 'AXWindow', label: 'Check-In' },
+              { role: 'AXTextField', label: 'Password', value },
+            ],
+            tree_markdown: `${tree}\n`,
+          },
+        },
+      };
+    };
+    const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+
+    // Refused replay: helper reports partial, settles failed, full receipt in assistant row and card, no wake, idempotent re-projection.
+    const refusedReceipt = 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Passphrase not accepted”.';
+    const refusedRun = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'r1', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, ...snap('Waiting for passphrase') },
+        { id: 'h1', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 }, success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+        { id: 'k1', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' }, success: true },
+        { id: 'r2', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, ...snap('Passphrase not accepted', '••••••') },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"partial","reason":"Passphrase not accepted"}\nPassphrase not accepted',
+    }), 'failed', 'en');
+
+    expect(refusedRun.task.status).toBe('failed');
+    expect(refusedRun.ledger).toMatchObject({ status: 'failed' });
+    expect(refusedRun.wakeForegroundBrain).not.toHaveBeenCalled();
+    const refusedAssistantRows = projectionState.addMessage.mock.calls
+      .map((call) => call[1] as Message)
+      .filter((message) => message.role === 'assistant');
+    expect(refusedAssistantRows).toHaveLength(1);
+    expect(refusedAssistantRows[0].id).toBe(`session-task-sensitive-step-${refusedRun.task.id}`);
+    expect(refusedAssistantRows[0].content).toBe(`${refusedReceipt}\n\nThe full request is still unfinished.`);
+    expect(refusedRun.card.content).toContain(refusedReceipt);
+    expect(refusedRun.card.metadata?.backgroundTaskResult?.summary).toContain(refusedReceipt);
+
+    // Second projection writes the exact same assistant row ID (idempotent).
+    await projectTerminalResult(refusedRun.task, 'failed');
+    const uniqueRefusedRowIds = new Set(
+      projectionState.addMessage.mock.calls
+        .map((call) => call[1] as Message)
+        .filter((message) => message.role === 'assistant')
+        .map((message) => message.id),
+    );
+    expect([...uniqueRefusedRowIds]).toEqual([`session-task-sensitive-step-${refusedRun.task.id}`]);
+
+    // Accepted replay: settles completed, full receipt in assistant row and card, no wake.
+    projectionState.addMessage.mockReset();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    const acceptedReceipt = 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.';
+    const acceptedRun = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'a1', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, ...snap('Waiting for passphrase') },
+        { id: 'a2', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 }, success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+        { id: 'a3', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' }, success: true },
+        { id: 'a4', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, ...snap('Checked in', '••••••') },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"done"}\nChecked in',
+    }), 'completed', 'en');
+
+    expect(acceptedRun.task.status).toBe('completed');
+    expect(acceptedRun.wakeForegroundBrain).not.toHaveBeenCalled();
+    const acceptedAssistantRows = projectionState.addMessage.mock.calls
+      .map((call) => call[1] as Message)
+      .filter((message) => message.role === 'assistant');
+    expect(acceptedAssistantRows).toHaveLength(1);
+    expect(acceptedAssistantRows[0].id).toBe(`session-task-sensitive-step-${acceptedRun.task.id}`);
+    expect(acceptedAssistantRows[0].content).toBe(acceptedReceipt);
+    expect(acceptedRun.card.content).toContain(acceptedReceipt);
+    expect(acceptedRun.card.metadata?.backgroundTaskResult?.summary).toBe(acceptedReceipt);
+    await projectTerminalResult(acceptedRun.task, 'completed');
+    const ids = projectionState.addMessage.mock.calls.map(call => call[1] as Message)
+      .filter(message => message.role === 'assistant').map(message => message.id);
+    expect([...new Set(ids)]).toEqual([acceptedAssistantRows[0].id]);
   });
 });

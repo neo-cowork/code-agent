@@ -30,6 +30,11 @@ import {
 import { SqliteBackgroundTaskStore } from '../../../../src/host/task/backgroundTaskStore';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { runStartupSweeps } from '../../../../src/web/startupSweeps';
+import { resolveBackgroundRunTerminal } from '../../../../src/host/task/backgroundRunOutcome';
+import { sensitiveStepHandbackResolution } from '../../../../src/host/permissions/cuaSensitiveStep';
+import {
+  ENTRY_CLAIMS, HELPER_TEXT_SOURCES, INVOICE_LINE, NONSENSE, PASSWORD_RECEIPT, REMAINING_WORK, helperFinalText,
+} from '../../task/handbackReceiptClaims';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../../src/shared/constants';
 import type { AgentEvent, Message } from '../../../../src/shared/contract';
@@ -47,11 +52,11 @@ vi.mock('../../../../src/host/services/core', async (importOriginal) => ({
     if (!coreDatabase.current) throw new Error('core database unavailable');
     return coreDatabase.current;
   },
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
+  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
 }));
 vi.mock('../../../../src/host/services/core/configService', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
+  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
 }));
 vi.mock('../../../../src/host/services/auth/authService', () => ({
   getAuthService: () => ({
@@ -512,5 +517,110 @@ describe('指挥台任务：宿主重启后的收口', () => {
     expect(rows[0].metadata).toMatchObject({ backgroundTaskResult: { taskId, status: 'completed' } });
     expect((rows[0].metadata as { backgroundTaskInterrupted?: unknown }).backgroundTaskInterrupted).toBeUndefined();
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
+  });
+
+  // The row written after a restart is the stored receipt. The receipt is built from tool receipts alone, so whatever the
+  // helper wrote in its reply body, otherWork or remaining-work reason is absent here as well, and the invoice line
+  // appears only when a text entry and a later read of that field prove it.
+  const reloadCases = (['zh', 'en'] as const).flatMap(language => [...ENTRY_CLAIMS[language], NONSENSE[language]]
+    .flatMap(said => HELPER_TEXT_SOURCES.flatMap(source => [false, true].map(invoice => [language, source, invoice, said] as const))));
+  it.each([
+    ['zh', 'reason', false, '口令未通过', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。'],
+    ...reloadCases.map(([language, source, invoice, said]) => [
+      language, source, invoice, said, PASSWORD_RECEIPT[language] + (invoice ? `\n\n${INVOICE_LINE[language]}` : ''),
+    ] as const),
+  ] as const)('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条 (%s, %s, 发票回执 %s, %s)', async (language, source, invoice, said, receipt) => {
+    uiLanguage.value = language;
+    const unfinished = REMAINING_WORK[language];
+    const result = said === '口令未通过' ? said : language === 'zh' ? '已签到' : 'Checked in';
+    coreDb.createSessionWithId('session-handback-restart', {
+      title: 'handback-restart', userId: 'u1', modelConfig: { provider: 'zhipu', model: 'glm-5' },
+    });
+    const manager = new HangingTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
+    });
+    const spawned = await center.spawn({
+      sessionId: 'session-handback-restart', title: '后台签到', shortName: '签到',
+      laneKey: 'lane-hb', submissionKey: 'sub-hb', prompt: 'check in',
+      workspaceScope: createWorkspaceScope('p', [{ sourceId: 's', path: tmpDir, role: 'primary', access: 'read_write' }]),
+    });
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const markerFile = path.join(tmpDir, 'session-command-running', `${encodeURIComponent(taskId)}.json`);
+
+    // Replay the helper's words through the real terminal before deferring the row.
+    const target = { pid: 42, window_id: 7 };
+    const invoices = { pid: 42, window_id: 9 };
+    const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+    const terminal = resolveBackgroundRunTerminal({
+      locale: language, artifactCount: 0, workingDirectory: undefined,
+      messages: [
+        { id: 'a', role: 'assistant', timestamp: 1, content: '', toolCalls: [
+          ...(invoice ? [
+            { id: 'i', name: 'mcp__cua-driver__type_text', arguments: { ...invoices, text: 'INV-2041' } },
+            { id: 'ir', name: 'mcp__cua-driver__get_window_state', arguments: invoices },
+          ] : []),
+          { id: 'h', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 } },
+          { id: 'k', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' } },
+          { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target },
+        ] },
+        { id: 't', role: 'tool', timestamp: 2, content: '', toolResults: [
+          ...(invoice ? [
+            { toolCallId: 'i', success: true, output: 'ok' },
+            { toolCallId: 'ir', success: true, output: `- [3] AXTextField = "INV-2041" (${language === 'zh' ? '发票号' : 'Invoice number'})` },
+          ] : []),
+          { toolCallId: 'h', success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+          { toolCallId: 'k', success: true, output: 'ok' },
+          { toolCallId: 'r', success: true, output: `- AXStaticText = "${result}"` },
+        ] },
+      ],
+      finalText: helperFinalText(source, said, 'partial'),
+    });
+    if (said !== result) expect(JSON.stringify(terminal)).not.toContain(said);
+    expect(JSON.stringify(terminal)).not.toContain('INV-2041');
+    expect(terminal.type).toBe('task_error');
+    expect(terminal.data.sensitiveStepReport).toBe(receipt);
+    manager.emit('task_error', {
+      type: 'task_error',
+      sessionId: 'session-handback-restart',
+      data: {
+        taskId,
+        error: unfinished,
+        sensitiveStepReport: terminal.data.sensitiveStepReport,
+        outcome: { status: 'partial' },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(fs.existsSync(markerFile)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(markerFile, 'utf8')).terminal).toMatchObject({
+        status: 'failed',
+        sensitiveStepReport: receipt,
+      });
+    });
+
+    await restartHost();
+
+    const assistantRows = async () => {
+      const session = await getSessionManager().getSession('session-handback-restart', 100);
+      return (session?.messages ?? []).filter((m) => m.id === `session-task-sensitive-step-${taskId}`);
+    };
+    authHarness.user = { id: 'u1' };
+    for (const callback of [...authHarness.callbacks]) callback(authHarness.user, 'authenticated');
+    await vi.waitFor(async () => expect((await assistantRows()).length).toBe(1));
+    const [reply] = await assistantRows();
+    expect(reply.role).toBe('assistant');
+    expect(reply.content).toBe(`${receipt}\n\n${unfinished}`);
+    await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
+
+    // Nothing stored for this session repeats the helper's words or the typed value.
+    const stored = JSON.stringify((await getSessionManager().getSession('session-handback-restart', 100))?.messages ?? []);
+    if (said !== result) expect(stored).not.toContain(said);
+    expect(stored).not.toContain('INV-2041');
+    if (!invoice) expect(stored).not.toMatch(/发票|invoice/iu);
+
+    await restartHost();
+    expect(await assistantRows()).toHaveLength(1);
+    expect((await assistantRows())[0].content).toBe(`${receipt}\n\n${unfinished}`);
   });
 });

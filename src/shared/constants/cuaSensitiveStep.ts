@@ -81,6 +81,29 @@ export function formatCuaSensitiveStepReport(
   return SENSITIVE_STEP_REPORTS[locale][step][outcome === 'done_by_user' ? 0 : 1];
 }
 
+export const CUA_HANDBACK_SUBMISSION_COPY = {
+  en: {
+    wrongWindow: 'Neo pressed Return in a different window, so this step was not confirmed as submitted. Please check that window.',
+    submitted: (count: number) => count === 1
+      ? 'Neo then pressed Return once to submit.'
+      : `Neo then pressed Return ${count} times to submit.`,
+    newText: (quoted: string) => `The window then showed ${quoted}.`,
+    unchanged: (quoted: string) => `The window text did not change. It still shows ${quoted}.`,
+    unverified: 'Neo could not verify the result. Please check that window.',
+    entered: (quotedField: string) => `Neo typed into ${quotedField}, and a later read of that window showed the text in that field.`,
+  },
+  zh: {
+    wrongWindow: 'Neo 的回车按到了另一个窗口，没有确认这一步已提交，请看一眼那个窗口。',
+    submitted: (count: number) => count === 1
+      ? '随后 Neo 按了一次回车提交。'
+      : `随后 Neo 按了 ${count} 次回车提交。`,
+    newText: (quoted: string) => `提交后窗口显示${quoted}。`,
+    unchanged: (quoted: string) => `提交后窗口文字没有变化，仍显示${quoted}。`,
+    unverified: 'Neo 没有核实到提交结果，请看一眼那个窗口。',
+    entered: (quotedField: string) => `Neo 在${quotedField}里输入了内容，之后读取那个窗口时，这个输入框里有这段内容。`,
+  },
+} as const;
+
 /** Host-written hand-back reply of a background task: open windows add it as its own row, never as a model turn's reply. */
 export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
 

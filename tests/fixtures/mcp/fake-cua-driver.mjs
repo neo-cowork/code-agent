@@ -67,6 +67,43 @@ const ALL_TOOLS = [
 
 let observation = 0;
 let listAppsCalls = 0;
+let returnPressed = false;
+
+const INDEXED_TREE_ROW = /^(\s*)-\s+\[(\d+)\]\s+(AX\w+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^)]*)\))?/;
+
+function parseTreeElements(treeMarkdown, snapshotId, bounds) {
+  const elements = [];
+  for (const row of treeMarkdown.split('\n')) {
+    const m = INDEXED_TREE_ROW.exec(row);
+    if (!m) continue;
+    const [, indent, indexRaw, role, titleRaw, valueRaw, parenLabelRaw] = m;
+    const elementIndex = Number(indexRaw);
+    const depth = Math.floor(indent.length / 2);
+    const label = (titleRaw ?? parenLabelRaw ?? '').trim();
+    const isWindow = role === 'AXWindow';
+    const element = {
+      depth,
+      element_index: elementIndex,
+      element_token: `${snapshotId}:${elementIndex}`,
+      frame: isWindow
+        ? { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height }
+        : { x: bounds.x + 16, y: bounds.y + 20 + elements.length * 28, w: Math.max(40, bounds.width - 32), h: 24 },
+      role,
+      ...(label ? { label } : {}),
+      ...(depth > 0 ? { enabled: true, parent_index: 0 } : {}),
+      ...(valueRaw !== undefined ? { value: valueRaw } : {}),
+    };
+    elements.push(element);
+  }
+  return elements;
+}
+
+function isPlainReturnPressKey(args) {
+  const key = typeof args?.key === 'string' ? args.key.trim().toLowerCase() : '';
+  if (key !== 'return' && key !== 'enter') return false;
+  const mods = args?.modifiers;
+  return mods === undefined || mods === null || (Array.isArray(mods) && mods.length === 0);
+}
 
 function frame(state) {
   const width = state?.captureWidth ?? 200;
@@ -104,6 +141,17 @@ const server = new Server(
   { capabilities: { tools: {} } },
 );
 
+// The optional AX fixture needs typed targets just like get_window_state.
+// Without these declarations the model sends strings, which the host rejects.
+function treeActionProperties(name) {
+  if ((name !== 'click' && name !== 'press_key') || typeof readDynamicState()?.treeMarkdown !== 'string') return {};
+  return {
+    pid: { type: 'integer' },
+    window_id: { type: 'integer' },
+    ...(name === 'click' ? { element_index: { type: 'integer' } } : {}),
+  };
+}
+
 server.setRequestHandler('tools/list', async () => ({
   tools: ALL_TOOLS.map((name) => ({
     name,
@@ -118,7 +166,7 @@ server.setRequestHandler('tools/list', async () => ({
           include_screenshot: { type: 'boolean' },
         },
         required: ['pid', 'window_id'],
-      } : { properties: {} }),
+      } : { properties: treeActionProperties(name) }),
       additionalProperties: true,
     },
   })),
@@ -225,6 +273,37 @@ server.setRequestHandler('tools/call', async (request) => {
     const resize = Math.min(1, 1568 / Math.max(width, height));
     const screenshotWidth = Math.round(width * resize);
     const screenshotHeight = Math.round(height * resize);
+    if (typeof dyn?.treeMarkdown === 'string') {
+      const activeTree = returnPressed && typeof dyn?.treeMarkdownAfterReturn === 'string'
+        ? dyn.treeMarkdownAfterReturn
+        : dyn.treeMarkdown;
+      const treeWithNewline = activeTree.endsWith('\n') ? activeTree : `${activeTree}\n`;
+      const snapshotId = `s${String(observation).padStart(8, '0')}`;
+      const pid = typeof args.pid === 'number' ? args.pid : (dyn.windows?.[0]?.pid ?? 42);
+      const windowId = typeof args.window_id === 'number' ? args.window_id : (dyn.windows?.[0]?.window_id ?? 7);
+      const parsedElements = Array.isArray(dyn.elements) ? dyn.elements : parseTreeElements(treeWithNewline, snapshotId, bounds);
+      const structured = {
+        element_count: parsedElements.length,
+        elements: parsedElements,
+        pid,
+        snapshot_id: snapshotId,
+        tree_markdown: treeWithNewline,
+        window_id: windowId,
+        screenshot_width: screenshotWidth,
+        screenshot_height: screenshotHeight,
+        screenshot_scale: scale,
+        ...(dyn?.noBounds || args.include_screenshot === false || args.capture_mode === 'ax' ? {} : { window_bounds: bounds }),
+      };
+      const content = [{
+        type: 'text',
+        text: `window_id=${windowId} pid=${pid} elements=${parsedElements.length}\n\n${treeWithNewline}`,
+      }];
+      if (!dyn?.snapshotImageMissing && args.include_screenshot !== false && args.capture_mode !== 'ax') {
+        const png = await pixels(dyn).resize(screenshotWidth, screenshotHeight).png().toBuffer();
+        content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
+      }
+      return { content, structuredContent: structured };
+    }
     const structured = {
       snapshot_id: `snapshot-${observation}`,
       screenshot_width: screenshotWidth,
@@ -264,6 +343,9 @@ server.setRequestHandler('tools/call', async (request) => {
 
   if (MUTATION_TOOLS.includes(toolName)) {
     recordCall(toolName, args);
+    if (toolName === 'press_key' && isPlainReturnPressKey(args)) {
+      returnPressed = true;
+    }
     // Same reply as cua-driver 0.14.2 for an Electron window.
     if (toolName === 'scroll' && readDynamicState()?.backgroundScrollRefused && args.delivery_mode !== 'foreground') {
       return {
