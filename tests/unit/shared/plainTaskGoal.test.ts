@@ -62,3 +62,72 @@ describe('toPlainTaskGoal', () => {
     expect(goal.endsWith('…')).toBe(true);
   });
 });
+
+describe('received task goal', () => {
+  it.each([
+    '请依次执行以下步骤：', '请按顺序完成以下步骤：', '请按以下步骤完成任务：',
+    '你的任务是：', '任务说明：', '请在后台完成以下任务：', '按以下步骤原样执行：',
+  ])('skips a generic Chinese introduction %s', intro => {
+    const steps = '1. 先用 Read 看项目周报.md\n2. 再用 ExcelAutomate 读季度销售.xlsx\n3. 按区域汇总销售额并指出最高的区域';
+    expect(toPlainTaskGoal(intro + '\n' + steps)).toBe('按区域汇总销售额并指出最高的区域');
+  });
+
+  it.each([
+    'Follow these steps in order:', 'Please complete the following steps in order:',
+    'Do the following:', 'Your task:', 'Perform the following steps word for word:',
+  ])('skips a generic English introduction %s', intro => {
+    const steps = '1. First use Read on 项目周报.md\n2. Then use ExcelAutomate to read 季度销售.xlsx\n3. Total sales by region and name the highest region.';
+    expect(toPlainTaskGoal(intro + '\n' + steps)).toBe('Total sales by region and name the highest region.');
+  });
+
+  it('keeps a concrete job even when it includes ordering instructions', () => {
+    expect(toPlainTaskGoal('Compare the following supplier quotes in order:\n1. Check discounts.'))
+      .toBe('Compare the following supplier quotes in order');
+  });
+
+  it('prefers the sales goal over a localized Read fallback for the same member brief', () => {
+    const step = 'Use Read on /tmp/reports/weekly.md.';
+    const goal = 'Total sales by region and name the highest region.';
+
+    expect(toPlainTaskGoal(step, 120, 'en')).toBe('Use Read file on weekly.md.');
+    expect(toPlainTaskGoal(`${step} ${goal}`, 120, 'en')).toBe(goal);
+  });
+
+  it.each([
+    ['请完成以下任务：\n1. 汇总各区域销售额\n2. 写一份简报', '汇总各区域销售额'],
+    ['请按以下步骤执行：\n1. 先用 Read 看项目周报.md\n2. 再用 ExcelAutomate 读季度销售.xlsx\n3. 按区域汇总销售额并指出最高的区域', '按区域汇总销售额并指出最高的区域'],
+    ['Follow these steps exactly:\n1. First use Read on 项目周报.md\n2. Then use ExcelAutomate to read 季度销售.xlsx\n3. Total sales by region and name the highest region.', 'Total sales by region and name the highest region.'],
+    ['对两份供应商报价做价格对比：\n1. A报价单.txt（用 Read 读取）\n要求：\n- 只读', '对两份供应商报价做价格对比'],
+    ['先用 Read 打开周报.md。\n然后按区域汇总销售额。', '然后按区域汇总销售额。'],
+    ['Use ReadDocument to read a.md. The document-reading capability registered in this workspace is named Read. Summarize the report in three lines.', 'Summarize the report in three lines.'],
+    ['You are a data analyst.\nWorking directory: /Users/example/ws\nTotal the sales by region.', 'Total the sales by region.'],
+    ['Shorten the second point in /Users/example/ws/brief.md to one sentence.', 'Shorten the second point in brief.md to one sentence.'],
+    ['Read the weekly report and list three risks.', 'Read the weekly report and list three risks.'],
+    ['Write a summary of notes/brief.md.', 'Write a summary of notes/brief.md.'],
+    ['Open http://127.0.0.1:8000/a/b for the user.', 'Open http://127.0.0.1:8000/a/b for the user.'],
+    ['Requirements:\nWorkspace: /tmp/ws\nReview C:\\data\\reports\\', 'Review reports'],
+    ['Read 项目周报.md and list risks.', 'Read 项目周报.md and list risks.'],
+    ['Use the Read tool. Name the highest region.', 'Name the highest region.'],
+    ['你是一名助理。\n工作目录：/tmp/ws\n核对销售额。', '核对销售额。'],
+  ])('extracts %s', (brief, expected) => {
+    expect(toPlainTaskGoal(brief)).toBe(expected);
+  });
+
+  it.each(['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob'])('labels %s only for a member without a clean goal', tool => {
+    const brief = '用 ' + tool + ' 核对周报。';
+    expect(toPlainTaskGoal(brief)).toBe('');
+    expect(toPlainTaskGoal(brief, 120, 'zh')).toMatch(/^用 [\u3400-\u9fff]+ 核对周报。$/);
+  });
+});
+
+it.each([
+  ['Open https://example.org/docs/a_b?q=two for review.', 'Open https://example.org/docs/a_b?q=two for review.'],
+  ['Use Read on notes.md.', 'Use Read file on notes.md.'],
+  ['Use read_file on notes.md.', 'Use Read file on notes.md.'],
+  ['Use Read with filePath: report.md.', ''],
+  ['Use Bash to run cat report.md.', ''],
+  ['Use CustomLookup to check totals.', ''],
+  ['Use ExcelAutomate with rawParameter.', ''],
+])('keeps member fallback safe for %s', (brief, expected) => {
+  expect(toPlainTaskGoal(brief, 120, 'en')).toBe(expected);
+});

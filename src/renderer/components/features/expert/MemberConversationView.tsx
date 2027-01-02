@@ -24,6 +24,7 @@ import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetai
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { toPlainTaskGoal } from '@shared/utils/plainTaskGoal';
 import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n, type Language } from '../../../hooks/useI18n';
@@ -283,6 +284,16 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const { t, language } = useI18n();
   const displayTaskText = (value: string) =>
     humanizeInternalText(keepMarkdownImageLabels(value), language === 'en' ? 'en' : 'zh').text;
+  const receivedTask = (brief: string | undefined, title: string, delegatedGoal?: string) => {
+    if (!brief?.trim() && !delegatedGoal) return t.expert.workRecord.noTask;
+    const goal = delegatedGoal ?? toPlainTaskGoal(keepMarkdownImageLabels(brief ?? ''), undefined, language === 'en' ? 'en' : 'zh');
+    return <>
+      {displayTaskText(title)}
+      {goal && goal !== title && (
+        <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{displayTaskText(goal)}</p>
+      )}
+    </>;
+  };
   const text = t.expert.workRecord;
   const memberText = t.expert.memberBar;
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
@@ -454,6 +465,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
         : plainTask ? backgroundTaskLabel(plainTask, t) : '';
+      const delegatedGoal = plainNode ? undefined : delegatedTaskGoal(sessionMessages, plainTask?.toolCallId);
       // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；未确认的文件变更随目标状态展示。
       const plainWorking = plainNode
         ? !isAgentNodeTerminalStatus(plainNode.status)
@@ -485,8 +497,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           }),
         };
       });
-    const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
-    const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
+
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
     // 节点进度会缩短路径和文本。已完成的后台代理应使用账本中保留原始地址的产出。
@@ -556,10 +567,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <section data-testid="member-dispatched-task">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-              {displayTaskText(dispatchedTask) || text.noTask}
-              {dispatchedGoal && dispatchedGoal !== dispatchedTask && (
-                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{displayTaskText(dispatchedGoal)}</p>
-              )}
+              {plainNode ? receivedTask(plainNode.task, name)
+                : receivedTask(plainTask?.title, plainTask?.title ?? '', delegatedGoal)}
             </div>
           </section>
 
@@ -687,7 +696,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         {(!team || agent.dispatchedTask) && <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-            {displayTaskText(agent.dispatchedTask ?? '') || text.noTask}
+            {receivedTask(agent.dispatchedTask, title)}
           </div>
         </section>}
 
