@@ -519,3 +519,61 @@ AssertionError: expected false to be true // Object.is equality
     - `NOT_RUN gates:fast / private-inputs / mini`
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（真实 `dist/web/webServer.cjs` + `dist/renderer` + 持久化 Playwright + 本地回环 OpenAI-compatible 桩；Mac mini 外部 dogfood LLM 与原生 macOS 弹窗待补）
+
+## Rework r2 (2027-01-01)
+
+- **目标失败项**：PR #5478（head `ee7dbe1e6726b3f2238184bcbe04df3007e4d23a`）的 `Gitleaks PR diff gate (blocking)`（workflow `.github/workflows/security.yml:27-55`，run `53119018251` / job `164489805384`）。
+- **分支与合入（不 rebase、不改写历史）**：继续在分支 `mq/fix-fix-stop-and-quit-tasks-keep-running-60s-fu1-realrun` 上作业，执行 `git merge --no-edit origin/main` 将 `origin/main`（`3553dabeb8e817b647f7c55868e6fd11c51a5b18`）无冲突合入（合并提交 `81d196a777ddcde94334566d7aad5f01b92fb247`）。
+- **根因定位（已读失败作业日志并在本机复现）**：
+  - 失败作业日志（`gh run view 53119018251 --job 164489805384 --log`）显示：
+    - `actions/checkout@v5` 检出 GitHub 动态合并提交 `2dd61972e72906d22599bf61dc75aa99c75e9d2d`（`Merge ee7dbe1e6726b3f2238184bcbe04df3007e4d23a into eebc3657e437fddbb97a542bac6eb6b8737d416d`）。
+    - 该作业由 `2027-01-01T09:25:01Z` 的 `ready_for_review` 事件触发，但 PR #5478 的 `github.event.pull_request.base.sha` 仍停留在 `2026-12-29` 上次推送时的 `559e078aaef1655620b533eeff78db8095b53f43`。
+    - `.github/workflows/security.yml:50-52` 执行 `node scripts/ci/gitleaks-gate.mjs --base 559e078aaef1655620b533eeff78db8095b53f43 --head HEAD --trusted-ref 559e078aaef1655620b533eeff78db8095b53f43`。
+    - 因此 diff 范围 `559e078aa...2dd61972e` 意外带入了 `main` 在 `559e078aa..eebc3657e` 之间已合并的提交 `8758cfd3f`（PR #5496，新增 `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`），而 `--trusted-ref 559e078aa` 读取的旧版 `.gitleaks.toml` 早于 `main` 上的修复提交 `4e59dd783260c8156b63642ace433abd8f5823df`（PR #5532：`密钥扫描门把提示词评测回执的摘要误判成密钥，改提示词的 PR 全部无法落地`，为 `docs/eval/prompt-receipts/[0-9a-f]{64}.json` 的 `evaluationKey` 行添加规则豁免）。
+  - **逐项核验结论（非真实凭据，且 PR #5478 自身零命中）**：
+    - 命中记录：Rule ID `generic-api-key`，File `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`，Line `3`，Commit `8758cfd3f`（`main` 上 PR #5496 的 prompt-gate SHA-256 `evaluationKey` 摘要，非真实凭据，无需轮换）。
+    - PR #5478 自身 diff（`559e078aa...ee7dbe1e6`）、4 个分支提交的 `gitleaks git --redact` 以及 18 个新增/改动文件的 `gitleaks dir --redact`（含本证据文档）均为 **0 findings（exit 0）**。
+    - `origin/main` 上近期 `Security leak gate`（含 `3553dabeb8e817b647f7c55868e6fd11c51a5b18`，run `53282152328`）全绿。
+  - **改动范围**：按返修说明第 5 条，未对启动恢复代码、测试、`.gitleaks.toml`、`.security-allowlist` 或 `.github/workflows/security.yml` 做任何推测性修改；仅合并 `origin/main`（引入 `4e59dd78` 与 `8758cfd3f` 并刷新 PR 基准）及追加本节证据。
+- **固定版本 Gitleaks 安装与修复前后门禁原始脱敏输出**：
+  - 安装命令：`bash scripts/security/install-gitleaks.sh /tmp/gitleaks-bin` → `install-gitleaks: 8.30.1 linux_x64 -> /tmp/gitleaks-bin/gitleaks`
+  - **修复前（复现 CI 失败范围：陈旧基线 `559e078aa...eebc3657e` + `--trusted-ref 559e078aa`，exit 1）**：
+    ```text
+    $ GITLEAKS_BIN=/tmp/gitleaks-bin/gitleaks node scripts/ci/gitleaks-gate.mjs --base 559e078aaef1655620b533eeff78db8095b53f43 --head eebc3657e437fddbb97a542bac6eb6b8737d416d --trusted-ref 559e078aaef1655620b533eeff78db8095b53f43
+    sensitive-scan-blocked: generic-api-key docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json:3
+    EXIT_MAIN_SLICE_OLD_CFG=1
+    ```
+  - **PR #5478 自身范围（`559e078aa...ee7dbe1e6`，合并前已为 exit 0）与分支提交历史扫描（exit 0）**：
+    ```text
+    $ GITLEAKS_BIN=/tmp/gitleaks-bin/gitleaks node scripts/ci/gitleaks-gate.mjs --base 559e078aaef1655620b533eeff78db8095b53f43 --head ee7dbe1e6726b3f2238184bcbe04df3007e4d23a --trusted-ref 559e078aaef1655620b533eeff78db8095b53f43
+    EXIT_PR_ONLY_OLD_CFG=0
+
+    $ /tmp/gitleaks-bin/gitleaks git --no-banner --redact --config .gitleaks.toml --log-opts="559e078aaef1655620b533eeff78db8095b53f43..ee7dbe1e6726b3f2238184bcbe04df3007e4d23a" .
+    3:03PM INF 4 commits scanned.
+    3:03PM INF scanned ~102076 bytes (102.08 KB) in 295ms
+    3:03PM INF no leaks found
+    EXIT_GITLEAKS_GIT=0
+    ```
+  - **修复后（合入 `origin/main` `3553dabe` 后对同一 CI 门禁命令与范围，exit 0）**：
+    ```text
+    $ GITLEAKS_BIN=/tmp/gitleaks-bin/gitleaks node scripts/ci/gitleaks-gate.mjs --base 559e078aaef1655620b533eeff78db8095b53f43 --head eebc3657e437fddbb97a542bac6eb6b8737d416d --trusted-ref origin/main
+    EXIT_MAIN_SLICE_NEW_CFG=0
+
+    $ GITLEAKS_BIN=/tmp/gitleaks-bin/gitleaks node scripts/ci/gitleaks-gate.mjs --base origin/main --head HEAD --trusted-ref origin/main
+    EXIT_AFTER_MERGE=0
+    ```
+- **合并后本地验证汇总（独立于 CI）**：
+  - `npm run typecheck`：PASS（exit 0）
+  - `node scripts/tsc-tests-ratchet.mjs`：PASS（`tests+scripts TypeScript errors current=0 baseline=0 delta=0`）
+  - `node scripts/host-chinese-error-ratchet.mjs`：PASS（`中文 error 字面量 current=130 baseline=146`，`内联中文 current=0 baseline=0`）
+  - `node scripts/attention-budget-ratchet.mjs`：PASS（`本地无守卫静态注入总量 current=86 baseline=86`，`实时语音条件路径 current=103 baseline=103`）
+  - `npx eslint --no-config-lookup --config eslint.config.js <all 11 changed code+test files>`：PASS（exit 0，0 errors，0 warnings）
+  - `git diff --check`：PASS（exit 0）
+  - `GITLEAKS_BIN=/tmp/gitleaks-bin/gitleaks npx vitest run --maxWorkers=2 tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts tests/unit/web/durableRunStartup.test.ts tests/unit/host/app/durableRunReadService.test.ts tests/scripts/gitleaksGate.test.ts`：PASS（**5/5 files passed, 75 passed / 0 failed / 0 skipped**；其中 4 个本单相关测试文件 **61 passed**，`tests/scripts/gitleaksGate.test.ts` **14 passed**）
+  - 私有输入探针：`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`；记录 **`NOT_RUN gates:fast / private-inputs / mini`**。
+- **未运行 / 下游跟踪项（保持未勾选）**：
+  - 原生 macOS ⌘Q 中英双语复验留给 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`。
+  - Mac mini 外部 dogfood 模型真跑与 `gates:fast`（私有输入 `MISSING`）待下游/本机对交付 HEAD 补验。
+  - PR CI（含 `Gitleaks PR diff gate (blocking)`、`Swarm CI` 及终版 HEAD `typecheck`）待推送后由 GitHub Actions 在最新 HEAD 验证。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（本轮 Rework r2 复跑 static-contract + hermetic-protocol 与本地 Gitleaks 门禁前后对照；Rework r1 的 fault-injection 与 headless real-runtime 证据保持不变；Mac mini 外部 dogfood LLM 与原生 macOS ⌘Q 双语复验待补）
