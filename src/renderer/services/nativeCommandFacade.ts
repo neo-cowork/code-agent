@@ -72,6 +72,22 @@ export interface NativeSystemNotificationResult {
   reason?: string;
 }
 
+type AgentHaloMode = 'active' | 'idle' | 'foreground' | 'takeover' | 'background';
+
+export interface AgentHaloTargetRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AgentHaloModePayload {
+  mode: AgentHaloMode;
+  statusLabel?: string;
+  appName?: string;
+  targetRect?: AgentHaloTargetRect;
+}
+
 export interface NativeCommandActionMap {
   triggerAppshot: {
     payload: undefined;
@@ -171,7 +187,7 @@ export interface NativeCommandActionMap {
     result: unknown;
   };
   setAgentHaloMode: {
-    payload: { mode: 'active' | 'idle' };
+    payload: AgentHaloModePayload;
     result: unknown;
   };
   hideAgentHalo: {

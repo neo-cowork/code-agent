@@ -23,6 +23,8 @@ vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
 }));
 
 import { useAgentHalo } from '../../../src/renderer/hooks/useAgentHalo';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useTakeoverStopStore } from '../../../src/renderer/stores/takeoverStopStore';
 
 function capability(status: 'native' | 'fallback' | 'unavailable') {
   return status === 'native'
@@ -118,6 +120,13 @@ describe('useAgentHalo', () => {
     invokeNative.mockReset();
     invokeNative.mockResolvedValue(undefined);
     agentEventListener = null;
+    useAppStore.setState({ language: 'zh' });
+    useTakeoverStopStore.setState({
+      listening: false,
+      releasedAt: 0,
+      stoppedSessionId: null,
+      announcedSessionId: null,
+    });
   });
 
   afterEach(() => {
@@ -302,4 +311,229 @@ describe('useAgentHalo', () => {
       view.unmount();
     },
   );
+
+  it('proactively shows foreground border and localized zh status pill on foreground tool_call_start', async () => {
+    const view = renderHook(() => useAgentHalo());
+
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-fg-1',
+        name: 'mcp__cua-driver__click',
+        arguments: {
+          delivery_mode: 'foreground',
+          x: 400,
+          y: 300,
+          window_bounds: { x: 100, y: 80, width: 900, height: 640 },
+        },
+        targetContext: { kind: 'app', label: 'Safari', iconHint: 'com.apple.Safari' },
+      },
+    });
+
+    expect(invokeNative.mock.calls).toEqual([
+      ['showAgentHalo'],
+      [
+        'setAgentHaloMode',
+        {
+          mode: 'foreground',
+          appName: 'Safari',
+          statusLabel: 'Agent Neo 正在操作 Safari · 双按 Esc 停止',
+          targetRect: { x: 100, y: 80, width: 900, height: 640 },
+        },
+      ],
+    ]);
+
+    // While the foreground tool call is still in flight, the idle timer does not drop the border.
+    invokeNative.mockClear();
+    await advance(5_000);
+    expect(invokeNative).not.toHaveBeenCalled();
+
+    // Once the in-flight foreground tool call completes, idle timer drops cleanly to idle after 2200ms.
+    await emit({
+      type: 'tool_call_end',
+      sessionId: 'session-owner',
+      data: {
+        toolCallId: 'tc-fg-1',
+        success: true,
+        metadata: { serverName: 'cua-driver', toolName: 'click' },
+      },
+    });
+    await advance(2_199);
+    expect(invokeNative).not.toHaveBeenCalled();
+    await advance(1);
+    expect(invokeNative).toHaveBeenCalledWith('setAgentHaloMode', { mode: 'idle' });
+    view.unmount();
+  });
+
+  it('localizes the foreground status pill in English and falls back to generic desktop label without appName', async () => {
+    useAppStore.setState({ language: 'en' });
+    const view = renderHook(() => useAgentHalo());
+
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-en-1',
+        name: 'mcp__cua-driver__drag',
+        arguments: { from_x: 10, from_y: 20, to_x: 100, to_y: 200 },
+        guiTakeoverDisclosure: { appName: 'Keynote' },
+      },
+    });
+
+    expect(invokeNative).toHaveBeenLastCalledWith('setAgentHaloMode', {
+      mode: 'foreground',
+      appName: 'Keynote',
+      statusLabel: 'Agent Neo is controlling Keynote · Press Esc twice to stop',
+    });
+
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-en-2',
+        name: 'mcp__cua-driver__click',
+        arguments: { x: 50, y: 60 },
+      },
+    });
+
+    expect(invokeNative).toHaveBeenLastCalledWith('setAgentHaloMode', {
+      mode: 'foreground',
+      statusLabel: 'Agent Neo is controlling your computer · Press Esc twice to stop',
+    });
+    view.unmount();
+  });
+
+  it('does not show foreground border for background or readonly cua-driver calls and demotes active owner to background', async () => {
+    const view = renderHook(() => useAgentHalo());
+
+    // Passive/readonly and background AX calls must not show the foreground border from hidden state.
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: { id: 'tc-ro', name: 'mcp__cua-driver__get_window_state', arguments: { pid: 10 } },
+    });
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: { id: 'tc-bg-1', name: 'mcp__cua-driver__click', arguments: { pid: 10, element_index: 3 } },
+    });
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-bg-2',
+        name: 'mcp__cua-driver__type_text',
+        arguments: { pid: 10, delivery_mode: 'background', text: 'hello' },
+      },
+    });
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: { id: 'tc-bg-3', name: 'mcp__cua-driver__launch_app', arguments: { name: 'Calculator' } },
+    });
+    expect(invokeNative).not.toHaveBeenCalled();
+
+    // Activate foreground, settle it, then switch to a background call → demotes to background mode.
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-fg',
+        name: 'mcp__cua-driver__activate_app',
+        arguments: { pid: 10 },
+        targetContext: { kind: 'app', label: 'Calculator' },
+      },
+    });
+    await emit({
+      type: 'tool_call_end',
+      sessionId: 'session-owner',
+      data: { toolCallId: 'tc-fg', success: true, metadata: { serverName: 'cua-driver', toolName: 'activate_app' } },
+    });
+    invokeNative.mockClear();
+
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: { id: 'tc-bg-4', name: 'mcp__cua-driver__set_value', arguments: { pid: 10, element_index: 2, value: '42' } },
+    });
+
+    expect(invokeNative.mock.calls).toEqual([['setAgentHaloMode', { mode: 'background' }]]);
+    // Background call completion (even with fallback capability) must not re-activate foreground mode.
+    invokeNative.mockClear();
+    await emit({
+      type: 'tool_call_end',
+      sessionId: 'session-owner',
+      data: {
+        toolCallId: 'tc-bg-4',
+        success: true,
+        metadata: {
+          serverName: 'cua-driver',
+          toolName: 'set_value',
+          agentPointerNativeCursor: capability('fallback'),
+        },
+      },
+    });
+    expect(invokeNative).not.toHaveBeenCalled();
+    // Background demotion cancels the foreground idle timer.
+    await advance(3_000);
+    expect(invokeNative).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('hides immediately on emergency takeover stop, cua_takeover end, and blocks foreign tool_call_start hijack', async () => {
+    const view = renderHook(() => useAgentHalo());
+
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-fg-owner',
+        name: 'mcp__cua-driver__click',
+        arguments: { delivery_mode: 'foreground', x: 100, y: 100 },
+        targetContext: { kind: 'app', label: 'Finder' },
+      },
+    });
+    invokeNative.mockClear();
+
+    // Foreign session foreground start must not hijack ownership or status pill.
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-foreign',
+      data: {
+        id: 'tc-fg-foreign',
+        name: 'mcp__cua-driver__click',
+        arguments: { delivery_mode: 'foreground', x: 10, y: 10 },
+        targetContext: { kind: 'app', label: 'Notes' },
+      },
+    });
+    expect(invokeNative).not.toHaveBeenCalled();
+
+    // Emergency stop for the owner hides immediately.
+    await act(async () => {
+      useTakeoverStopStore.getState().showStopped('session-owner');
+      await Promise.resolve();
+    });
+    expect(invokeNative.mock.calls).toEqual([['hideAgentHalo']]);
+
+    // Re-activate and verify cua_takeover phase='end' also hides cleanly.
+    invokeNative.mockClear();
+    await emit({
+      type: 'tool_call_start',
+      sessionId: 'session-owner',
+      data: {
+        id: 'tc-fg-owner-2',
+        name: 'mcp__cua-driver__click',
+        arguments: { delivery_mode: 'foreground', x: 20, y: 20 },
+      },
+    });
+    invokeNative.mockClear();
+    await emit({
+      type: 'cua_takeover',
+      sessionId: 'session-owner',
+      data: { phase: 'end', takeoverId: 't-1', ownerSessionId: 'session-owner', pointerHeld: false, at: 100 },
+    });
+    expect(invokeNative.mock.calls).toEqual([['hideAgentHalo']]);
+    view.unmount();
+  });
 });
