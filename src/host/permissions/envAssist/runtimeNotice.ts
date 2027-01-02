@@ -177,7 +177,7 @@ async function writeRuntimeNotice(next: EnvAssistNotice, options: { retry?: bool
   watchOfflineRuntimeCard(next);
 }
 
-interface Follower { notice: EnvAssistNotice; changedAt: number }
+interface Follower { notice: EnvAssistNotice; changedAt: number; writes: { failed: boolean } }
 const followers = new Map<string, Follower>();
 let tick: ReturnType<typeof setTimeout> | undefined;
 let stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -193,27 +193,36 @@ function kickInstall(reason: string): void {
   );
 }
 
-async function writeBackgroundNotice(next: EnvAssistNotice): Promise<boolean> {
+async function writeBackgroundNotice(follower: Follower, next: EnvAssistNotice): Promise<boolean> {
   try {
     await writeRuntimeNotice(next);
+    follower.writes.failed = false;
     return true;
   } catch (error) {
-    logger.warn('Runtime card write failed', {
-      reason: 'write_failed', noticeId: next.id, phase: next.phase,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    if (!follower.writes.failed) {
+      logger.warn('Runtime card write failed', {
+        reason: 'write_failed', noticeId: next.id, phase: next.phase,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      follower.writes.failed = true;
+    }
     return false;
   }
+}
+
+function timerFailed(error: unknown): void {
+  logger.warn('Runtime card timer failed', { reason: 'timer_failed', error: error instanceof Error ? error.message : String(error) });
 }
 
 /** No progress for the whole stall window: say so and hand the user the one button (same rule as the waiter). */
 async function stallOut(): Promise<void> {
   const waiting = [...followers.values()].filter((follower) => follower.notice.phase === 'fixing');
   followers.clear();
-  for (const { notice, changedAt } of waiting) {
+  for (const follower of waiting) {
+    const { notice, changedAt } = follower;
     const target = notice.target?.id ?? RUNTIME_TARGET;
     logger.warn('LibreOffice install made no progress; asking the user', { noticeId: notice.id, stallMs: ENV_RESUME_RUNTIME_STALL_MS, since: changedAt });
-    await writeBackgroundNotice({
+    await writeBackgroundNotice(follower, {
       ...notice, phase: 'needs_user', sentenceKey: `env.sentence.${target}Stalled`, action: { kind: 'recheck', labelKey: `env.retry.${target}` },
       progress: undefined, sentenceParams: undefined, updatedAt: Date.now(),
     });
@@ -223,7 +232,7 @@ async function stallOut(): Promise<void> {
 /** The stall window starts over on every progress change, exactly like the waiter's. */
 function rearmStall(): void {
   if (stallTimer) clearTimeout(stallTimer);
-  stallTimer = setTimeout(() => { stallTimer = undefined; void stallOut(); }, ENV_RESUME_RUNTIME_STALL_MS);
+  stallTimer = setTimeout(() => { stallTimer = undefined; void stallOut().catch(timerFailed); }, ENV_RESUME_RUNTIME_STALL_MS);
   stallTimer.unref?.();
 }
 
@@ -242,32 +251,36 @@ async function publishTick(): Promise<void> {
       const next = nextCopy(notice, { now, state });
       if (next.phase === 'fixing' && next.progress?.percent === notice.progress?.percent) continue;
       // Keep the last saved copy and the existing stall deadline on failure.
-      if (!await writeBackgroundNotice(next) || followers.get(id) !== follower) continue;
+      if (!await writeBackgroundNotice(follower, next) || followers.get(id) !== follower) continue;
       if (next.phase !== 'fixing') {
         followers.delete(id);
       } else {
-        followers.set(id, { notice: next, changedAt: now });
+        followers.set(id, { notice: next, changedAt: now, writes: follower.writes });
         rearmStall();
       }
     }
   } finally { publishing = false; }
-  if (followers.size > 0) {
-    tick = setTimeout(() => { void publishTick(); }, ENV_RUNTIME_PROGRESS_INTERVAL_MS);
-    tick.unref?.();
-  } else {
+  if (followers.size > 0) scheduleTick();
+  else {
     kickRequested = false;
     if (stallTimer) { clearTimeout(stallTimer); stallTimer = undefined; }
   }
 }
 
+function scheduleTick(): void {
+  tick = setTimeout(() => { void publishTick().catch(timerFailed); }, ENV_RUNTIME_PROGRESS_INTERVAL_MS);
+  tick.unref?.();
+}
+
 /** Keep a "preparing" card current while the install runs. Idempotent per card. */
 export function followRuntimeInstall(notice: EnvAssistNotice): void {
   if (notice.phase !== 'fixing') return;
-  followers.set(notice.id, { notice, changedAt: Date.now() });
-  if (tick === undefined) {
-    rearmStall();
-    tick = setTimeout(() => { void publishTick(); }, ENV_RUNTIME_PROGRESS_INTERVAL_MS);
-    tick.unref?.();
+  // A re-follow can replace the card while its previous write is still pending.
+  const previous = followers.get(notice.id);
+  followers.set(notice.id, { notice, changedAt: Date.now(), writes: previous?.writes ?? { failed: false } });
+  if (!stallTimer) rearmStall();
+  if (tick === undefined && !publishing) {
+    scheduleTick();
   }
 }
 
