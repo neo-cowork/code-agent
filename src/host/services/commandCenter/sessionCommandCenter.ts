@@ -39,7 +39,7 @@ import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
 import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning } from './sessionCommandTaskRestartRecovery';
-import { handleTerminalProjectionFailure, projectTerminalResult } from './terminalResultProjection';
+import { handleTerminalProjectionFailure, noteLimitAfterHelper, projectTerminalResult } from './terminalResultProjection';
 import { getConfigService } from '../core/configService';
 import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
@@ -50,7 +50,8 @@ import { composeModelResultText, readOutcomeFields, type SessionTaskEventData, C
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
-import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
+import { closePlanningTasksForHandoff, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
+import type { EarlierStop } from './timedOutCommandRerun';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
@@ -83,6 +84,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   resultText?: string;
   resultDisplayText?: string; // Public result when the model result carries private execution details.
   desktopVerification?: 'unverified';
+  commandLimitMs?: number; rerunsStoppedCommand?: true; earlierStop?: EarlierStop; // 后两项：这件任务是超时命令的重跑；助手自己的命令到过时限，但它还在继续
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
@@ -126,6 +128,7 @@ export interface SteerOptions {
 export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
   'sessionId' | 'title' | 'shortName' | 'givenShortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
 > {
+  timeoutRerun?: boolean;
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
   options?: BackgroundRunOptions;
@@ -235,7 +238,11 @@ export class SessionCommandCenter {
     dependencies: SessionCommandCenterDependencies = {},
   ) {
     this.manager = manager;
-    this.projectTerminalResult = dependencies.projectTerminalResult ?? projectTerminalResult;
+    // The shell already owns the timeout notice. Internal replacement needs no second stop note.
+    this.projectTerminalResult = async (task, status) => {
+      if (status === 'cancelled' && this.shellHold.commands.isSuperseded(task)) return;
+      await (dependencies.projectTerminalResult ?? projectTerminalResult)(task, status);
+    };
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));
     this.wakeForegroundBrain = dependencies.wakeForegroundBrain ?? createForegroundWake();
@@ -255,32 +262,41 @@ export class SessionCommandCenter {
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
     const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
-    const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
+    const tasks = this.list(input.sessionId);
+    const alreadyRunning = this.shellHold.commands.findDuplicate(tasks, input);
+    const previous = tasks.findLast((task) => task.submissionKey === input.submissionKey);
+    const match = alreadyRunning ?? previous;
+    const ledger = this.ledger(input.sessionId);
+    const open = match && !TERMINAL.has(match.status) ? match : undefined;
+    const helperId = open ? (this.shellHold.commands.canRestart(open, input) ? open.id : undefined)
+      : this.shellHold.commands.leftoverHelper(input, tasks);
+    if (helperId) {
+      const live = this.tasks(input.sessionId).get(helperId);
+      if (!live) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
+      // The helper gives its slot back first, so a full pool can only mean "wait" here, never "ask".
+      return this.shellHold.commands.restart(live, ledger, (detail) => this.settle(live, 'cancelled', detail),
+        this.manager, () => this.spawn({ ...input, queueWhenFull: true }, true), (id) => this.launchIfPresent(input.sessionId, id));
+    }
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
       return { outcome: 'already_running', task: { ...alreadyRunning } };
     }
-    const ledger = this.ledger(input.sessionId);
     const id = taskId();
     const admission = ledger.admit({
       workItemId: id,
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull, priority });
+    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
 
     if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
-      const reused = this.tasks(input.sessionId).get(admission.slot.workItemId);
+      const reused = tasks.find((task) => task.id === admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
       this.linkPlanningRow(reused);
       return { outcome: 'reused', task: { ...reused } };
     }
 
-    const retryOfId = admission.slot.attempt > 1
-      ? this.previousTaskId(input.sessionId, input.submissionKey, admission.slot.workItemId)
-      : undefined;
-    const retryOf = retryOfId ? this.tasks(input.sessionId).get(retryOfId) : undefined;
     const now = Date.now();
     const task: SessionCommandTask = {
       id,
@@ -293,14 +309,8 @@ export class SessionCommandCenter {
       workspaceScope: input.workspaceScope,
       status: admission.outcome === 'started' ? 'running' : 'queued',
       attempt: admission.slot.attempt,
-      ...(retryOf && (retryOf.status === 'failed' || retryOf.status === 'cancelled')
-        ? {
-          retryOf: {
-            taskId: retryOf.id,
-            status: retryOf.status,
-            ...(retryOf.detail ? { detail: retryOf.detail } : {}),
-          },
-        }
+      ...(admission.slot.attempt > 1 && previous && (previous.status === 'failed' || previous.status === 'cancelled')
+        ? { retryOf: { taskId: previous.id, status: previous.status, ...(previous.detail ? { detail: previous.detail } : {}) } }
         : {}),
       createdAt: now,
       updatedAt: now,
@@ -312,6 +322,7 @@ export class SessionCommandCenter {
       approvalQuoteMessageId: input.approvalQuoteMessageId,
       ...(input.pendingDraftPath ? { pendingDraftPath: input.pendingDraftPath } : {}),
     };
+    if (input.timeoutRerun) this.shellHold.commands.bindRetry(task, tasks);
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
     this.unprojected.set(id, task.sessionId);
@@ -327,7 +338,7 @@ export class SessionCommandCenter {
   list(sessionId: string): SessionCommandTask[] {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
-      .map((task) => ({ ...task }));
+      .map((task) => this.shellHold.commands.snapshot(task));
   }
 
   heldShellStatusForModel(taskId: string): string | undefined {
@@ -478,10 +489,7 @@ export class SessionCommandCenter {
       const replacement = await this.spawn({ ...input, queueWhenFull: true }, true);
       return { cancellation, replacement };
     } finally {
-      for (const slot of ledger.releaseDrain()) {
-        const task = this.tasks(input.sessionId).get(slot.workItemId);
-        if (task) this.launch(task);
-      }
+      for (const slot of ledger.releaseDrain()) this.launchIfPresent(input.sessionId, slot.workItemId);
     }
   }
 
@@ -541,10 +549,7 @@ export class SessionCommandCenter {
         shouldSkipExpiry: (slot) => this.waitHold.shouldSkipIdleExpiry(slot),
         ...this.slotLedgerOptions,
         onCapacityAvailable: (slots) => {
-          for (const slot of slots) {
-            const next = this.tasks(sessionId).get(slot.workItemId);
-            if (next && !TERMINAL.has(next.status)) this.launch(next);
-          }
+          for (const slot of slots) this.launchIfPresent(sessionId, slot.workItemId);
         },
         onRecovery: (recovery) => this.handleSlotRecovery(sessionId, recovery),
       });
@@ -615,6 +620,11 @@ export class SessionCommandCenter {
     }
   }
 
+  private launchIfPresent(sessionId: string, id: string): void {
+    const next = this.tasks(sessionId).get(id);
+    if (next && !TERMINAL.has(next.status)) this.launch(next);
+  }
+
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
@@ -651,12 +661,16 @@ export class SessionCommandCenter {
     }
   }
 
+  private projectProgress(task: SessionCommandTask): void {
+    if (!TERMINAL.has(task.status)) this.projectTask(task);
+  }
+
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
     const data = event.data as SessionTaskEventData | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
-    if (!task || this.completions.has(task.id)) return;
+    if (!task || TERMINAL.has(task.status) || this.completions.has(task.id)) return;
 
     if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
@@ -695,7 +709,7 @@ export class SessionCommandCenter {
       const resultCheck = this.completions.check(task, conclusion, stopped.status === 'completed'
         && !input.requestedFileDelivered && !artifacts?.length && !stepCap);
       if (resultCheck) {
-        const unfinished = await resultCheck;
+        const unfinished = await this.shellHold.commands.trackCheck(task.id, resultCheck);
         if (this.tasksBySession.get(event.sessionId)?.get(id) !== task || TERMINAL.has(task.status)) return;
         if (unfinished) stopped = resolveStoppedTaskOutcome({ ...input, reportedUnfinished: true });
       }
@@ -724,9 +738,9 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_cancelled') {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
-      await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
+      await this.settle(task, 'cancelled', this.shellHold.commands.supersededDetail(task) ?? (data?.cancellationReason === 'approval-withdrawn'
         ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
-        : typeof data?.detail === 'string' ? data.detail : '任务已取消。',
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。'),
         // A declined tool carries a detail from resolveBackgroundRunCompletion. Manual stops do not.
         undefined, !!task.pendingDraftPath && typeof data?.detail === 'string' && !data.cancellationReason);
     }
@@ -763,12 +777,13 @@ export class SessionCommandCenter {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
         this.executedActions.recordStart(taskId, call.id, call.name, call.arguments as Record<string, unknown> | undefined);
         trackScreenshotCall(task, call.name);
+        this.shellHold.commands.noteCallStart(taskId, { ...call, id: call.id, name: call.name }, () => this.projectProgress(task));
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
           task.progress = { ...task.progress, guiDisclosures: [...guiDisclosures, { app: disclosure.app, callId: call.id }] };
           task.updatedAt = Date.now();
-          this.projectTask(task);
+          this.projectProgress(task);
         }
         const url = call.arguments?.url;
         if (typeof url === 'string' && url && url !== 'about:blank') this.lastUrlByTask.set(taskId, readableBrowserPage(url));
@@ -852,7 +867,7 @@ export class SessionCommandCenter {
       },
     };
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectProgress(task);
   }
 
   /**
@@ -868,7 +883,8 @@ export class SessionCommandCenter {
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
-    this.shellHold.noteToolCallEnd(task.id, result);
+    // The command can outlive its helper. Its row still learns why it ended.
+    this.shellHold.noteToolCallEnd(task.id, result, () => { this.projectTask(task); noteLimitAfterHelper(task, this.shellHold.commands); });
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
@@ -876,7 +892,7 @@ export class SessionCommandCenter {
         task.progress = progress;
         // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
         // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
-        this.projectTask(task);
+        this.projectProgress(task);
       }
       return;
     }
@@ -885,7 +901,7 @@ export class SessionCommandCenter {
     task.updatedAt = Date.now();
     const code = result.metadata?.code;
     if (typeof code !== 'string' || !LAST_TOOL_FAILURE_CODES.has(code)) {
-      this.projectTask(task);
+      this.projectProgress(task);
       return;
     }
     const alternatives = result.metadata?.alternatives;
@@ -899,25 +915,17 @@ export class SessionCommandCenter {
       },
     };
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectProgress(task);
   }
 
   private cancelIdleRun(taskId: string): void {
+    const warn = (error: unknown) => logger.warn('Failed to cancel a background task after it stopped responding', {
+      taskId, reason: 'idle_timeout_cancel_failed', message: error instanceof Error ? error.message : String(error),
+    });
     try {
-      const cancel = this.manager.cancelBackgroundTask(taskId, 'idle-reaped');
-      void Promise.resolve(cancel).catch((error: unknown) => {
-        logger.warn('Failed to cancel a background task after it stopped responding', {
-          taskId,
-          reason: 'idle_timeout_cancel_failed',
-          message: error instanceof Error ? error.message : String(error),
-        });
-      });
+      void Promise.resolve(this.manager.cancelBackgroundTask(taskId, 'idle-reaped')).catch(warn);
     } catch (error) {
-      logger.warn('Failed to cancel a background task after it stopped responding', {
-        taskId,
-        reason: 'idle_timeout_cancel_failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
+      warn(error);
     }
   }
 
@@ -935,6 +943,8 @@ export class SessionCommandCenter {
       detail = task.screenshotReport.content;
       modelNote = undefined;
     }
+    const ended = this.shellHold.commands.settleAtLimit(task, status, detail);
+    if (ended) ({ status, detail, modelNote } = ended);
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({
@@ -1056,6 +1066,7 @@ export class SessionCommandCenter {
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
     // 一行 warn，结果行/唤醒/失败句全丢。settle 也只等投影的首次尝试，重试全部
     // 离线进行，不推迟下面 startable 的下一轮 launch。
+    const decision = this.shellHold.commands.retryDecision(task);
     let terminalResultDelivered = false;
     try {
       await this.projectTerminalResult(task, status);
@@ -1071,8 +1082,17 @@ export class SessionCommandCenter {
       });
       handleTerminalProjectionFailure(error, task, status, this.projectTerminalResult, () => this.unprojected.delete(task.id));
     }
+    const report = () => this.reportSettlement(task, status, terminalResultDelivered);
+    if (decision) void decision.then(report);
+    else report();
+    for (const slot of startable) this.launchIfPresent(task.sessionId, slot.workItemId);
+  }
+
+  private reportSettlement(task: SessionCommandTask, status: TerminalTaskStatus, terminalResultDelivered: boolean): void {
     let wakeSkipped = '';
-    if (task.leftoverPaths) {
+    if (this.shellHold.commands.hasPendingRetry(task.id)) {
+      wakeSkipped = 'earlier_command_timed_out';
+    } else if (task.leftoverPaths) {
       // Terminal projection owns the parent reply, including retries. No second model turn.
       wakeSkipped = 'delete_incomplete_fixed_reply';
     } else if (task.screenshotReport) {
@@ -1103,22 +1123,10 @@ export class SessionCommandCenter {
         logger,
       });
     }
-
-    for (const slot of startable) {
-      const next = this.tasks(task.sessionId).get(slot.workItemId);
-      if (next && !TERMINAL.has(next.status)) this.launch(next);
-    }
   }
 
   private projectTask(task: SessionCommandTask): void {
-    projectSessionCommandTask(task, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
-  }
-
-  private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {
-    const previous = this.list(sessionId)
-      .filter((task) => task.submissionKey === submissionKey && task.id !== currentTaskId)
-      .at(-1);
-    return previous?.id;
+    projectSessionCommandTask(this.shellHold.commands.display(task), TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
   }
 }
 

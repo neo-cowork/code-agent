@@ -7,9 +7,11 @@ import { isSessionTurnActiveNow } from '../../../hooks/useSessionTurnActive';
 import type { Translations } from '../../../i18n';
 import { interpolate } from '../../../i18n/interpolate';
 import { useAppStore } from '../../../stores/appStore';
+import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
+import { isTaskTerminalStatus } from '../../../utils/agentActivity';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import { createLogger } from '../../../utils/logger';
 import { Button } from '../../primitives/Button';
@@ -90,6 +92,10 @@ export const StallNoticeLine: React.FC<{ direction?: string; hidden?: boolean; a
 }) => {
   const { t } = useI18n();
   const sessionId = useSessionStore((state) => state.currentSessionId);
+  // The command was stopped at its time limit. What still takes long is its helper looking around, and
+  // "still running a command" next to the notice would say the opposite.
+  const onlyHelperLeft = useBackgroundTaskStore((state) => state.tasks.some((task) => task.sessionId === sessionId
+    && task.metadata?.commandTimedOut === true && !isTaskTerminalStatus(task.status)));
   const [notice, setNotice] = useState<StallNotice | null>(null);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden || Boolean(direction);
@@ -117,6 +123,7 @@ export const StallNoticeLine: React.FC<{ direction?: string; hidden?: boolean; a
 
   if (hidden || (!direction && !notice?.level)) return null;
   if (!direction && agentRowFlagged && notice?.detail === 'spawn_agent') return null;
+  if (!direction && onlyHelperLeft && notice?.phase === 'tool') return null;
   const target = notice?.sessionId ?? sessionId ?? undefined;
   // 与待决卡同一套聊天列外壳（chat-col-pad + max-w-3xl 居中），不再贴在主区最左边。
   return (

@@ -4,6 +4,7 @@ import type { AgentTrajectoryGateFailure } from '@shared/contract/agentTrajector
 import type { ReplayDataSource } from '@shared/contract/evaluation';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import { backgroundPanelEn, backgroundPanelZh } from './backgroundPanel';
+import { sessionTaskPresentationEn, sessionTaskPresentationZh } from './sessionTaskPresentation';
 import { sidebarEn, sidebarZh } from './sidebar';
 // Session Replay 弹层词典（zh/en）— 从 zh.ts/en.ts 分域抽出，过 god-file 债务门
 // ============================================================================
@@ -36,6 +37,7 @@ function replayGateCodes(
 
 export const sessionReplayZh = {
   shellCommandFailed: backgroundPanelZh.backgroundPanel.shellCommandFailed,
+  commandTimedOut: sessionTaskPresentationZh.sessionTaskPresentation.commandTimedOut,
   shellTaskStarted: backgroundPanelZh.backgroundPanel.shellTaskStarted,
   trajectory: '轨迹',
   dataset: '数据集',
@@ -191,6 +193,7 @@ export const sessionReplayZh = {
 
 export const sessionReplayEn: typeof sessionReplayZh = {
   shellCommandFailed: backgroundPanelEn.backgroundPanel.shellCommandFailed,
+  commandTimedOut: sessionTaskPresentationEn.sessionTaskPresentation.commandTimedOut,
   shellTaskStarted: backgroundPanelEn.backgroundPanel.shellTaskStarted,
   trajectory: 'Trajectory',
   dataset: 'Dataset',

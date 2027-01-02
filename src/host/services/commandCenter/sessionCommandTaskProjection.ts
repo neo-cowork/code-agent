@@ -38,6 +38,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
         // Draft deletion uses a localized action label, not the user's first clause.
         ...(task.toolCallId?.startsWith('host-handoff:') && !task.pendingDraftPath && { titleFromUser: true }),
         shortName: task.shortName,
+        ...(task.commandLimitMs && { commandTimedOut: true }),
         laneKey: task.laneKey,
         submissionKey: task.submissionKey,
         attempt: task.attempt,

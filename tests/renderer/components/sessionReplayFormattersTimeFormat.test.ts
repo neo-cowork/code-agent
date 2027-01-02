@@ -10,6 +10,7 @@ import type { Task, TaskEvent } from '../../../src/shared/contract/backgroundTas
 import {
   formatBackgroundTaskMeta,
   formatTaskEventDetail,
+  formatTaskStatus,
   formatWorkflowRunMeta,
 } from '../../../src/renderer/components/features/sidebar/sessionReplayFormatters';
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
@@ -74,6 +75,14 @@ describe('sessionReplayFormatters 时间口径（跟随 UI language）', () => {
     expect(line).toContain('开始 2026/11/09 16:05');
     expect(line).toContain('更新 2026/11/09 17:30');
     expect(line).not.toMatch(/AM|PM/);
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('gives the time limit as the reason of a stopped command in %s', (_, t) => {
+    const failed: Task = { ...TASK, source: 'shell', status: 'failed', failure: { message: 'Process failed', reason: 'shell_command_failed' } };
+    expect(formatTaskStatus(failed, t.sessionReplay)).toContain(t.backgroundPanel.shellCommandFailed);
+    const stopped = formatTaskStatus({ ...failed, metadata: { commandTimedOut: true } }, t.sessionReplay);
+    expect(stopped).toContain(t.sessionTaskPresentation.commandTimedOut);
+    expect(stopped).not.toContain(t.backgroundPanel.shellCommandFailed);
   });
 
   it('event 兜底时间：zh 24 小时制 / en en-US，跟 lang 参数走', () => {

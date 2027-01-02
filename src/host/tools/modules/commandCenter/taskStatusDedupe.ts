@@ -14,6 +14,9 @@
 // 会话里已无可跟踪的任务/子代理时由调用方顺路清掉。
 // ============================================================================
 
+import { getHeldBackgroundShellCopy } from '../../../../shared/i18n/heldBackgroundShell';
+import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
+import { describeTimeLimit } from '../shell/timeLimitNote';
 import type { AgentTreeNode } from '../../../../shared/contract/agentTree';
 import type { SessionCommandTask } from '../../../services/commandCenter/sessionCommandCenter';
 import {
@@ -23,6 +26,7 @@ import {
   TASK_STATUS_UNCHANGED_HINT,
 } from '../../../../shared/constants/sessionCommandCenter';
 import { sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
+import { delegateTaskSchema } from './sessionCommandCenter.schema';
 
 interface TaskStatusAnswerRecord {
   requestKey: string | undefined;
@@ -48,6 +52,8 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
       id: task.id,
       shortName: task.shortName,
       status: task.status,
+      commandLimitMs: task.commandLimitMs,
+      earlierStop: task.earlierStop,
       awaitingApproval: awaitingApproval.has(task.id),
       // 与全量输出行同口径：resultText 优先，缺省回落 240 字 summary
       resultText: task.resultText ?? task.summary ?? '',
@@ -59,6 +65,39 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
       detail: composeSessionCommandTaskResultText(node.progress) ?? '',
     })),
   });
+}
+
+export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSessionTaskResultLocale(), awaiting = false): string | undefined {
+  if (!task.commandLimitMs) return;
+  const timeout = describeTimeLimit(task.commandLimitMs, locale);
+  const state = awaiting ? 'awaiting_approval' : isTerminalStatus(task.status) ? task.status : undefined;
+  return state ? sessionTaskStatusLabel(state, locale) + ' · ' + timeout : timeout;
+}
+
+/** What the task says under that row. A result that opens with the same limit does not repeat it. */
+export function resultAfterTimeout(task: SessionCommandTask, resultText: string | undefined): string | undefined {
+  const limit = task.commandLimitMs && describeTimeLimit(task.commandLimitMs, resolveSessionTaskResultLocale());
+  return limit && resultText?.startsWith(limit) ? resultText.slice(limit.length).trim() : resultText;
+}
+
+/** Why an open task is not the run the user saw stop. */
+export function earlierStopNote(task: SessionCommandTask, locale = resolveSessionTaskResultLocale()): string | undefined {
+  const stop = task.earlierStop;
+  return stop && getHeldBackgroundShellCopy(locale).stoppedEarlier(stop.limitMs / 60_000, stop.again);
+}
+
+/** For meta.modelGuidance only. The CLI prints output as is, so the row states facts and the instruction stays here. */
+export function commandTimeoutGuidance(tasks: SessionCommandTask[], rerunRequested = false): string | undefined {
+  const locale = resolveSessionTaskResultLocale();
+  const copy = getHeldBackgroundShellCopy(locale);
+  const wentOn = tasks.findLast((task) => task.earlierStop)?.earlierStop;
+  const parts = [
+    // Its helper already runs the command again, so nothing is left to call for.
+    rerunRequested && !wentOn?.again && copy.rerunRequested(delegateTaskSchema.name),
+    tasks.some((task) => task.commandLimitMs) && copy.timeoutGuidance(delegateTaskSchema.name),
+    wentOn && copy.stoppedEarlierGuidance(wentOn.again),
+  ].flatMap((part) => part ? [part.trim()] : []);
+  return parts.length ? parts.join(locale === 'zh' ? '' : ' ') : undefined;
 }
 
 /** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */
@@ -100,9 +139,15 @@ export function taskStatusUnchangedHint(
   const taskRows = tasks.map((task) => {
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
+    const timeout = commandTimeoutRow(task, undefined, awaitingApproval.has(task.id));
+    if (timeout) return `${label} ${task.shortName} — ${timeout}`;
+    const earlier = earlierStopNote(task);
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${earlier ? ` · ${earlier}` : ''}`;
   });
   const rows = [...taskRows, ...subagentRows];
+  if (tasks.some((task) => task.commandLimitMs)) {
+    return [getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).unchanged, ...rows].join('\n');
+  }
   return rows.length > 0 ? `${TASK_STATUS_UNCHANGED_HINT}\n${rows.join('\n')}` : TASK_STATUS_UNCHANGED_HINT;
 }
 

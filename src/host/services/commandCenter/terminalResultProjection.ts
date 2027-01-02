@@ -8,6 +8,7 @@
 // settle 只等首次尝试，重试全部离开关键路径（不能推迟 startable 的下一轮 launch）。
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
+import type { DelegatedCommands } from './timedOutCommandRerun';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
 import { buildSessionTaskResultMessage, clearSessionCommandTaskMarker, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
@@ -18,6 +19,7 @@ import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getAuthService } from '../auth/authService';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+import { describeTimeLimit } from '../../tools/modules/shell/timeLimitNote';
 import {
   formatSessionTaskCancelledClosing, formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail,
 } from '../../../shared/constants/sessionCommandCenter';
@@ -192,6 +194,21 @@ export async function projectTerminalResult(
       { taskId: task.id, kind: 'cancelled' },
     );
   }
+}
+
+/**
+ * A helper can end while a command it started goes on, and what it or Neo says then ("still running") stays the last
+ * word in the chat. Nothing reports for that helper again, so say it there when the time limit ends the command.
+ */
+export function noteLimitAfterHelper(task: SessionCommandTask, commands: Pick<DelegatedCommands, 'stoppedByLimit'>): void {
+  const limitMs = commands.stoppedByLimit(task.id);
+  if (!limitMs || (task.status !== 'completed' && task.status !== 'failed' && task.status !== 'cancelled')) return;
+  const locale = resolveLocale();
+  recordBackgroundTaskStopNote(task.sessionId, stopNoteTitleForTask(task, locale), describeTimeLimit(limitMs, locale),
+    { taskId: task.id, kind: task.status === 'cancelled' ? 'cancelled' : 'error', keepInTranscript: true }, '-limit')
+    .catch((error: unknown) => logger.warn('Failed to note the time limit of a command that outlived its helper', {
+      taskId: task.id, message: error instanceof Error ? error.message : String(error),
+    }));
 }
 
 /**

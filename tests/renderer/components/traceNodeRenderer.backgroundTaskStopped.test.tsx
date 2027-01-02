@@ -11,6 +11,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { mergeSnapshotWithLiveTail } from '../../../src/renderer/stores/sessionSnapshotMerge';
 import { projectBackgroundReceipts } from '../../../src/renderer/utils/backgroundReceiptProjection';
 import type { Message } from '../../../src/shared/contract';
+import { getHeldBackgroundShellCopy } from '../../../src/shared/i18n/heldBackgroundShell';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
 
@@ -330,6 +331,31 @@ describe('cancelled backgroundTaskStopped closing line under a terminal delegati
     const reloaded = JSON.parse(JSON.stringify(persisted)) as Message[];
     const secondHtml = renderNotes(reloaded, [cancelledTask]);
     expect(secondHtml).toBe(firstHtml);
+  });
+
+  it.each(['cancelled', 'completed', 'failed'] as const)('says below a report that calls the command still running that the time limit has ended it since (%s)', (status) => {
+    const taskId = 'session-work-left-1';
+    const limit = getHeldBackgroundShellCopy('zh').timeout(30);
+    const html = renderNotes([
+      { id: 'u1', role: 'user', content: '在后台备份项目文件', timestamp: 1 },
+      {
+        id: 'dispatch-1', role: 'assistant', content: '我先把这项任务交给后台执行。', timestamp: 2,
+        toolCalls: [{
+          id: 'call-delegate-1', name: 'delegate_task', arguments: { title: '备份项目文件' },
+          result: { toolCallId: 'call-delegate-1', success: true, metadata: { sessionTask: { tasks: [{ taskId }] } } },
+        }],
+      },
+      { id: 'reply-1', role: 'assistant', content: '备份仍在运行中。', timestamp: 3 },
+      {
+        id: `background-task-stopped-${taskId}-limit`, role: 'system', timestamp: 4, content: `「备份项目文件」：${limit}`,
+        metadata: { backgroundTaskStopped: { taskId, kind: status === 'cancelled' ? 'cancelled' : 'error', keepInTranscript: true } },
+      },
+    ], [{
+      id: taskId, source: 'session_command_center', title: '备份项目文件', status,
+      createdAt: 2, updatedAt: 4, events: [], outputRefs: [],
+    }]);
+    expect(html.split(noteTestId)).toHaveLength(2);
+    expect(html.indexOf(limit)).toBeGreaterThan(html.indexOf('仍在运行中'));
   });
 
   it('suppresses the redundant generic cancelled closing line when a terminal receipt exists, and keeps it as fallback without a receipt', () => {

@@ -42,7 +42,7 @@ import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
 import { MemoryLearningProvider } from './components/features/memory';
-import { ToastContainer } from './components/Toast';
+import { ChatNoticeRow, ToastContainer } from './components/Toast';
 import { MeetingReminderSlot } from './components/MeetingReminderSlot';
 import { NotificationEnvStatusBar } from './components/NotificationEnvStatusBar';
 import { ProviderStatusNotice } from './components/ProviderStatusNotice';
@@ -847,6 +847,8 @@ export const App: React.FC = () => {
                             onConfigured={onModelConfiguredLater}
                           />
                         )}
+                        {/* Settings covers this column, so notices go to the corner while it is open. */}
+                        {!settingsActive && <ChatNoticeRow />}
                         {showNarrowWorkbench ? renderWorkbenchContent() : <ChatView />}
                       </div>
                     </Panel>

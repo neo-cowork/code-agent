@@ -112,7 +112,8 @@ export const OverviewRunHeader: React.FC = () => {
   const now = useNow(backgroundChildren > 0 || runWorkbench.run.delegatedPending === true || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
-    primaryFailed: primaryFailed || sessionStatus === 'error',
+    primaryFailed,
+    sessionFailed: sessionStatus === 'error',
     backgroundChildren,
     backgroundBrowserTakeover,
     sessionTitle,

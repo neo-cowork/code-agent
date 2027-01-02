@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { AgentEventEnvelope } from '@shared/contract';
 import type { TaskNotification } from '@shared/contract/backgroundTask';
 import { BASH, RENDERER_POLLING } from '@shared/constants';
@@ -12,7 +12,8 @@ import { hasNativeBridge } from '../api/transport';
 import { createBackoffPoller } from '../utils/backoffPoller';
 import { backgroundTaskLabel, backgroundTaskLabels } from '../utils/agentRoleLabel';
 import { createLogger } from '../utils/logger';
-import { toast } from './useToast';
+import { isChatSendAccepted } from '../utils/chatSendState';
+import { toast, useToastStore } from './useToast';
 import { useI18n } from './useI18n';
 import type { Language, Translations } from '../i18n';
 
@@ -34,20 +35,40 @@ function readTimeoutMinutes(payload: unknown): number | null {
 }
 
 function showTimeoutNotification(notification: TaskNotification, minutes: number, t: Translations): void {
-  toast.error(t.chat.taskTimeoutNotice.replace('{minutes}', String(minutes)), {
-    label: t.chat.taskTimeoutRerun,
-    onClick: () => {
-      // 发送通道绑定当前会话；用户已切走时不能把重跑请求发进别的会话。
-      if (useSessionStore.getState().currentSessionId !== notification.sessionId) {
-        logger.warn('Re-run skipped: current session differs from notification session', {
-          notificationSessionId: notification.sessionId,
-        });
-        toast.info(t.chat.taskTimeoutRerunWrongSession);
-        return;
-      }
-      void useMessageActionStore.getState().sendPrompt(t.chat.taskTimeoutRerunPrompt);
-    },
-  });
+  const { sessionId, taskId } = notification;
+  const dedupeKey = `timeout:${sessionId}:${taskId}`;
+  const clientMessageId = crypto.randomUUID();
+  const show = () => {
+    let used = false;
+    const id = toast.error(t.chat.taskTimeoutNotice.replace('{minutes}', String(minutes)), {
+      label: t.chat.taskTimeoutRerun,
+      keepOpen: true,
+      onClick: async () => {
+        if (used) {
+          logger.warn('Re-run skipped', { reason: 'already_clicked' });
+          return;
+        }
+        if (useSessionStore.getState().currentSessionId !== sessionId) {
+          logger.warn('Re-run skipped', { reason: 'wrong_session' });
+          toast.info(t.chat.taskTimeoutRerunWrongSession, undefined, 'timeout-wrong-session', 'chat');
+          return;
+        }
+        used = true;
+        useToastStore.getState().removeToast(id);
+        try {
+          const delivery = await useMessageActionStore.getState().sendPrompt(t.chat.taskTimeoutRerunPrompt, {
+            clientMessageId, sessionId,
+          });
+          if (delivery && isChatSendAccepted(delivery)) return;
+          logger.warn('Re-run skipped', { reason: delivery === null ? 'no_sender' : 'send_failed' });
+        } catch {
+          logger.warn('Re-run skipped', { reason: 'send_threw' });
+        }
+        show();
+      },
+    }, 0, dedupeKey, 'chat');
+  };
+  show();
 }
 
 function shellTerminalNotificationCopy(notification: TaskNotification, t: Translations, language: Language): string | undefined {
@@ -78,9 +99,13 @@ function shellTerminalNotificationCopy(notification: TaskNotification, t: Transl
   return withAutomationPromptTimeoutHint(message, language, automationPromptLikely === true);
 }
 
-function showTaskNotification(notification: TaskNotification, t: Translations, language: Language): void {
+function showTaskNotification(
+  notification: TaskNotification, t: Translations, language: Language, seenTimeouts: Set<string>,
+): void {
   const timeoutMinutes = notification.type === 'task_failed' ? readTimeoutMinutes(notification.payload) : null;
   if (timeoutMinutes !== null) {
+    if (seenTimeouts.has(notification.taskId)) return;
+    seenTimeouts.add(notification.taskId);
     showTimeoutNotification(notification, timeoutMinutes, t);
     return;
   }
@@ -103,6 +128,7 @@ function showTaskNotification(notification: TaskNotification, t: Translations, l
 
 export function useBackgroundTaskSync(options: UseBackgroundTaskSyncOptions = {}): void {
   const { t, language } = useI18n();
+  const seenTimeouts = useRef(new Set<string>());
   const {
     enabled = true,
   } = options;
@@ -127,7 +153,7 @@ export function useBackgroundTaskSync(options: UseBackgroundTaskSyncOptions = {}
       await refreshTasks();
       if (!currentSessionId) return;
       const notifications = await drainNotifications(currentSessionId);
-      notifications.forEach((notification) => showTaskNotification(notification, t, language));
+      notifications.forEach((notification) => showTaskNotification(notification, t, language, seenTimeouts.current));
     };
 
     const syncUntilReadFailure = async () => {

@@ -15,7 +15,7 @@ const backgroundTaskStore = vi.hoisted(() => ({
 }));
 const sessionStore = vi.hoisted(() => ({ currentSessionId: 'session-current' as string | null }));
 const appState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
-const messageActions = vi.hoisted(() => ({ sendPrompt: vi.fn(async (_content: string) => {}) }));
+const messageActions = vi.hoisted(() => ({ sendPrompt: vi.fn(async (_content: string) => ({ outcome: 'sent' })) }));
 const ipc = vi.hoisted(() => ({
   handler: null as null | ((event: { type: string; data: unknown }) => void),
   unsubscribe: vi.fn(),
@@ -85,6 +85,7 @@ vi.mock('../../../src/renderer/utils/logger', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast,
+  useToastStore: { getState: () => ({ removeToast: vi.fn() }) },
 }));
 
 import { useBackgroundTaskSync } from '../../../src/renderer/hooks/useBackgroundTaskSync';

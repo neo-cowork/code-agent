@@ -22,6 +22,7 @@ import {
   isTaskId,
   getBackgroundTask,
 } from '../../shell/backgroundTasks';
+import { statusLines, timeLimitNote } from './timeLimitNote';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
 import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
 import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
@@ -87,7 +88,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         lines.push(
           `   Command: ${task.command.substring(0, 60)}${task.command.length > 60 ? '...' : ''}`,
         );
-        lines.push(`   Status: ${task.status}`);
+        lines.push(statusLines(task.status, task, '   '));
         lines.push(`   Duration: ${durationSec}s`);
         if (task.exitCode !== undefined) {
           lines.push(`   Exit code: ${task.exitCode}`);
@@ -129,7 +130,10 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
           code: 'NOT_FOUND',
         };
       }
-      const taskList = tasks.map((t) => `  - ${t.taskId} (${t.status})`).join('\n');
+      const taskList = tasks.map((t) => {
+        const reason = timeLimitNote(t);
+        return `  - ${t.taskId} (${t.status})${reason ? `: ${reason}` : ''}`;
+      }).join('\n');
       return {
         ok: false,
         error: `Task ${taskId} not found.\n\nAvailable tasks:\n${taskList}`,
@@ -148,7 +152,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
 
     const lines: string[] = [];
     lines.push(`=== Task ${taskId} ===`);
-    lines.push(`Status: ${result.status}`);
+    lines.push(statusLines(result.status, task));
     lines.push(`Duration: ${durationSec}s`);
     if (result.exitCode !== undefined) {
       lines.push(`Exit code: ${result.exitCode}`);

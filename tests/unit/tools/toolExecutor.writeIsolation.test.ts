@@ -216,6 +216,34 @@ describe('ToolExecutor write isolation', () => {
       lockKey: `file:${canonicalWorkspace}/a.md`,
     });
   });
+
+  // A stopped backup's helper polled with `sleep 180` under the workspace lock. The re-run that had to
+  // end this helper waited for the same lock and failed after two minutes.
+  it.each(['delegate_task', 'steer_task', 'cancel_task'])('lets %s through while a background helper runs a command', async (name) => {
+    resolverState.getDefinition.mockImplementation((toolName: string) => ({
+      ...writeToolDefinition(toolName),
+      permissionLevel: toolName === 'Write' ? 'write' : 'execute',
+    }));
+    const poll = deferred<ToolExecutionResult>();
+    resolverState.execute.mockImplementation((toolName: string) => (
+      toolName === 'Bash' ? poll.promise : Promise.resolve({ success: true, result: toolName })
+    ));
+
+    const executor = createExecutor();
+    const helper = executor.execute('Bash', { command: 'sleep 180' }, {});
+    await nextTick();
+    const write = executor.execute('Write', { file_path: 'a.md', content: 'a' }, {});
+    const steering = executor.execute(name, {}, {});
+    await nextTick();
+
+    // The call is through. A real write still waits for the command.
+    expect(resolverState.execute.mock.calls.map(([toolName]) => toolName)).toEqual(['Bash', name]);
+    expect((await steering).metadata?.writeIsolation).toBeUndefined();
+
+    poll.resolve({ success: true, result: 'done' });
+    await expect(helper).resolves.toMatchObject({ success: true });
+    await expect(write).resolves.toMatchObject({ success: true });
+  });
 });
 
 // ADR-073 K3：静态声明域与运行时写锁域 disagree 时串行（锁照拿）并落

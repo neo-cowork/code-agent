@@ -1,3 +1,4 @@
+import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../../shared/i18n/heldBackgroundShell';
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
@@ -39,8 +40,12 @@ import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
 import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
+  commandTimeoutGuidance,
+  commandTimeoutRow,
+  earlierStopNote,
   dropTaskStatusRecordIfIdle,
   recordTaskStatusAnswer,
+  resultAfterTimeout,
   shouldReturnTaskStatusUnchangedHint,
   taskStatusUnchangedHint,
 } from './taskStatusDedupe';
@@ -139,7 +144,17 @@ export function describeDelegateTaskResult(
   locale: SessionTaskResultStatusWordLocale = resolveSessionTaskResultLocale(),
 ): string {
   const { task } = result;
-  return formatDelegateTaskReceipt(locale, {
+  const timeout = commandTimeoutRow(task, locale);
+  if (timeout) {
+    const helper = task.status === 'running' ? getHeldBackgroundShellCopy(locale).finishing + ' · ' : '';
+    return helper + timeout;
+  }
+  // The ordinary wording ("when an earlier task finishes", "not finished yet") was relayed as if the old command still ran.
+  if (task.rerunsStoppedCommand && (result.outcome === 'queued' || result.outcome === 'started')) {
+    return getHeldBackgroundShellCopy(locale).rerun(task.shortName, result.outcome === 'queued') + approvalReceipt(task.options, locale);
+  }
+  const earlier = earlierStopNote(task, locale);
+  return (earlier ? earlier + (locale === 'zh' ? '' : ' ') : '') + formatDelegateTaskReceipt(locale, {
     outcome: result.outcome,
     shortName: task.shortName,
     status: task.status,
@@ -153,11 +168,20 @@ function sessionTaskMeta(
   outcome: 'accepted' | 'queued' | 'reused' | 'status',
   tasks: SessionCommandTask[],
   includeTaskIds = false,
+  awaitingApproval?: ReadonlySet<string>,
 ): Record<string, unknown> {
   return {
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
+        if (task.commandLimitMs) {
+          return { shortName: task.shortName, status: task.status, commandTimedOut: true,
+            ...(awaitingApproval?.has(task.id) ? { awaitingApproval: true } : {}),
+            ...(task.outcome?.status === 'partial' ? { partial: true } : {}),
+            ...(task.status === 'completed' && (task.outcome?.status === 'done' || task.deliverableArtifacts?.length) ? { delivered: true } : {}),
+            ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
+            ...(includeTaskIds ? { taskId: task.id } : {}) };
+        }
         const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
           ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
@@ -188,10 +212,13 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: (result.task.options?.confirmBeforeRun
+      modelGuidance: commandTimeoutGuidance([result.task])
+        ?? (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
-        + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
+        + '不要让用户去等或确认一张还没出现的审批卡。')
+        + (result.task.rerunsStoppedCommand ? ' ' + getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).rerunGuidance : '')
+        + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
     },
   };
 }
@@ -337,6 +364,8 @@ export async function executeDelegateTask(
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
+    timeoutRerun: args.read_only !== true && !pptSample && !ctx.spawnParentRunId && !ctx.spawnDepth && !options.pendingDraftPath
+      && isTimeoutRerunRequest(originalRequest),
     title,
     shortName,
     givenShortName: rawShortName,
@@ -553,6 +582,18 @@ export async function executeCancelTask(
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
 }
 
+/** The click on the notice that this turn answers. A status check or a reply alone does not run anything again. */
+export async function clickedRerun(session: string, sourceMessageId: string | undefined, logger?: Pick<ToolContext['logger'], 'warn'>) {
+  if (!sourceMessageId) return;
+  try {
+    const source = (await getSessionManager().getMessages(session)).find((message) => message.id === sourceMessageId);
+    if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound'
+      && isTimeoutRerunRequest(stripTelemetryRecoveryNoticeOrResidue(source.content))) return source;
+  } catch (error) {
+    logger?.warn('Could not read the original request', { reason: 'source-request-unavailable', error: String(error) });
+  }
+}
+
 export async function executeTaskStatus(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -587,14 +628,28 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
+    const timeout = commandTimeoutRow(task, undefined, awaitingApproval.has(task.id));
+    if (timeout) {
+      // Keep terminal results in the model response. Never copy raw command output into the card.
+      const terminal = task.status === 'failed' || task.status === 'cancelled' || task.status === 'completed';
+      const rest = terminal && resultAfterTimeout(task, resultText);
+      const outcome = rest ? `\n${rest}` : '';
+      return `${label} ${task.shortName} — ${timeout}${outcome}`;
+    }
+    const status = `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
+    const earlier = earlierStopNote(task);
+    if (earlier) return `${status} · ${earlier}${resultText ? `\n${resultText}` : ''}`;
+    return `${status}${resultText ? `：${resultText}` : ''}`;
   });
+  const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
+  const modelGuidance = commandTimeoutGuidance(tasks, tasks.some((task) => task.commandLimitMs) && Boolean(await clickedRerun(session, ctx.sourceMessageId, ctx.logger)));
   const result: ToolResult<string> = {
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
-      ...sessionTaskMeta('status', tasks),
-      ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
+      ...sessionTaskMeta('status', tasks, false, awaitingApproval),
+      ...(roots.length ? { sessionTaskWorkspaceRoots: [...new Set(roots)] } : {}),
+      ...(modelGuidance ? { modelGuidance } : {}),
     },
   };
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。

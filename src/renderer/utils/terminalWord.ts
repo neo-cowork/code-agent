@@ -42,6 +42,7 @@ export type DelegationLedgerTask = {
   summary?: string;
   progress?: { lastToolFailure?: unknown; failedToolCalls?: number };
   failure?: { reason?: string };
+  metadata?: Record<string, unknown>;
 };
 
 const TASK_ENDED: ReadonlySet<string> = new Set(TERMINAL_TASK_STATUSES);
@@ -266,7 +267,10 @@ export function resolveDelegatedTerminalKey(
   if (delegated.some((task) => !TASK_ENDED.has(task.status))) return undefined;
   if (delegated.some((task) => task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE)) return 'delete-incomplete';
   const isTakeover = (task: DelegationLedgerTask) => task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
-  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled' && !isTakeover(task))) return 'failed-unknown';
+  const failures = delegated.filter((task) => task.status !== 'completed' && task.status !== 'cancelled' && !isTakeover(task));
+  if (failures.length) {
+    return failures.every((task) => task.metadata?.commandTimedOut === true) ? 'failed-command-timeout' : 'failed-unknown';
+  }
   if (delegated.some(isTakeover)) return 'waiting-user-action';
   const cancelled = delegated.filter((task) => task.status === 'cancelled');
   if (!cancelled.length) return undefined;

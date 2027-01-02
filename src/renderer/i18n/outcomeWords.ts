@@ -28,6 +28,7 @@ export type OutcomeKey =
   | 'failed-unknown'
   | 'failed-approval-denied'
   | 'failed-timeout'
+  | 'failed-command-timeout'
   | 'failed-idle-reaped'
   | 'failed-budget'
   | 'failed-step-cap'
@@ -224,6 +225,13 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       notification: { label: '任务已中断', reason: '等待回答或权限确认超时' },
       assistant: { label: '{name} · 已中断', reason: '等待回答或权限确认超时' },
     },
+    'failed-command-timeout': {
+      timeline: { label: '执行失败', reason: '已达到运行时限，已停止' },
+      badge: { label: '失败', reason: '已达到运行时限，已停止' },
+      detail: { label: '任务执行失败', reason: '已达到运行时限，已停止' },
+      notification: { label: '任务执行失败', reason: '已达到运行时限，已停止' },
+      assistant: { label: '{name} · 没有完成', reason: '已达到运行时限，已停止' },
+    },
     'failed-idle-reaped': {
       timeline: { label: '已中断', reason: '长时间没有进展，已自动回收' },
       badge: { label: '已中断', reason: '长时间没有进展，已自动回收' },
@@ -404,6 +412,13 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       detail: { label: 'Task interrupted', reason: 'Waiting for an answer or permission timed out' },
       notification: { label: 'Task interrupted', reason: 'Waiting for an answer or permission timed out' },
       assistant: { label: '{name} · was interrupted', reason: 'Waiting for an answer or permission timed out' },
+    },
+    'failed-command-timeout': {
+      timeline: { label: 'Execution failed', reason: 'Stopped at the time limit' },
+      badge: { label: 'Failed', reason: 'Stopped at the time limit' },
+      detail: { label: 'Task failed', reason: 'Stopped at the time limit' },
+      notification: { label: 'Task failed', reason: 'Stopped at the time limit' },
+      assistant: { label: "{name} · didn't finish", reason: 'Stopped at the time limit' },
     },
     'failed-idle-reaped': {
       timeline: { label: 'Interrupted', reason: 'No progress for a long time, reclaimed automatically' },

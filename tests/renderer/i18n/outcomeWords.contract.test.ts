@@ -25,6 +25,7 @@ const OUTCOME_KEYS = [
   'failed-unknown',
   'failed-approval-denied',
   'failed-timeout',
+  'failed-command-timeout',
   'failed-idle-reaped',
   'failed-budget',
   'failed-step-cap',

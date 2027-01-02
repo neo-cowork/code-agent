@@ -6,7 +6,7 @@ import { classifyToolSteps, hasPendingDelegatedTask, resolveDelegatedTerminalKey
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { getLastConversationTurnIndex, latestUserTurnItems } from './conversationTurns';
-import type { TraceProjection, TraceTurn } from '@shared/contract/trace';
+import type { TraceNode, TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { SessionTask, TaskProgressData, TodoItem } from '@shared/contract';
 import { isClosedTaskStatus, statusRequiresWaitReason, type TaskBlockedCategory } from '@shared/contract/planning';
 import { describeTaskBlockedReason } from '@shared/taskReasonLanguage';
@@ -69,6 +69,11 @@ function lastToolCall(turn: TraceTurn | null) {
   return null;
 }
 
+/** 宿主转交后台的那一步没有开始事件，实时页面里 _streaming 一直为真；结果到了就算结束。 */
+function isUnfinishedCall(call: NonNullable<TraceNode['toolCall']>): boolean {
+  return call.result === undefined || (call._streaming === true && call.metadata?.code !== 'HANDED_OFF_TO_BACKGROUND');
+}
+
 function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | null): RunUiStatus {
   if (args.pendingApprovalId) return 'waiting_approval';
   if (args.sessionStatus === 'cancelling') return 'cancelled';
@@ -88,7 +93,7 @@ function statusFromInput(args: BuildRunWorkbenchModelInput, turn: TraceTurn | nu
   }
 
   const toolCall = lastToolCall(turn);
-  if (toolCall && (toolCall._streaming || toolCall.result === undefined)) return 'using_tools';
+  if (toolCall && isUnfinishedCall(toolCall)) return 'using_tools';
   if (turn?.status === 'streaming' || args.sessionStatus === 'running') return 'running';
   if (args.taskProgress?.phase === 'completed' || turn?.status === 'completed') return 'completed';
   // A missing turn also occurs between Send and the first stream event.
@@ -162,7 +167,7 @@ function finishedToolSteps(turn: TraceTurn | null) {
   if (!turn) return [];
   return latestUserTurnItems(turn.nodes, (item) => item.type === 'user').flatMap((node) => {
     const call = node.toolCall;
-    if (!call || call._streaming || call.result === undefined) return [];
+    if (!call || isUnfinishedCall(call)) return [];
     const metadata = call.metadata;
     return [{
       id: call.id,

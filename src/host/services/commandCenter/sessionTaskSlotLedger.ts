@@ -137,10 +137,10 @@ export class SessionTaskSlotLedger {
     this.cleanupInterval.unref?.();
   }
 
-  admit(input: SessionTaskSlotInput, options: { queueWhenFull?: boolean; priority?: boolean } = {}): SessionTaskAdmission {
+  admit(input: SessionTaskSlotInput, options: { queueWhenFull?: boolean; priority?: boolean; timedOutId?: string } = {}): SessionTaskAdmission {
     const reusedId = this.workItemIdBySubmissionKey.get(input.submissionKey);
     const reused = reusedId ? this.slots.get(reusedId) : undefined;
-    if (reused && !this.canRetry(reused)) return { outcome: 'reused', slot: { ...reused } };
+    if (reused && !this.canRetry(reused, options.timedOutId)) return { outcome: 'reused', slot: { ...reused } };
 
     const slot: SessionTaskSlot = {
       ...input,
@@ -263,9 +263,9 @@ export class SessionTaskSlotLedger {
     this.attemptsBySubmissionKey.set(slot.submissionKey, slot.attempt);
   }
 
-  private canRetry(slot: SessionTaskSlot): boolean {
+  private canRetry(slot: SessionTaskSlot, timedOutId?: string): boolean {
     return slot.status === 'settled'
-      && (slot.terminalStatus === 'failed' || slot.terminalStatus === 'cancelled');
+      && (slot.terminalStatus === 'failed' || slot.terminalStatus === 'cancelled' || slot.workItemId === timedOutId);
   }
 
   private drainStartable(): SessionTaskSlot[] {

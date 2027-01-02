@@ -70,7 +70,8 @@ export function resolveToolCallTerminalState(input: {
   // Otherwise an actual call outcome takes precedence over every inferred task/agent outcome.
   else if (result && handedOff) {
     // Not a failure a later success fixed: the step's state is whatever the task it was handed to ended as.
-    handedOffOutcome = !task ? 'neutral' : !isTaskTerminalStatus(task.status) ? 'running'
+    // A command stopped at its time limit is over even while the helper that started it still wraps up.
+    handedOffOutcome = !task ? 'neutral' : !isTaskTerminalStatus(task.status) && task.metadata?.commandTimedOut !== true ? 'running'
       : task.status === 'completed' ? 'completed' : 'failed';
     state = handedOffOutcome === 'failed' ? 'failed' : handedOffOutcome === 'running' ? 'running' : 'completed';
   }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getHeldBackgroundShellCopy } from '../../../src/shared/i18n/heldBackgroundShell';
 import { TASK_STATUS_UNCHANGED_HINT } from '../../../src/shared/constants/sessionCommandCenter';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -120,4 +121,46 @@ describe('sessionTaskPresentation', () => {
     expect(out).not.toMatch(/Agent ID|subagent-bg-/);
     expect(hint).not.toMatch(/\b(running|completed|failed|cancelled|queued)\b/);
   });
+});
+
+it('shows the command limit instead of stale running text for status and reuse in both languages', () => {
+  for (const outcome of ['status', 'reused']) {
+    const meta = { sessionTask: { outcome, tasks: [
+      { shortName: 'Backup', status: 'running', commandTimedOut: true, detail: 'Running ./backup.sh' },
+    ] } };
+    expect(formatSessionTaskOutput(meta, 'delegate_task', zh)).toContain('已达到运行时限，已停止');
+    expect(formatSessionTaskOutput(meta, 'delegate_task', en)).toContain('Stopped at the time limit');
+    for (const t of [zh, en]) {
+      expect(formatSessionTaskOutput(meta, 'delegate_task', t)).not.toMatch(/进行中|Running|delegate_task|backup\.sh/);
+    }
+  }
+});
+
+it('matches both ordinary rerun prompts and formats recorded limits without long fractions', () => {
+  const english = getHeldBackgroundShellCopy('en');
+  const chinese = getHeldBackgroundShellCopy('zh');
+  expect(english.rerunRequest).toBe(en.chat.taskTimeoutRerunPrompt);
+  expect(chinese.rerunRequest).toBe(zh.chat.taskTimeoutRerunPrompt);
+  expect(english.timeout(1)).toContain('(1 minute)');
+  expect(english.timeout(100 / 60)).toContain('(1.67 minutes)');
+  expect(chinese.timeout(100 / 60)).toContain('1.67 分钟');
+});
+
+it('keeps approval, partial work and delivered outcomes separate from a timed-out command', () => {
+  for (const t of [zh, en]) {
+    const copy = t.sessionTaskPresentation;
+    for (const [task, expected] of [
+      [{ status: 'running', awaitingApproval: true }, copy.awaitingApproval],
+      [{ status: 'failed', partial: true }, copy.partial],
+      [{ status: 'failed' }, copy.status.failed],
+      [{ status: 'completed', delivered: true }, copy.status.completed],
+      [{ status: 'completed' }, copy.helperFinished],
+    ] as const) {
+      const tasks = [{ ...task, shortName: 'Backup', commandTimedOut: true, detail: 'Running ./weekly.sh' }];
+      const text = formatSessionTaskOutput({ sessionTask: { outcome: 'status', tasks } }, '', t);
+      expect(text).toContain(expected);
+      expect(text).toContain(copy.commandTimedOut);
+      expect(text).not.toMatch(/Running|weekly[.]sh/);
+    }
+  }
 });

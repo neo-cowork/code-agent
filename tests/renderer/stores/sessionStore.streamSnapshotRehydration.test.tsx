@@ -5,7 +5,7 @@
 //   重水化（DB 消息 + 非 final streamSnapshot）→ partial 上屏 → 后续流式事件按 turnId
 //   寻址接上 → 'message' 提交事件落账不重复。
 import React from 'react';
-import { render } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, Session, StreamRecoverySnapshot } from '../../../src/shared/contract';
@@ -15,7 +15,8 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useStreamingMessageAccumulatorStore } from '../../../src/renderer/stores/streamingMessageAccumulatorStore';
-import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { projectTurns, useTurnProjection } from '../../../src/renderer/hooks/useTurnProjection';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
 import { applyConversationStreamEvent } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 import type { ConversationStreamEventActions } from '../../../src/renderer/hooks/agent/effects/streamEventTypes';
@@ -127,6 +128,7 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
     useStreamingMessageAccumulatorStore.setState({ entries: {}, visibleEntries: {} });
     useAppStore.setState({ isProcessing: false, processingSessionIds: new Set<string>() });
     useTaskStore.setState({ sessionStates: {} });
+    useBackgroundTaskStore.setState({ tasks: [] });
 
     mockDomainInvoke.mockImplementation(async (domain: string, action: string) => {
       if (domain === IPC_DOMAINS.SESSION && action === 'load') {
@@ -180,6 +182,56 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
       }
     },
   );
+
+  // Real run: the page refreshed while only the helper of a stopped backup was left. Its own unfinished
+  // status check came back as "running 1 command" and stayed for a minute and a half.
+  it('drops the restored step of a helper once its command hit the limit or the helper ended', async () => {
+    const helper = (args: string, extra: Partial<StreamRecoverySnapshot> = {}) => makeSession(makeSnapshot({
+      runId: 'session-work-backup', content: '', reasoning: '', deltaSeq: 12, streamSegment: 0, segmentBaseDeltaSeq: 0,
+      toolCalls: [{ id: 'poll-1', name: 'Bash', arguments: args }], ...extra,
+    }), { activeRun: false, status: 'running' });
+    let session = helper('{"comm');
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({ success: true, data: action === 'load' ? session : [] }));
+    const report = (status: string, commandTimedOut?: true) => act(() => useBackgroundTaskStore.setState({
+      tasks: [{ id: 'session-work-backup', sessionId: 'session-1', status, metadata: { commandTimedOut } }] as never,
+    }));
+    // The other inputs stay the same, as on the page, so only the task report can bring the change.
+    const none: never[] = [];
+    const page = renderHook(() => useTurnProjection(useSessionStore((state) => state.messages), 'session-1', true, none, none));
+    const steps = () => page.result.current.turns.flatMap((turn) => turn.nodes.flatMap((node) => node.toolCall?.id ?? []));
+    const reload = () => act(() => useSessionStore.getState().switchSession('session-1', { force: true }));
+    const reopen = () => {
+      useSessionStore.setState({ currentSessionId: null, messages: [] });
+      return act(() => useSessionStore.getState().switchSession('session-1'));
+    };
+
+    report('running');
+    await reopen();
+    expect(steps()).toEqual(['poll-1']);
+    // The command stops while the restored step is on screen.
+    report('running', true);
+    expect(steps()).toEqual([]);
+    expect(page.result.current.turns).toHaveLength(2);
+    // Another refresh brings the same step back, further along. A sent message clears the stored snapshot.
+    session = helper('{"command":"sleep 180"}', { deltaSeq: 20 });
+    await reload();
+    expect(steps()).toEqual([]);
+    act(() => useSessionStore.getState().addMessage({ id: 'u-3', role: 'user', content: '再跑一次', timestamp: 9_000 }));
+    expect(steps()).toEqual([]);
+    // The helper started the command again: its step is real work.
+    report('running');
+    expect(steps()).toEqual(['poll-1']);
+    report('completed');
+    expect(steps()).toEqual([]);
+    // A step the restart cut off keeps saying so, whatever became of the helper.
+    session = helper('{"command":"sleep 180"}', { interruptionReason: 'app-restart' });
+    await reopen();
+    expect(steps()).toEqual(['poll-1']);
+    // Steps of the conversation itself have no background task.
+    session = helper('{"command":"ls"}', { runId: 'run-foreground' });
+    await reopen();
+    expect(steps()).toEqual(['poll-1']);
+  });
 
   it('重水化把非 final snapshot 合入为 streaming assistant 消息，partial 经真实投影上屏，后续流式事件无缝接上', async () => {
     await useSessionStore.getState().switchSession('session-1');

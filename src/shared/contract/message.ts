@@ -685,6 +685,11 @@ export interface MessageMetadata {
     segmentBaseDeltaSeq?: number;
   };
   /**
+   * The run whose snapshot this message was restored from (renderer only); for a background helper that is
+   * its task id. Kept apart from streamRecovery, which is dropped once a live draft takes the message over.
+   */
+  streamRecoveryRunId?: string;
+  /**
    * Renderer 从 host 落库的终止标记或 recovery snapshot 派生的中断原因。
    * 原始标记继续只存在正文协议里；展示层只消费这个稳定枚举，不把协议串上屏。
    */

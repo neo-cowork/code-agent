@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { TraceNode } from '../../../src/shared/contract/trace';
+import { ThinkingDigestBanner } from '../../../src/renderer/components/features/chat/ThinkingDigestBanner';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
@@ -52,6 +53,46 @@ describe.each(['zh', 'en'] as const)('ToolStepGroup · handed-off Bash step (%s)
     render(<ToolStepGroup nodes={[handedOff]} sessionId="s1" />);
     expect(bodyText()).not.toMatch(recoveredWords);
     expect(bodyText()).not.toMatch(notRunWords);
+  });
+
+  // The backup reached its time limit, but the helper was still open: the step kept spinning as "running".
+  const runningWords = /运行中|执行中|生成命令|Running|Executing|Preparing|Generating/;
+  const stoppedText = lang === 'zh' ? '已达到运行时限，已停止' : 'Stopped at the time limit';
+  const commandTimedOut = { metadata: { commandTimedOut: true } };
+  function showStep(over: Partial<Task>, view = render(<React.Fragment />)) {
+    useBackgroundTaskStore.setState({ tasks: [task(over)] });
+    view.rerender(<>
+      <ThinkingDigestBanner segments={[{ id: 'thought', text: 'Checking the backup.', startedAt: 1, estimatedEndedAt: 2 }]} activeSegmentId={null} hasNonThinkingContentAfterThinking contentMode="steps"
+        turnNodes={[handedOff]} sessionId="s1" isStreamingTurn />
+      <ToolStepGroup nodes={[handedOff]} sessionId="s1" isStreamingTurn />
+    </>);
+    return view;
+  }
+
+  it.each([['its helper is wrapping up', 'running'], ['a re-run replaced its helper', 'cancelled']] as const)(
+    'command stopped at the limit and %s → head, row and step list all say it stopped', (_, status) => {
+      showStep({ status, ...commandTimedOut });
+      const steps = screen.getByTestId('thinking-digest').querySelector('button') as HTMLElement;
+      expect(steps.innerHTML).not.toContain('streaming-thinking-shimmer');
+      expect(bodyText()).toContain(stoppedText);
+      expect(bodyText()).not.toMatch(runningWords);
+      fireEvent.click(steps);
+      expect(screen.getByTestId('thinking-step-row').textContent).toContain(stoppedText);
+      fireEvent.click(screen.getByTestId('tool-group-head-label').closest('button') as HTMLElement);
+      expect(screen.getByTestId('handoff-task-failure').textContent).toBe(stoppedText);
+      expect(bodyText()).not.toMatch(runningWords);
+      expect(bodyText()).not.toMatch(recoveredWords);
+    });
+
+  it('a command that is running, or was launched again, keeps the running step', () => {
+    const view = showStep({ status: 'running' });
+    const live = bodyText();
+    expect(live).toMatch(runningWords);
+    expect(live).not.toContain(stoppedText);
+    showStep({ status: 'running', ...commandTimedOut }, view);
+    expect(bodyText()).not.toMatch(runningWords);
+    showStep({ status: 'running' }, view);
+    expect(bodyText()).toBe(live);
   });
 
   it('no task row → neutral: no recovered, no not-run, no success claim', () => {

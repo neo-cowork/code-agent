@@ -415,7 +415,8 @@ function formatThinkingStepRow(
   action = prefixConnectorIfNeeded(tc.name, action, t);
 
   if (stepState === 'failed') {
-    const reason = resolveStepFailureReason(toolCall, t, language);
+    const reason = terminal.handoffTask?.metadata?.commandTimedOut === true
+      ? t.sessionTaskPresentation.commandTimedOut : resolveStepFailureReason(toolCall, t, language);
     return { id: tc.id, state: 'failed', label: `${action} · ${reason}` };
   }
 

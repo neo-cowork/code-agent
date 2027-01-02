@@ -1,7 +1,7 @@
 import type { AgentTreeNodeStatus } from '@shared/contract/agentTree';
 import { resolveAgentNodeOutcomeKey } from '../i18n/outcomeWords';
 import type { LastToolFailure, LastToolStep, Task } from '@shared/contract/backgroundTask';
-import type { ToolStepStatus } from '@shared/contract';
+import type { TaskProgressData, ToolStepStatus } from '@shared/contract';
 import type { PermissionRequest } from '@shared/contract/permission';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import type { Translations } from '../i18n';
@@ -46,13 +46,33 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
       const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
       if (!process) continue;
       // Keep ownership and retry controls on the helper if the process failed to run.
-      if (process.status === 'failed') duplicates.add(process);
+      // A process its time limit ended says why only on its own row once the helper has gone on.
+      if (process.status === 'failed') {
+        if (process.metadata?.commandTimedOut !== true || helper.metadata?.commandTimedOut === true) duplicates.add(process);
+      }
       // A later step can need approval or a separate stop action while the process keeps running.
-      else if (helper.status === 'completed' || !helper.progress?.lastToolStep?.callId
-        || helper.progress.lastToolStep.callId === step.callId) duplicates.add(helper);
+      // A helper whose command hit its time limit reports no current step. An earlier process does not stand for it.
+      else if (helper.status === 'completed' || (helper.metadata?.commandTimedOut !== true && (!helper.progress?.lastToolStep?.callId
+        || helper.progress.lastToolStep.callId === step.callId))) duplicates.add(helper);
     }
   }
   return duplicates;
+}
+
+/**
+ * A background helper reports its steps on the session's own progress line. After its command was stopped at the
+ * time limit, "running a command" there reads as that command still running, so the line names the helper instead.
+ */
+export function progressAfterTimeLimit(
+  progress: TaskProgressData | null,
+  sessionId: string | null,
+  tasks: readonly Task[],
+): TaskProgressData | null {
+  const callId = progress?.toolCallId;
+  if (!callId) return progress;
+  const helper = tasks.find((task) => task.sessionId === sessionId && task.metadata?.commandTimedOut === true
+    && !isTaskTerminalStatus(task.status) && task.progress?.bashSteps?.some((step) => step.callId === callId));
+  return helper ? { ...progress, step: helper.title } : progress;
 }
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {

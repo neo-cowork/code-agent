@@ -65,6 +65,11 @@ const DELEGATION_TOOLS = new Set([
   // 它按 permissionLevel:'execute' 去拿整个 workspace 锁的话，脚本里第一个写/执行
   // 类调用就会等在自己父调用握着的锁上——死等到 run 超时。
   'workflow',
+  // These hand work over, redirect it or stop it, and change no file. A re-run or a stop that waited
+  // for the lock would wait for the very helper it has to end.
+  'delegate_task',
+  'steer_task',
+  'cancel_task',
 ]);
 
 function normalizedToolName(toolName: string): string {

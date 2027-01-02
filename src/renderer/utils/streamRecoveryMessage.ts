@@ -138,6 +138,7 @@ export function buildStreamRecoveryMessage(
     toolCalls,
     metadata: {
       [STREAM_RECOVERY_META_KEY]: { turnId: snapshot.turnId, ...sequence },
+      ...(snapshot.runId ? { streamRecoveryRunId: snapshot.runId } : {}),
       ...(interruptionReason ? { streamInterruptionReason: interruptionReason } : {}),
     },
   };

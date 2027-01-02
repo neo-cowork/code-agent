@@ -201,6 +201,11 @@ function getAutomationPromptLocale(sessionId?: string): SessionTaskSlotLocale {
   }
 }
 
+/** The panel row says why the command ended, the same way the row of its helper does. */
+function commandLimitFlag(status: TaskStatus, record: { timedOut?: boolean }): { commandTimedOut?: true } {
+  return status === 'failed' && record.timedOut ? { commandTimedOut: true } : {};
+}
+
 export function syncShellTaskSnapshotToLedger(
   task: TaskInfo,
   ledger: BackgroundTaskLedger = getBackgroundTaskLedger(),
@@ -243,6 +248,7 @@ export function syncShellTaskSnapshotToLedger(
       ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
       ...(mayAwaitSystemPrompt ? { mayAwaitSystemPrompt: true } : {}),
       exitCode: task.exitCode,
+      ...commandLimitFlag(status, task),
       recoveryStatus,
       ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
       recoveryPlan: buildBackgroundTaskRecoveryPlan({
@@ -332,6 +338,7 @@ export function syncPtySessionSnapshotToLedger(
       createdBy: 'neo',
       originalSessionId: session.sessionId,
       exitCode: session.exitCode,
+      ...commandLimitFlag(status, session),
       cols: session.cols,
       rows: session.rows,
       recoveryStatus,

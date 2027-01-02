@@ -31,6 +31,7 @@ import {
   killBackgroundTask,
   isTaskId,
 } from '../../shell/backgroundTasks';
+import { statusLines, timeLimitNote } from './timeLimitNote';
 import { formatDuration } from '../../../../shared/utils/format';
 import {
   getAllPtySessions,
@@ -163,6 +164,7 @@ function handleList(args: Record<string, unknown>, ctx: ToolContext): ToolResult
       command: t.command,
       duration: t.duration,
       exitCode: t.exitCode,
+      reason: timeLimitNote(t),
     })),
     ...ptySessions.map((s) => ({
       id: s.sessionId,
@@ -171,6 +173,7 @@ function handleList(args: Record<string, unknown>, ctx: ToolContext): ToolResult
       command: `${s.command} ${s.args.join(' ')}`.trim(),
       duration: s.duration,
       exitCode: s.exitCode,
+      reason: timeLimitNote(s),
       cols: s.cols,
       rows: s.rows,
     })),
@@ -209,7 +212,7 @@ function handleList(args: Record<string, unknown>, ctx: ToolContext): ToolResult
     const status = p.status === 'running' ? '🟢' : p.status === 'completed' ? '✅' : '❌';
     const exitInfo = p.exitCode !== undefined ? ` (exit: ${p.exitCode})` : '';
     const termSize = 'cols' in p ? ` [${p.cols}x${p.rows}]` : '';
-    return `${status} [${p.type}] ${p.id.substring(0, 8)}... | ${formatDuration(p.duration)} | ${p.command.substring(0, 40)}${p.command.length > 40 ? '...' : ''}${exitInfo}${termSize}`;
+    return `${status} [${p.type}] ${p.id.substring(0, 8)}... | ${formatDuration(p.duration)} | ${p.command.substring(0, 40)}${p.command.length > 40 ? '...' : ''}${exitInfo}${termSize}${p.reason ? ` | ${p.reason}` : ''}`;
   });
 
   const output = `Found ${filtered.length} process(es):
@@ -260,8 +263,8 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
       if (!output) {
         return { ok: false, error: `PTY session not found: ${sessionId}`, code: 'NOT_FOUND' };
       }
-      const baseText = `Status: ${output.status}\nExit Code: ${output.exitCode ?? 'N/A'}\nDuration: ${output.duration}ms\n\nOutput:\n${output.output}`;
       const pty = getAllPtySessions().find((session) => session.sessionId === sessionId);
+      const baseText = `${statusLines(output.status, pty)}\nExit Code: ${output.exitCode ?? 'N/A'}\nDuration: ${output.duration}ms\n\nOutput:\n${output.output}`;
       const text = output.status === 'failed'
         ? appendSandboxDenial(baseText, output.output, pty)
         : baseText;
@@ -286,8 +289,8 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
       return { ok: false, error: result.error ?? 'poll failed', code: 'POLL_FAILED' };
     }
     const hasNewData = result.data && result.data.length > 0;
-    const baseText = `Status: ${result.status}\nExit Code: ${result.exitCode ?? 'N/A'}\nNew Output: ${hasNewData ? 'Yes' : 'No'}\n\n${hasNewData ? result.data : '(no new output)'}`;
     const pty = getAllPtySessions().find((session) => session.sessionId === sessionId);
+    const baseText = `${statusLines(result.status, pty)}\nExit Code: ${result.exitCode ?? 'N/A'}\nNew Output: ${hasNewData ? 'Yes' : 'No'}\n\n${hasNewData ? result.data : '(no new output)'}`;
     const fullOutput = result.status === 'failed'
       ? await getPtySessionOutput(sessionId, false, timeout)
       : undefined;
@@ -321,7 +324,7 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
       return { ok: false, error: `Task not found: ${sessionId}`, code: 'NOT_FOUND' };
     }
     const task = getBackgroundTask(sessionId);
-    const baseText = `Status: ${output.status}\nExit Code: ${output.exitCode ?? 'N/A'}\nDuration: ${output.duration}ms\n\nOutput:\n${output.output}`;
+    const baseText = `${statusLines(output.status, task)}\nExit Code: ${output.exitCode ?? 'N/A'}\nDuration: ${output.duration}ms\n\nOutput:\n${output.output}`;
     const failureHints = output.status === 'failed'
       ? appendBackgroundFailureHints(baseText, output.output, task, output.exitCode)
       : { text: baseText, automationPromptLikely: false };
@@ -369,7 +372,8 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
   if (ptyResult.success) {
     const log = ptyResult.log ?? '';
     const pty = getAllPtySessions().find((session) => session.sessionId === sessionId);
-    const baseOutput = `Log for PTY session ${sessionId}:\n\n${log}`;
+    const reason = timeLimitNote(pty);
+    const baseOutput = `Log for PTY session ${sessionId}:\n${reason ? `Reason: ${reason}\n` : ''}\n${log}`;
     const output = pty?.status === 'failed'
       ? appendSandboxDenial(baseOutput, log, pty)
       : baseOutput;
@@ -399,7 +403,7 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
       log = lines.slice(-tail).join('\n');
     }
     const task = getBackgroundTask(sessionId);
-    const baseOutput = `Log for background task ${sessionId}:\nStatus: ${taskOutput.status}\nExit Code: ${taskOutput.exitCode ?? 'N/A'}\n\n${log}`;
+    const baseOutput = `Log for background task ${sessionId}:\n${statusLines(taskOutput.status, task)}\nExit Code: ${taskOutput.exitCode ?? 'N/A'}\n\n${log}`;
     const failureHints = taskOutput.status === 'failed'
       ? appendBackgroundFailureHints(baseOutput, log, task, taskOutput.exitCode)
       : { text: baseOutput, automationPromptLikely: false };
@@ -594,7 +598,7 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
         task.status === 'running' ? '🔄' : task.status === 'completed' ? '✅' : '❌';
       lines.push(`${statusIcon} Task: ${task.taskId}`);
       lines.push(`   Command: ${task.command.substring(0, 60)}${task.command.length > 60 ? '...' : ''}`);
-      lines.push(`   Status: ${task.status}`);
+      lines.push(statusLines(task.status, task, '   '));
       lines.push(`   Duration: ${durationSec}s`);
       if (task.exitCode !== undefined) {
         lines.push(`   Exit code: ${task.exitCode}`);
@@ -631,10 +635,11 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
     return { ok: false, error: `Failed to get output for task: ${id}`, code: 'OUTPUT_FAILED' };
   }
 
+  const task = getBackgroundTask(id);
   const durationSec = (result.duration / 1000).toFixed(2);
   const lines: string[] = [
     `=== Task ${id} ===`,
-    `Status: ${result.status}`,
+    statusLines(result.status, task),
     `Duration: ${durationSec}s`,
   ];
   if (result.exitCode !== undefined) {
@@ -644,7 +649,6 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
   lines.push('--- Output ---');
   lines.push(result.output || '(no output)');
 
-  const task = getBackgroundTask(id);
   const baseOutput = lines.join('\n');
   const failureHints = result.status === 'failed'
     ? appendBackgroundFailureHints(baseOutput, result.output, task, result.exitCode)

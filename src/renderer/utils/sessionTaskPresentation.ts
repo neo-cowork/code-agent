@@ -8,6 +8,10 @@ interface SessionTaskItem {
   shortName: string;
   status: SessionTaskStatus;
   desktopVerification?: 'unverified';
+  commandTimedOut?: true;
+  awaitingApproval?: true;
+  delivered?: true;
+  partial?: true;
   detail?: string;
 }
 
@@ -27,7 +31,7 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
   const tasks: SessionTaskItem[] = [];
   for (const item of candidate.tasks) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const task = item as { shortName?: unknown; status?: unknown; detail?: unknown; desktopVerification?: unknown };
+    const task = item as Partial<Record<keyof SessionTaskItem, unknown>>;
     if (
       typeof task.shortName !== 'string'
       || !task.shortName.trim()
@@ -38,6 +42,10 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
     tasks.push({
       shortName: task.shortName,
       status: task.status as SessionTaskStatus,
+      ...(task.awaitingApproval === true ? { awaitingApproval: true as const } : {}),
+      ...(task.delivered === true ? { delivered: true as const } : {}),
+      ...(task.partial === true ? { partial: true as const } : {}),
+      ...(task.commandTimedOut === true ? { commandTimedOut: true as const } : {}),
       ...(task.desktopVerification === 'unverified' ? { desktopVerification: 'unverified' as const } : {}),
       ...(task.detail ? { detail: task.detail } : {}),
     });
@@ -77,7 +85,11 @@ function formatStructuredSessionTaskOutput(
     : '';
   const first = sessionTask.tasks[0];
   const status = (task: SessionTaskItem): string => {
-    const label = copy.status[task.status];
+    const result = task.awaitingApproval ? copy.awaitingApproval : task.partial ? copy.partial
+      : task.delivered || task.status === 'failed' || task.status === 'cancelled' ? copy.status[task.status]
+        : task.status === 'completed' ? copy.helperFinished
+          : sessionTask.outcome === 'reused' && task.status === 'running' ? copy.helperFinishing : '';
+    const label = task.commandTimedOut ? [result, copy.commandTimedOut].filter(Boolean).join(' · ') : copy.status[task.status];
     if (!task.desktopVerification) return label;
     // A failure elsewhere stays visible next to the unconfirmed desktop change.
     return task.status === 'completed' ? copy.unverified : `${label} · ${copy.unverified}`;
@@ -106,6 +118,6 @@ function formatStructuredSessionTaskOutput(
   return sessionTask.tasks.map((task) => fill(copy.statusLine, {
     name: task.shortName,
     status: status(task),
-    detail: task.detail ? fill(copy.detail, { detail: detailText(task.detail) }) : '',
+    detail: !task.commandTimedOut && task.detail ? fill(copy.detail, { detail: detailText(task.detail) }) : '',
   })).join('\n');
 }
