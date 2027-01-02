@@ -35,6 +35,8 @@ import {
   getSurfaceLiveStreamService,
   type SurfaceLiveStreamService,
 } from '../services/surfaceExecution/SurfaceLiveStreamService';
+import type { RealtimeCodriveSnapshotResultV1 } from '../../shared/contract/realtimeCodrive';
+import { handleRealtimeCodriveIpcAction } from './realtimeCodrive.ipc';
 import {
   deleteTerminalFramesForConversation,
   persistTerminalFrame,
@@ -348,9 +350,22 @@ export function registerSurfaceExecutionHandlers(
       SurfaceConversationSnapshotV1 | SurfaceFramePayloadV1 | SurfaceOutputPayloadV1
       | SurfaceSessionControlResultV1 | SurfaceLiveStreamStateV1
       | SurfaceTerminalFramePersistResultV1 | SurfaceTerminalFrameGetResultV1
-      | SurfaceTerminalFramesDeleteResultV1 | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
+      | SurfaceTerminalFramesDeleteResultV1 | RealtimeCodriveSnapshotResultV1
+      | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
     >> => {
       try {
+        if (
+          request?.action === 'codriveGetState'
+          || request?.action === 'codriveStart'
+          || request?.action === 'codriveSteer'
+          || request?.action === 'codriveYieldToHuman'
+          || request?.action === 'codrivePause'
+          || request?.action === 'codriveResume'
+          || request?.action === 'codriveStop'
+          || request?.action === 'codriveUpdateConfig'
+        ) {
+          return handleRealtimeCodriveIpcAction(request);
+        }
         if (request?.action === 'cancelCuaGrace') {
           const p = request.payload;
           if (!isRecord(p) || !hasOnlyKeys(p, new Set(['graceId', 'reason']))

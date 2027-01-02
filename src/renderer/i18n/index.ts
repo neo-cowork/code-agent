@@ -48,3 +48,4 @@ export function storeLanguage(language: Language): void {
 
 export type { Translations };
 export { zh, en };
+export { getRealtimeCodriveTranslations } from './realtimeCodrive';

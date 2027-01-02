@@ -30,6 +30,7 @@ import { taskStatusPanelsZh } from './taskStatusPanels';
 import { noticesZh } from './notices';
 import { serverConnectionZh } from './serverConnection';
 import { envAssistZh } from './envAssist'; import { guiTakeoverZh } from './guiTakeover'; import { mcpAppViewZh } from './mcpAppView';
+import { realtimeCodriveZh } from './realtimeCodrive';
 import { agentErrorZh } from './agentError';
 import { labZh } from './lab';
 import { labGpt1Zh } from './labGpt1';
@@ -948,7 +949,7 @@ export const zh = {
   ...planApprovalZh,
   ...taskStatusPanelsZh,
   ...noticesZh,
-  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh, mcpAppView: mcpAppViewZh,
+  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh, mcpAppView: mcpAppViewZh, realtimeCodrive: realtimeCodriveZh,
   ...labZh,
   ...labGpt1Zh,
   ...labNanogptZh,
