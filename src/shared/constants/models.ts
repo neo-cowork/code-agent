@@ -155,6 +155,7 @@ const RUNTIME_ONLY_MODEL_LABELS: Record<string, string> = {
   'doubao-seed-1-6-vision-250815': 'Doubao Seed 1.6 Vision',
   // xiaomi
   'neohorse-1.5-flash-preview': 'NeoHorse 1.5 Flash',
+  'neohorse-1.6-flash': 'NeoHorse 1.6 Flash',
   // openrouter（label 查表是精确匹配，带上游前缀的完整 id 就是运行时真源 id）
   'google/gemini-3-pro-preview': 'Gemini 3 Pro',
   'google/gemma-3n-e2b-it:free': 'Gemma 3',
@@ -372,6 +373,7 @@ export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]>
   'gpt-4o': ['tool', 'vision'],
   'gpt-4o-mini': ['tool', 'vision'],
   'neohorse-1.5-flash-preview': ['tool', 'vision'],
+  'neohorse-1.6-flash': ['tool', 'vision', 'reasoning'],
   'mimo-v2.5-pro': ['tool', 'reasoning'],
   'mimo-v2.5': ['tool', 'reasoning'],
   'mimo-v2-pro': ['tool', 'reasoning'],
@@ -406,11 +408,16 @@ export const QUICK_LANE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5
  */
 export const QUICK_LANE_THINKING_OFF_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
 
-/** Xiaomi quick models verified to honor reasoning_effort:'none' for literal text. */
-export const QUICK_LANE_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+/**
+ * Xiaomi quick models verified to honor reasoning_effort:'none' for literal text.
+ * neohorse-1.6-flash 忽略单独的 thinking:{type:'disabled'}（16 token 的短判断实测正文为空、finish=length），
+ * 只有 reasoning_effort:'none' 能关掉推理（2027-01-01 探针）。
+ */
+export const QUICK_LANE_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview', 'neohorse-1.6-flash'];
 
 // OpenAI 兼容接口发现的模型没有厂商目录的 thinking.kind。仅列实测拒绝 effort 的精确 ID。
-export const CUSTOM_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+// neohorse-1.6-flash 只收 xhigh/medium/low/none，high/max/minimal 回 400（2027-01-01 探针）。
+export const CUSTOM_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview', 'neohorse-1.6-flash'];
 
 /**
  * 默认引擎（buildVendorCompatSettings）对「不能关思考」的模型发 reasoning_effort:'low'。

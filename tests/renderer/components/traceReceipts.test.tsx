@@ -248,3 +248,32 @@ describe('聊天流回执并入步骤组', () => {
     expect(container.textContent).not.toContain('发给');
   });
 });
+
+it.each(['zh', 'en'] as const)('③ %s chat keeps the hand-off receipt outside the grouped step', language => {
+  useAppStore.setState({ language });
+  const node = receiptNode();
+  const item = node.turnTimeline!.artifactOwnership![0];
+  const summary = language === 'zh' ? '尚未确认发出' : 'Not yet confirmed as sent';
+  node.turnTimeline!.artifactOwnership = [{
+    ...item, sourceNodeId: 'mail', label: summary,
+    receipt: { ...item.receipt!, status: 'handed_off', summary, detail: summary },
+  }];
+  const turn = tmeetTurn('completed');
+  turn.nodes = [{
+    id: 'mail', type: 'tool_call', content: '', timestamp: node.timestamp,
+    toolCall: { id: 'send', name: 'mail_send', args: {}, result: summary, success: true, metadata: { deliveryState: 'handed_off' } },
+  }, node];
+  try {
+    const { container } = render(<TurnCard turn={turn} />);
+    const row = screen.getByTestId('receipt-row');
+    expect(row.textContent).toContain(language === 'zh' ? '已交接' : 'Handed off');
+    expect(row.textContent).toContain(language === 'zh' ? '收件人：zhang' : 'Recipients: zhang');
+    expect(row.querySelector('.text-badge-success')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button')[0]);
+    expect(container.textContent).not.toMatch(/Sent an email|Sent to|发送了邮件|已发送邮件/);
+    expect(screen.queryByTestId('tool-step-receipt-meta')).toBeNull();
+  } finally {
+    cleanup();
+    useAppStore.setState({ language: 'zh' });
+  }
+});

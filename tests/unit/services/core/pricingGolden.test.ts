@@ -22,7 +22,7 @@ const GOLDEN_PROVIDERS = [
   "volcengine", "grok", "grok", "grok", "grok", "grok",
   "deepseek", "deepseek", "deepseek", "deepseek", "openai", "openai",
   "claude", "claude", "claude", "zhipu", "moonshot", "openai",
-  "openai", "openai", "openai", "xiaomi", "openai",
+  "openai", "openai", "openai", "xiaomi", "xiaomi", "openai",
 ] as const;
 
 const GOLDEN_USAGE_MATRIX: Record<string, Omit<TokenUsage, 'model' | 'provider' | 'timestamp'>> = {
@@ -946,6 +946,14 @@ const GOLDEN_EXPECTED_COST_USD = [
     "allFour": 0,
     "zero": 0,
     "large": 0
+  },
+  {
+    "inputOutput": 0.01194,
+    "cacheRead": 0.012051999999999998,
+    "cacheCreation": 0.013049999999999999,
+    "allFour": 0.012495999999999998,
+    "zero": 0,
+    "large": 0.15272
   },
   {
     "inputOutput": 0,

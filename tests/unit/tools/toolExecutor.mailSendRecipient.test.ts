@@ -21,7 +21,7 @@ const sendMessage = vi.fn(async (_action: string, payload: Record<string, unknow
       cc: payload.cc ?? [],
       bcc: payload.bcc ?? [],
       attachments: payload.attachments ?? [],
-      sent: true,
+      sent: false, deliveryState: 'handed_off',
     },
   };
 });

@@ -6,7 +6,7 @@ import { getHumanToolLabel } from '../utils/toolHumanLabel';
 
 export interface ReceiptRowItem {
   id: string;
-  status: 'succeeded' | 'failed';
+  status: 'succeeded' | 'failed' | 'handed_off';
   summary: string;
   detail?: string;
   sourceTool: string;
@@ -38,7 +38,8 @@ export function ReceiptRows({ items }: { items: ReceiptRowItem[] }) {
         const failed = item.status === 'failed';
         const expanded = expandedIds.has(item.id);
         const canExpand = Boolean(item.detail);
-        const summary = formatReceiptSummary(item.summary, item.recipient, copy);
+        const neutral = item.status === 'handed_off' || (failed && language === 'en');
+        const summary = formatReceiptSummary(item.summary, item.recipient, neutral ? copy.neutral : copy);
         const sourceLabel = getHumanToolLabel({
           connector: item.connector,
           toolName: item.sourceTool,
@@ -64,9 +65,9 @@ export function ReceiptRows({ items }: { items: ReceiptRowItem[] }) {
               <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                 failed
                   ? 'bg-red-500/10 text-badge-danger'
-                  : 'bg-emerald-500/10 text-badge-success'
+                  : item.status === 'handed_off' ? 'bg-zinc-500/10 text-zinc-300' : 'bg-emerald-500/10 text-badge-success'
               }`}>
-                {failed ? copy.failed : copy.succeeded}
+                {copy[item.status]}
               </span>
               <span className={`min-w-0 flex-1 truncate text-xs ${failed ? 'text-badge-danger' : 'text-zinc-200'}`} title={summary}>
                 {summary}
