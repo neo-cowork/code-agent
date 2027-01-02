@@ -465,6 +465,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     logicalOperationId: string;
     providerOperationId?: string;
     sideEffect: boolean;
+    canDeduplicate?: boolean;
     status: PendingOperation['status'];
     resultRef?: string;
     isGoalRun?: boolean; goalState?: import('../agent/goalModeController').GoalRecoverySnapshot;
@@ -485,7 +486,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       attempt: live.attempt,
       kind: 'tool_call',
       sideEffect: input.sideEffect,
-      canDeduplicate: true,
+      canDeduplicate: input.canDeduplicate ?? true,
       providerOperationId: input.providerOperationId,
       now,
     });

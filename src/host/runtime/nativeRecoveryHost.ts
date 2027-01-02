@@ -528,9 +528,16 @@ export class NativeRecoveryHost {
         };
       }
       const replaySafety = await this.ports.tool.classifyReplaySafety(input);
-      // Unknown writes are never replayed. Local writes are materialized as an
-      // interrupted result so the model can verify them; external writes park.
-      if (operation.sideEffect && operation.providerOperationId?.startsWith('mcp-task:v1:')) {
+      const isEnvBlockedPark = input.plan.envelope.interruptCause === 'env_blocked'
+        || input.plan.envelope.envBlocked !== undefined
+        || input.descriptor.envResumePending !== undefined;
+      // Unknown writes are never replayed. Local writes (and env-blocked tools
+      // that stopped before execution) are materialized as interrupted results;
+      // crashed external writes with unknown outcome park with guard_halt.
+      if (operation.sideEffect && (
+        operation.providerOperationId?.startsWith('mcp-task:v1:')
+        || (!isEnvBlockedPark && operation.status !== 'prepared' && operation.requiresHumanConfirmation === true)
+      )) {
         return { action: 'unknown_write_side_effect', reviewReason: 'unknown_write_side_effect', guardHalt: true };
       }
       if (operation.sideEffect) {

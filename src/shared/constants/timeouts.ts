@@ -590,6 +590,7 @@ const TOOL_EXECUTION_OUTCOME_UNKNOWN_NAMES = [
   'mail_send', 'github_pr', 'jira', 'reply_to_event',
   'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
   'reminders_create', 'reminders_update', 'reminders_delete', 'tmeetmeetingcreate',
+  'write', 'append', 'edit', 'process',
   'write_file', 'append_file', 'edit_file',
   'terminal_write', 'process_write', 'process_submit',
   'browser_navigate', 'browser_action', 'xlwings_execute',
