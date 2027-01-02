@@ -25,6 +25,10 @@ import type {
   SurfaceTerminalFramesDeleteRequestV1,
   SurfaceTerminalFramesDeleteResultV1,
 } from '../../shared/contract/surfaceExecution';
+import type {
+  SurfaceProofReplayManifestV1,
+  SurfaceProofReplayRequestV1,
+} from '../../shared/contract/surfaceProofReplay';
 import { createLogger } from '../services/infra/logger';
 import {
   getSurfaceConversationProjectionService,
@@ -46,7 +50,7 @@ const logger = createLogger('SurfaceExecutionIPC');
 type SurfaceExecutionProjectionApi = Pick<
   SurfaceConversationProjectionService,
   'getSnapshot' | 'getFrame' | 'getOutput' | 'control'
->;
+> & Partial<Pick<SurfaceConversationProjectionService, 'getProofReplay'>>;
 
 type SurfaceLiveStreamApi = Pick<SurfaceLiveStreamService, 'start' | 'stop'>;
 
@@ -83,6 +87,7 @@ const TERMINAL_FRAME_PERSIST_KEYS = new Set([
   'dataUrl',
 ]);
 const TERMINAL_FRAME_GET_KEYS = new Set(['version', 'conversationId', 'surfaceSessionId']);
+const PROOF_REPLAY_KEYS = new Set(['version', 'conversationId', 'surfaceSessionId']);
 const TERMINAL_FRAMES_DELETE_KEYS = new Set(['version', 'conversationId']);
 
 /** 终态留影 decoded bytes 硬上限：1MB。超了拒收（renderer 侧已先降采样到 384KB 软目标） */
@@ -231,6 +236,21 @@ function parseTerminalFrameGetPayload(
   };
 }
 
+function parseProofReplayPayload(value: unknown): SurfaceProofReplayRequestV1 | null {
+  if (!isRecord(value)
+    || !hasOnlyKeys(value, PROOF_REPLAY_KEYS)
+    || value.version !== 1
+    || !nonEmptyString(value.conversationId, 256)
+    || !nonEmptyString(value.surfaceSessionId, 256)) {
+    return null;
+  }
+  return {
+    version: 1,
+    conversationId: value.conversationId.trim(),
+    surfaceSessionId: value.surfaceSessionId.trim(),
+  };
+}
+
 function parseTerminalFramesDeletePayload(
   value: unknown,
 ): SurfaceTerminalFramesDeleteRequestV1 | null {
@@ -348,7 +368,8 @@ export function registerSurfaceExecutionHandlers(
       SurfaceConversationSnapshotV1 | SurfaceFramePayloadV1 | SurfaceOutputPayloadV1
       | SurfaceSessionControlResultV1 | SurfaceLiveStreamStateV1
       | SurfaceTerminalFramePersistResultV1 | SurfaceTerminalFrameGetResultV1
-      | SurfaceTerminalFramesDeleteResultV1 | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
+      | SurfaceTerminalFramesDeleteResultV1 | SurfaceProofReplayManifestV1 | null
+      | { focused: boolean } | { tabRef: string; documentRevision: string; dataUrl: string }
     >> => {
       try {
         if (request?.action === 'cancelCuaGrace') {
@@ -407,6 +428,17 @@ export function registerSurfaceExecutionHandlers(
           return {
             success: true,
             data: await getService().getOutput(payload),
+          };
+        }
+        if (request?.action === 'getProofReplay') {
+          const payload = parseProofReplayPayload(request.payload);
+          if (!payload) {
+            return invalid('A scoped conversation and Surface session are required.');
+          }
+          const getProofReplay = getService().getProofReplay;
+          return {
+            success: true,
+            data: getProofReplay ? await getProofReplay.call(getService(), payload) : null,
           };
         }
         if (request?.action === 'focusRelayTab' || request?.action === 'previewRelayTab') {

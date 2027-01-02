@@ -255,6 +255,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
     'getFrame',
     'getOutput',
     'getPersistedTerminalFrame',
+    'getProofReplay',
     'getSnapshot',
     'persistTerminalFrame',
     'focusRelayTab',

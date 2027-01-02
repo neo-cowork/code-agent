@@ -25,6 +25,11 @@ import {
   isSurfaceTerminalFramePersistResultV1,
   isSurfaceTerminalFramesDeleteResultV1,
 } from '@shared/contract/surfaceExecution';
+import type {
+  SurfaceProofReplayManifestV1,
+  SurfaceProofReplayRequestV1,
+} from '@shared/contract/surfaceProofReplay';
+import { isSurfaceProofReplayManifestV1 } from '@shared/contract/surfaceProofReplay';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from './ipcService';
 
@@ -168,4 +173,23 @@ export async function cancelCuaGrace(payload: CuaGraceCancel): Promise<void> {
 
 export async function settleScreenAnnotation(payload: { id: string; shown: boolean }): Promise<void> {
   await ipcService.invokeDomain(IPC_DOMAINS.SURFACE_EXECUTION, 'settleScreenAnnotation', payload);
+}
+
+export async function getSurfaceProofReplay(
+  request: SurfaceProofReplayRequestV1,
+): Promise<SurfaceProofReplayManifestV1 | null> {
+  const result = await ipcService.invokeDomain<unknown>(
+    IPC_DOMAINS.SURFACE_EXECUTION,
+    'getProofReplay',
+    request,
+  );
+  if (result === null) return null;
+  if (
+    !isSurfaceProofReplayManifestV1(result)
+    || result.conversationId !== request.conversationId
+    || result.surfaceSessionId !== request.surfaceSessionId
+  ) {
+    throw new Error('Invalid Surface proof replay manifest');
+  }
+  return result;
 }

@@ -187,6 +187,24 @@ export interface SurfaceExecutionTranslationsV1 {
     checklist: Record<'delivery' | 'verification' | 'redaction', string>;
     checklistRetry: string;
   };
+  replay: {
+    title: string;
+    play: string;
+    pause: string;
+    prev: string;
+    next: string;
+    speed: string;
+    scrubberLabel: string;
+    stepOf: string;
+    stepMarker: string;
+    durationBadge: string;
+    skippedSensitive: string;
+    frameAlt: string;
+    frameUnavailable: string;
+    frameRedacted: string;
+    frameLoading: string;
+    verification: Record<'captured' | 'verified' | 'failed', string>;
+  };
 }
 
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
@@ -436,6 +454,28 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     checklist: { delivery: '动作送达', verification: '预期结果', redaction: '敏感内容检查' },
     checklistRetry: '重试前请重新查看目标，再检查一遍。',
   },
+  replay: {
+    title: '操作回放',
+    play: '播放',
+    pause: '暂停',
+    prev: '上一步',
+    next: '下一步',
+    speed: '播放速度 {speed}',
+    scrubberLabel: '回放进度',
+    stepOf: '第 {current} / {total} 步',
+    stepMarker: '跳转到第 {step} 步：{action}',
+    durationBadge: '总时长 {time}',
+    skippedSensitive: '已跳过 {count} 个隐私步骤',
+    frameAlt: '第 {step} 步画面：{action}',
+    frameUnavailable: '当前步骤没有可预览画面',
+    frameRedacted: '画面含隐私内容，已自动隐藏',
+    frameLoading: '正在加载画面',
+    verification: {
+      captured: '已记录',
+      verified: '已核对',
+      failed: '未通过',
+    },
+  },
 };
 
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
@@ -684,6 +724,28 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     },
     checklist: { delivery: 'Action reached the target', verification: 'Expected outcome', redaction: 'Sensitive content check' },
     checklistRetry: 'Look at the target again and rerun this check before retrying.',
+  },
+  replay: {
+    title: 'Action replay',
+    play: 'Play',
+    pause: 'Pause',
+    prev: 'Previous step',
+    next: 'Next step',
+    speed: 'Speed {speed}',
+    scrubberLabel: 'Replay timeline',
+    stepOf: 'Step {current} / {total}',
+    stepMarker: 'Jump to step {step}: {action}',
+    durationBadge: 'Duration {time}',
+    skippedSensitive: 'Skipped {count} private steps',
+    frameAlt: 'Step {step} preview: {action}',
+    frameUnavailable: 'No preview available for this step',
+    frameRedacted: 'Preview hidden for privacy',
+    frameLoading: 'Loading preview',
+    verification: {
+      captured: 'Captured',
+      verified: 'Verified',
+      failed: outcomeWordsEn.outcomeWords['failed-tool'].badge.label,
+    },
   },
 };
 

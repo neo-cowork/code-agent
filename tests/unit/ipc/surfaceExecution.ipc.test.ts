@@ -466,4 +466,33 @@ describe('Surface Execution IPC', () => {
       data: { version: 1, ok: false, reason: expect.stringContaining('not a JPEG') },
     });
   });
+
+  it('routes getProofReplay with strict payload validation', async () => {
+    const handler = handlers.get(IPC_DOMAINS.SURFACE_EXECUTION) as WebRouteHandler;
+
+    await expect(handler(null, {
+      action: 'getProofReplay',
+      payload: {
+        version: 1,
+        conversationId: 'conversation-1',
+        surfaceSessionId: 'surface-1',
+        extraAuthority: true,
+      },
+    })).resolves.toMatchObject({
+      success: false,
+      error: { code: 'INVALID_ARGS' },
+    });
+
+    await expect(handler(null, {
+      action: 'getProofReplay',
+      payload: {
+        version: 1,
+        conversationId: 'conversation-1',
+        surfaceSessionId: 'surface-1',
+      },
+    })).resolves.toEqual({
+      success: true,
+      data: null,
+    });
+  });
 });
