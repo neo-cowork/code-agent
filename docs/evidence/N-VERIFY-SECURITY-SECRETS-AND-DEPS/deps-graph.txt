@@ -1,0 +1,49 @@
+./node_modules/sharp/package.json 0.35.6
+./node_modules/onnxruntime-node/package.json 1.31.1
+./node_modules/adm-zip/package.json 0.6.1
+G 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:40Z
+./node_modules/sharp/package.json 0.35.6
+./node_modules/onnxruntime-node/package.json 1.31.1
+./node_modules/adm-zip/package.json 0.6.1
+sharp ^0.35.6 0.35.6
+onnxruntime-node ^1.31.1 1.31.1
+adm-zip undefined 0.6.1
++ npm ls sharp onnxruntime-node adm-zip --all
+code-agent@0.35.0 /workspace/code-agent
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+└── sharp@0.35.6
+
+exit=0
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
+npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {},
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "dependencies": {
+      "prod": 75,
+      "dev": 1371,
+      "optional": 139,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 1473
+    }
+  }
+}
+{ info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 }
+npm audit --json --registry=https://registry.npmjs.org
+exit=1
+{ info: 0, low: 9, moderate: 29, high: 43, critical: 6, total: 87 } @eslint/config-array @humanfs/node @isaacs/nonrecursive-glob-match @larksuiteoapi/node-sdk @modelcontextprotocol/client @modelcontextprotocol/server @opentelemetry/core @opentelemetry/exporter-logs-otlp-http @opentelemetry/otlp-exporter-base @opentelemetry/otlp-transformer @opentelemetry/resources @opentelemetry/sdk-logs @opentelemetry/sdk-metrics @opentelemetry/sdk-trace-base @protobufjs/utf8 @sentry/bundler-plugins @sentry/node @streamdown/math @streamdown/mermaid @typescript-eslint/eslint-plugin @typescript-eslint/parser @typescript-eslint/type-utils @typescript-eslint/typescript-estree @typescript-eslint/utils @xmldom/xmldom axios body-parser brace-expansion cheerio cheerio-select concurrently cross-spawn css-select css-what domutils esbuild eslint exceljs fflate flatted follow-redirects form-data glob hast-util-from-html hast-util-raw html-to-text htmlparser2 image-size js-yaml katex linkify-it lodash lodash-es mailparser mammoth markdown-it mermaid micromark-extension-math minimatch nanoid papaparse parse5 parse5-htmlparser2-tree-adapter parse5-parser-stream path-to-regexp postcss posthog-js pptxgenjs protobufjs proxy-addr qs rehype-katex remark-math shell-quote source-map-js streamdown tmp typedoc typescript-eslint underscore undici unzipper uuid vite ws xlsx zod

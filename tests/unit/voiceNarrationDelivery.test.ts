@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  VOICE_EXACT_SPEECH_MAX_RETRIES,
   VOICE_NARRATION_MAX_RETRY_ATTEMPTS,
   VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS,
   VOICE_NARRATION_RETRY_BASE_MS,
@@ -68,6 +69,24 @@ afterEach(() => {
 });
 
 describe('narration delivery acknowledgement', () => {
+  it('keeps one exact mismatch retry after a busy rejection', async () => {
+    const { session, injectItem } = fakeSession();
+    const id = 'voice-work-delivery-1:early-stop';
+    const summary = '好的，我就停在这里。';
+    queue.enqueueOrInjectNarration(session, { workItemId: id, status: 'announcement', title: '', summary });
+    queue.handleNarrationInjectionRejected(session, 'busy', id);
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_RETRY_BASE_MS);
+    expect(injectItem).toHaveBeenCalledTimes(2);
+
+    const mismatch = () => queue.handleNarrationInjectionRejected(session, 'rewrite', id, 'exact_mismatch');
+    expect(mismatch()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_RETRY_BASE_MS * 2);
+    expect(injectItem).toHaveBeenCalledTimes(3);
+    expect(mismatch()).toBe(summary);
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS * 2);
+    expect(injectItem).toHaveBeenCalledTimes(2 + VOICE_EXACT_SPEECH_MAX_RETRIES);
+  });
+
   it('注入被拒后按指数退避重试，Renderer 播放确认后停止', async () => {
     const { session, injectItem } = fakeSession();
     const narration = terminalNarration();

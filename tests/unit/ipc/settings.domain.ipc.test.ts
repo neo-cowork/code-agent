@@ -473,6 +473,14 @@ describe('service api keys', () => {
     expect(env.config.getServiceApiKey).not.toHaveBeenCalled();
   });
 
+  it.each([1, 8, 9])('getAllServiceKeys masks a %i-character key', async length => {
+    const key = '123456789'.slice(0, length);
+    env.config.getServiceApiKey.mockImplementation(service => service === 'brave' ? key : undefined);
+    expect(await callSettings('getAllServiceKeys')).toMatchObject({
+      success: true, data: { brave: length === 9 ? '12345678...' : '...' },
+    });
+  });
+
   it('getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）', async () => {
     env.config.getServiceApiKey.mockImplementation((s: string) => (s === 'firecrawl' ? 'fc-1234567890abcdef' : undefined));
     const data = (await callSettings('getAllServiceKeys')).data as Record<string, string>;

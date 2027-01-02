@@ -4,6 +4,8 @@
 // 从 xlwingsExecute.ts 提取，供多个工具复用（Excel/PDF/DOCX 等）
 // ============================================================================
 
+import { pythonBridgeNotice } from '../../../shared/i18n/pythonBridgeNotice';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -19,6 +21,7 @@ type ProcessWithResourcesPath = NodeJS.Process & {
 export interface PythonResult {
   success: boolean;
   error?: string;
+  userMessage?: string;
   code?: string;
   [key: string]: unknown;
 }
@@ -35,8 +38,12 @@ function parsePythonResult(raw: string): PythonResult | null {
 
   const result: PythonResult = { success: parsed.success };
   for (const [key, value] of Object.entries(parsed)) {
-    if (key === 'success') continue;
+    if (key === 'success' || key === 'userMessage') continue;
     result[key] = value;
+  }
+  const { code } = result;
+  if (!result.success && (code === 'EXCEL_NO_OPEN_WORKBOOK' || code === 'PDF_INPUT_NOT_FOUND' || code === 'PDF_PAGE_RANGE_INVALID')) {
+    result.userMessage = pythonBridgeNotice(code, getHostUiLocale());
   }
   return result;
 }
@@ -53,7 +60,7 @@ export function resolveScriptPath(scriptName: string): string {
   const resourcePath = path.join((process as ProcessWithResourcesPath).resourcesPath || '', 'scripts/', scriptName);
   if (fs.existsSync(resourcePath)) return resourcePath;
 
-  throw new Error(`找不到 Python 脚本: ${scriptName}`);
+  throw new Error(`Python script not found: ${scriptName}`);
 }
 
 /**
@@ -70,8 +77,18 @@ export async function executePythonScript(
     return { success: false, code: blocked.code, error: blocked.error };
   }
 
-  return new Promise((resolve) => {
-    const scriptPath = resolveScriptPath(scriptName);
+  function failure(error: string, reason: 'timeout' | 'missing' | 'failure' = 'failure'): PythonResult {
+    return { success: false, error, userMessage: pythonBridgeNotice(reason, getHostUiLocale()) };
+  }
+
+  let scriptPath: string;
+  try {
+    scriptPath = resolveScriptPath(scriptName);
+  } catch (err) {
+    return failure(err instanceof Error ? err.message : String(err), 'missing');
+  }
+
+  return new Promise<PythonResult>((resolve) => {
     const python = spawn(env.NEO_PYTHON, [scriptPath, ...args]);
 
     let stdout = '';
@@ -81,10 +98,7 @@ export async function executePythonScript(
     const timer = setTimeout(() => {
       timedOut = true;
       python.kill('SIGTERM');
-      resolve({
-        success: false,
-        error: `Python 脚本超时 (${timeout / 1000}s): ${scriptName}`,
-      });
+      resolve(failure(`${scriptName} did not finish within ${timeout / 1000}s and was stopped`, 'timeout'));
     }, timeout);
 
     python.stdout.on('data', (data: Buffer | string) => {
@@ -100,34 +114,21 @@ export async function executePythonScript(
       if (timedOut) return;
 
       if (code !== 0) {
-        resolve({
-          success: false,
-          error: stderr || `Python 进程退出码: ${code}`,
-        });
+        resolve(failure(`${scriptName} exited with code ${code}: ${stderr || stdout}`));
         return;
       }
 
       try {
         const result = parsePythonResult(stdout.trim());
-        resolve(result ?? {
-          success: false,
-          error: `JSON 结果缺少 success 字段: ${stdout}`,
-        });
+        resolve(result ?? failure(`${scriptName} JSON lacks a boolean success field: ${stdout}`));
       } catch {
-        resolve({
-          success: false,
-          error: `JSON 解析失败: ${stdout}`,
-        });
+        resolve(failure(`${scriptName} returned invalid JSON: ${stdout}`));
       }
     });
 
     python.on('error', (err) => {
       clearTimeout(timer);
-      if (timedOut) return;
-      resolve({
-        success: false,
-        error: `Python 执行失败: ${err.message}`,
-      });
+      if (!timedOut) resolve(failure(`Could not run ${scriptName}: ${err.message}`));
     });
-  });
+  }).catch((err: unknown) => failure(`Could not run ${scriptName}: ${err instanceof Error ? err.message : String(err)}`));
 }
