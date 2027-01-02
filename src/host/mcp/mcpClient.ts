@@ -44,6 +44,7 @@ import { withCuaScrollAmount } from './cuaScrollAmount';
 import { withCuaPointClickPreflight } from './cuaPointClickPreflight';
 import { gateCuaBudget } from './cuaTrajectoryBudget';
 import { finishCuaTakeoverCall, noteCuaTakeoverCall } from './cuaTakeoverWindow';
+import { noteCuaPipCall, recordCuaPipResult } from './cuaPipBridge';
 import { recordCuaFailure } from './cuaFailureStats';
 import { recordCuaResult } from './cuaNarration';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
@@ -992,6 +993,14 @@ export class MCPClient extends EventEmitter {
         return refusedCuaCall({ toolCallId, serverName, toolName, error: overBudget, code: 'cua_budget_exceeded' });
       }
       noteCuaTakeoverCall({ toolCallId, toolName, args, lockScope: cuaSessionId, owner: typeof options === 'number' ? undefined : options.cuaTakeover });
+      noteCuaPipCall({
+        toolCallId,
+        toolName,
+        args,
+        conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId,
+        runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId,
+        agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId,
+      });
     }
 
     // 优先检查进程内服务器
@@ -1050,6 +1059,18 @@ export class MCPClient extends EventEmitter {
       // 供后续 click/type_text 调用反查人话文案（§10）。纯增强，不影响结果。
       if (serverName === CUA_DRIVER_SERVER_NAME && result.success && typeof result.output === 'string') {
         recordCuaResult(toolName, args, result.output, result.metadata?.mcpStructuredContent);
+      }
+      if (serverName === CUA_DRIVER_SERVER_NAME && result.success) {
+        recordCuaPipResult({
+          toolCallId,
+          toolName,
+          args,
+          output: typeof result.output === 'string' ? result.output : '',
+          structured: result.metadata?.mcpStructuredContent,
+          conversationId: (typeof options === 'number' ? undefined : options.cuaTakeover?.sessionId) || sessionId,
+          runId: typeof options === 'number' ? undefined : options.cuaTakeover?.runId,
+          agentId: typeof options === 'number' ? undefined : options.cuaTakeover?.agentId,
+        });
       }
       // 失败侧对称采集：进灰度统计（分类见 cuaFailureStats）
       if (serverName === CUA_DRIVER_SERVER_NAME && !result.success && result.error) {

@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Agent Neo · Surface Execution</title>
+    <title>Agent Neo · Live PiP</title>
     <style>
       * {
         box-sizing: border-box;
@@ -16,49 +16,137 @@
         height: 100%;
         background: transparent;
         overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
       }
 
       #card {
         position: absolute;
         inset: 0;
-        border-radius: 10px;
+        display: flex;
+        flex-direction: column;
+        border-radius: 12px;
         overflow: hidden;
-        background: rgba(0, 0, 0, 0.82);
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(15, 23, 42, 0.92);
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.14);
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+        color: #f8fafc;
       }
 
-      #label {
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        padding: 6px 10px;
-        font: 11px -apple-system, system-ui;
-        color: #fff;
-        background: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent);
-        z-index: 2;
+      #header {
+        position: relative;
+        z-index: 4;
         display: flex;
         align-items: center;
         gap: 6px;
+        padding: 6px 8px 6px 10px;
+        min-height: 30px;
+        background: linear-gradient(to bottom, rgba(2, 6, 23, 0.9), rgba(15, 23, 42, 0.72));
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        cursor: grab;
+      }
+
+      #header:active {
+        cursor: grabbing;
+      }
+
+      .dot {
+        flex-shrink: 0;
+        width: 7px;
+        height: 7px;
+        background: #34d399;
+        border-radius: 50%;
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+        animation: pulse 1.8s ease-in-out infinite;
+      }
+
+      .dot.paused {
+        background: #fbbf24;
+        box-shadow: 0 0 8px rgba(251, 191, 36, 0.75);
+        animation: none;
+      }
+
+      .dot.waiting {
+        background: #60a5fa;
+        box-shadow: 0 0 8px rgba(96, 165, 250, 0.8);
+      }
+
+      .dot.error {
+        background: #f87171;
+        box-shadow: 0 0 8px rgba(248, 113, 113, 0.8);
+        animation: none;
+      }
+
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.55; transform: scale(0.9); }
+      }
+
+      #title-group {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        flex: 1;
+        pointer-events: none;
       }
 
       #label-text {
+        font-size: 11px;
+        font-weight: 600;
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: #f1f5f9;
       }
 
-      #status {
-        margin-left: auto;
-        color: rgba(255, 255, 255, 0.72);
+      #elapsed {
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+        color: rgba(226, 232, 240, 0.72);
         white-space: nowrap;
+        flex-shrink: 0;
       }
 
-      #label .dot {
-        width: 6px;
-        height: 6px;
-        background: #34d399;
-        border-radius: 50%;
-        box-shadow: 0 0 8px #34d399;
+      #header-actions {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 20px;
+        min-width: 20px;
+        padding: 0 5px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 5px;
+        background: rgba(30, 41, 59, 0.8);
+        color: rgba(241, 245, 249, 0.9);
+        font-size: 10px;
+        font-weight: 500;
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      .icon-btn:hover {
+        background: rgba(51, 65, 85, 0.95);
+        color: #fff;
+      }
+
+      #hide-btn:hover {
+        background: rgba(71, 85, 105, 0.95);
+      }
+
+      #stage {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        background: #020617;
+        overflow: hidden;
       }
 
       #shot {
@@ -74,32 +162,79 @@
         position: absolute;
         inset: 0;
         display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
-        color: rgba(255, 255, 255, 0.4);
-        font: 12px -apple-system, system-ui;
+        gap: 6px;
+        padding: 12px;
+        text-align: center;
+        color: rgba(203, 213, 225, 0.72);
+        font-size: 11px;
+      }
+
+      #empty-app {
+        font-size: 12px;
+        font-weight: 600;
+        color: rgba(241, 245, 249, 0.9);
+      }
+
+      #empty-step {
+        max-width: 90%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: rgba(148, 163, 184, 0.9);
+      }
+
+      #footer {
+        position: relative;
+        z-index: 3;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 5px 8px 7px;
+        background: linear-gradient(to top, rgba(2, 6, 23, 0.96), rgba(15, 23, 42, 0.86));
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      #meta-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 14px;
+      }
+
+      #step-text {
+        flex: 1;
+        min-width: 0;
+        font-size: 10px;
+        color: rgba(226, 232, 240, 0.82);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #status {
+        font-size: 10px;
+        color: rgba(148, 163, 184, 0.92);
+        white-space: nowrap;
+        flex-shrink: 0;
       }
 
       #controls {
-        position: absolute;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 3;
         display: none;
-        gap: 6px;
-        padding: 8px;
-        background: linear-gradient(to top, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.28));
+        align-items: center;
+        gap: 5px;
       }
 
       #controls button {
-        min-height: 28px;
-        padding: 0 10px;
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        min-height: 24px;
+        padding: 0 8px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 6px;
-        color: #fff;
-        background: rgba(30, 41, 59, 0.88);
-        font: 11px -apple-system, system-ui;
+        color: #f8fafc;
+        background: rgba(30, 41, 59, 0.92);
+        font-size: 11px;
         cursor: pointer;
       }
 
@@ -109,30 +244,56 @@
 
       #controls button:disabled {
         cursor: default;
-        opacity: 0.45;
+        opacity: 0.42;
       }
 
       #controls button[data-action='stop'] {
         margin-left: auto;
-        background: rgba(127, 29, 29, 0.88);
+        background: rgba(127, 29, 29, 0.9);
+        border-color: rgba(248, 113, 113, 0.35);
+      }
+
+      #controls button[data-action='stop']:hover:not(:disabled) {
+        background: rgba(153, 27, 27, 0.96);
       }
     </style>
   </head>
   <body>
     <div id="card">
-      <div id="label">
-        <span class="dot"></span>
-        <span id="label-text">Agent Neo · Surface</span>
-        <span id="status">Preparing</span>
+      <div id="header" data-tauri-drag-region>
+        <span id="dot" class="dot"></span>
+        <div id="title-group" data-tauri-drag-region>
+          <span id="label-text" data-tauri-drag-region>Agent Neo · Computer</span>
+          <span id="elapsed" data-tauri-drag-region>00:00</span>
+        </div>
+        <div id="header-actions" data-tauri-drag-region="false">
+          <button id="focus-btn" class="icon-btn" type="button" title="Focus app">↗</button>
+          <button id="zoom-btn" class="icon-btn" type="button" title="Toggle 2× size">2×</button>
+          <button id="hide-btn" class="icon-btn" type="button" title="Hide window (keeps task running)">×</button>
+        </div>
       </div>
-      <div id="empty">等待操作...</div>
-      <img id="shot" />
-      <div id="controls">
-        <button id="pause-resume" type="button"></button>
-        <button id="takeover" type="button" data-action="takeover">Take over</button>
-        <button id="stop" type="button" data-action="stop">Stop</button>
+
+      <div id="stage">
+        <div id="empty">
+          <div id="empty-app">Agent Neo</div>
+          <div id="empty-step">Waiting for activity…</div>
+        </div>
+        <img id="shot" alt="" />
+      </div>
+
+      <div id="footer">
+        <div id="meta-row">
+          <span id="step-text"></span>
+          <span id="status">Preparing</span>
+        </div>
+        <div id="controls">
+          <button id="pause-resume" type="button">Pause</button>
+          <button id="takeover" type="button" data-action="takeover">Take over</button>
+          <button id="stop" type="button" data-action="stop">Stop</button>
+        </div>
       </div>
     </div>
+
     <script>
       window.__setFrame = function (url) {
         if (!url) return;
@@ -146,8 +307,10 @@
       (function () {
         var current = null;
         var localPending = false;
+        var zoomed = false;
+        var timerId = null;
         var allowedActions = ['pause', 'resume', 'takeover', 'stop'];
-        var stateLabels = {
+        var defaultStateLabels = {
           preparing: 'Preparing',
           waiting_permission: 'Permission',
           running: 'Running',
@@ -158,32 +321,62 @@
           failed: 'Failed'
         };
 
+        function labels() {
+          return (current && current.labels) || null;
+        }
+
         function available(action) {
           return Boolean(current && current.availableControls.indexOf(action) >= 0);
         }
 
-        function render() {
-          if (!current) return;
-          var controls = document.getElementById('controls');
-          var pauseResume = document.getElementById('pause-resume');
-          var takeover = document.getElementById('takeover');
-          var stop = document.getElementById('stop');
-          var pending = localPending || Boolean(
-            current.controlRequest && current.controlRequest.status === 'pending'
-          );
-          var resume = available('resume') && !available('pause');
-          pauseResume.dataset.action = resume ? 'resume' : 'pause';
-          pauseResume.textContent = resume ? 'Resume' : 'Pause';
-          pauseResume.disabled = pending || !available(pauseResume.dataset.action);
-          takeover.disabled = pending || !available('takeover');
-          stop.disabled = pending || !available('stop');
-          controls.style.display = 'flex';
-          document.getElementById('label-text').textContent = current.surface === 'browser'
-            ? 'Agent Neo · Browser'
-            : 'Agent Neo · Computer';
-          document.getElementById('status').textContent = pending
-            ? 'Applying…'
-            : (stateLabels[current.state] || current.state);
+        function formatElapsed(startedAt) {
+          if (typeof startedAt !== 'number' || !isFinite(startedAt) || startedAt <= 0) {
+            return '00:00';
+          }
+          var totalSec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+          var mins = Math.floor(totalSec / 60);
+          var secs = totalSec % 60;
+          return (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
+        }
+
+        function updateTimer() {
+          var el = document.getElementById('elapsed');
+          if (!el) return;
+          el.textContent = formatElapsed(current && current.startedAt);
+        }
+
+        function ensureTimer() {
+          if (timerId !== null) return;
+          timerId = window.setInterval(updateTimer, 1000);
+        }
+
+        function updateZoomButton() {
+          var btn = document.getElementById('zoom-btn');
+          var l = labels();
+          if (!btn) return;
+          btn.textContent = zoomed ? '1×' : '2×';
+          btn.title = zoomed
+            ? (l && l.zoomOutTitle ? l.zoomOutTitle : 'Switch to 1× size')
+            : (l && l.zoomInTitle ? l.zoomInTitle : 'Switch to 2× size');
+        }
+
+        function invokeUiAction(action) {
+          var internals = window.__TAURI_INTERNALS__;
+          if (!internals || typeof internals.invoke !== 'function') return;
+          var scope = (current && current.scope) || {
+            conversationId: 'pip-ui',
+            runId: 'pip-ui',
+            agentId: 'pip-ui',
+            surfaceSessionId: 'pip-ui'
+          };
+          if (action !== 'toggle_zoom' && !current) return;
+          internals.invoke('pip_control', {
+            payload: {
+              version: 1,
+              scope: scope,
+              action: action
+            }
+          }).catch(function () {});
         }
 
         function invokeControl(action) {
@@ -200,9 +393,76 @@
             }
           }).catch(function () {
             localPending = false;
-            document.getElementById('status').textContent = 'Control failed';
+            var l = labels();
+            document.getElementById('status').textContent = (l && l.controlFailed) || 'Control failed';
             render();
           });
+        }
+
+        function render() {
+          if (!current) return;
+          var l = labels();
+          var controls = document.getElementById('controls');
+          var pauseResume = document.getElementById('pause-resume');
+          var takeover = document.getElementById('takeover');
+          var stop = document.getElementById('stop');
+          var dot = document.getElementById('dot');
+          var pending = localPending || Boolean(
+            current.controlRequest && current.controlRequest.status === 'pending'
+          );
+
+          var hasExecControls = current.availableControls.length > 0;
+          var resume = available('resume') && !available('pause');
+          pauseResume.dataset.action = resume ? 'resume' : 'pause';
+          pauseResume.textContent = resume
+            ? ((l && l.resume) || 'Resume')
+            : ((l && l.pause) || 'Pause');
+          pauseResume.disabled = pending || !available(pauseResume.dataset.action);
+          takeover.textContent = (l && l.takeover) || 'Take over';
+          takeover.disabled = pending || !available('takeover');
+          stop.textContent = (l && l.stop) || 'Stop';
+          stop.disabled = pending || !available('stop');
+          controls.style.display = hasExecControls ? 'flex' : 'none';
+
+          var fallbackTitle = current.surface === 'browser'
+            ? ((l && l.browserTitle) || 'Agent Neo · Browser')
+            : ((l && l.computerTitle) || 'Agent Neo · Computer');
+          var displayTitle = current.appName || fallbackTitle;
+          document.getElementById('label-text').textContent = displayTitle;
+          document.getElementById('empty-app').textContent = displayTitle;
+
+          var waitingText = (l && l.waiting) || 'Waiting for activity…';
+          var step = current.stepSummary || '';
+          document.getElementById('step-text').textContent = step || fallbackTitle;
+          document.getElementById('step-text').title = step || fallbackTitle;
+          document.getElementById('empty-step').textContent = step || waitingText;
+
+          var stateMap = (l && l.states) || defaultStateLabels;
+          document.getElementById('status').textContent = pending
+            ? ((l && l.applying) || 'Applying…')
+            : (stateMap[current.state] || defaultStateLabels[current.state] || current.state);
+
+          dot.className = 'dot';
+          if (current.state === 'paused') dot.classList.add('paused');
+          else if (current.state === 'waiting_human' || current.state === 'waiting_permission') dot.classList.add('waiting');
+          else if (current.state === 'failed') dot.classList.add('error');
+
+          var focusBtn = document.getElementById('focus-btn');
+          var hideBtn = document.getElementById('hide-btn');
+          if (focusBtn) {
+            var focusTitle = (l && l.focusAppTitle) || 'Focus app';
+            focusBtn.title = focusTitle;
+            focusBtn.setAttribute('aria-label', focusTitle);
+            focusBtn.textContent = '↗';
+          }
+          if (hideBtn) {
+            var hideTitle = (l && l.hideTitle) || 'Hide window (keeps task running)';
+            hideBtn.title = hideTitle;
+            hideBtn.setAttribute('aria-label', hideTitle);
+          }
+          updateZoomButton();
+          updateTimer();
+          ensureTimer();
         }
 
         ['pause-resume', 'takeover', 'stop'].forEach(function (id) {
@@ -210,6 +470,31 @@
             invokeControl(event.currentTarget.dataset.action);
           });
         });
+
+        document.getElementById('hide-btn').addEventListener('click', function (event) {
+          event.stopPropagation();
+          invokeUiAction('hide_pip');
+        });
+        document.getElementById('zoom-btn').addEventListener('click', function (event) {
+          event.stopPropagation();
+          invokeUiAction('toggle_zoom');
+        });
+        document.getElementById('focus-btn').addEventListener('click', function (event) {
+          event.stopPropagation();
+          invokeUiAction('focus_app');
+        });
+        document.getElementById('header').addEventListener('dblclick', function (event) {
+          if (event.target.closest('button')) return;
+          invokeUiAction('toggle_zoom');
+        });
+        document.getElementById('stage').addEventListener('dblclick', function () {
+          invokeUiAction('toggle_zoom');
+        });
+
+        window.__setZoom = function (next) {
+          zoomed = Boolean(next);
+          updateZoomButton();
+        };
 
         window.__setControls = function (payload) {
           if (!payload || payload.version !== 1 || !payload.scope

@@ -10,6 +10,24 @@ export type NativePipControlAction = Extract<
   'pause' | 'resume' | 'takeover' | 'stop'
 >;
 
+export interface NativePipLabelsPayload {
+  browserTitle: string;
+  computerTitle: string;
+  waiting: string;
+  hideTitle: string;
+  zoomInTitle: string;
+  zoomOutTitle: string;
+  focusApp: string;
+  focusAppTitle: string;
+  pause: string;
+  resume: string;
+  takeover: string;
+  stop: string;
+  applying: string;
+  controlFailed: string;
+  states: Record<SurfaceSessionStateV1, string>;
+}
+
 export interface NativePipControlsPayload {
   version: 1;
   scope: {
@@ -25,6 +43,12 @@ export interface NativePipControlsPayload {
     action: NativePipControlAction;
     status: 'pending' | 'succeeded' | 'failed';
   };
+  appName?: string;
+  stepSummary?: string;
+  targetPid?: number;
+  windowId?: number;
+  startedAt?: number;
+  labels?: NativePipLabelsPayload;
 }
 
 export interface AppshotSlot {
