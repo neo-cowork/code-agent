@@ -11,7 +11,7 @@ import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 
 import { formatDateTime } from '../../utils/formatDateTime';
 import React, { useState } from 'react';
-import { EDITABLE_TOOL_FIELDS, type EditableField } from '@shared/contract';
+import { EDITABLE_TOOL_FIELDS, type EditableField, type PermissionRequest } from '@shared/contract';
 import { Input } from '../primitives/Input';
 import { DateTimeInput24 } from '../primitives/DateTimeInput24';
 import { Textarea } from '../primitives/Textarea';
@@ -96,6 +96,21 @@ function formattedDatetime(raw: unknown, language: string, relativeDayTemplate: 
     day.setDate(day.getDate() + 1);
   }
   return absolute;
+}
+
+type CalendarOriginal = NonNullable<PermissionRequest['details']['calendarApprovalOriginal']>;
+
+/** What the event held before this update, as the host read it. Only the update card compares against it. */
+export function calendarOriginalOf(tool: string, args: Record<string, unknown> | undefined): CalendarOriginal | undefined {
+  if (tool !== 'calendar_update_event') return undefined;
+  return args?.calendarApprovalOriginal as CalendarOriginal | undefined;
+}
+
+/** What the user would read for one value, without the relative-day suffix. The connector trims text. */
+function readableValue(field: EditableField, raw: unknown, language: string): string {
+  if (field.kind !== 'datetime') return typeof raw === 'string' ? raw.trim() : '';
+  const date = typeof raw === 'number' || typeof raw === 'string' ? new Date(raw) : null;
+  return date && !Number.isNaN(date.getTime()) ? formatDateTime(date, language === 'en' ? 'en' : 'zh') : '';
 }
 
 /** 更新是局部补丁：缺失字段和查出来的快照字段不进草稿，确认时也不回传。 */
@@ -219,6 +234,12 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
     ? args.attachments.filter((v): v is string => typeof v === 'string')
     : [];
 
+  const original = calendarOriginalOf(tool, args);
+  // Start only: the event keeps its length, so the end moves with the start. Shown here, never drafted or sent.
+  const movedEnd = original?.start_ms !== undefined && original.end_ms !== undefined && typeof args.start_ms === 'number'
+    && !snapshotFields.includes('start_ms') && !Object.hasOwn(args, 'end_ms')
+    ? args.start_ms + (original.end_ms - original.start_ms) : undefined;
+
   // 紧凑「标签｜值」行：决策选项在 DecisionCard 的 50vh 滚动区里，字段区每高一行，
   // 「发送 / 修改后发送 / 取消」就更可能被顶出首屏。
   const row = (key: string, label: string, value: React.ReactNode) => (
@@ -230,15 +251,33 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
 
   return (
     <div className="space-y-1.5 rounded bg-zinc-800/60 p-2.5" data-testid="writeback-fields-view">
+      {tool === 'calendar_update_event' && !original && <OriginalUnavailableNote />}
       {fields.map((field) => {
         if (field.internal) return null;
         if (!field.readonly && field.key !== 'title' && snapshotFields.includes(field.key)) return null;
-        const raw = args[field.key];
-        const text = field.kind === 'string_list'
+        const movesWithStart = field.key === 'end_ms' && movedEnd !== undefined;
+        const proposed = movesWithStart || (Object.hasOwn(args, field.key) && !snapshotFields.includes(field.key));
+        let raw = movesWithStart ? movedEnd : args[field.key];
+        // The connector ignores a blank new title, so the event keeps the one it has.
+        if (tool === 'calendar_update_event' && field.key === 'title' && typeof raw === 'string' && !raw.trim()) {
+          raw = original?.title;
+        }
+        let text = field.kind === 'string_list'
           ? (Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').join(', ') : '')
           : field.kind === 'datetime'
             ? formattedDatetime(raw, language, t.env.datetimeWithRelativeDay)
             : (typeof raw === 'string' ? raw : '');
+        const before = original?.[field.key as keyof CalendarOriginal];
+        let previous: string | undefined;
+        if (proposed && before !== undefined) {
+          const old = readableValue(field, before, language);
+          if (old !== readableValue(field, raw, language)) previous = old || w.valueEmpty;
+        }
+        // Clearing a location is a change the user must see, also when the old one could not be read.
+        if (tool === 'calendar_update_event' && field.key === 'location' && proposed && !text.trim()
+          && (previous !== undefined || !original)) {
+          text = w.valueCleared;
+        }
         // 空值整行不渲染：「日历：无」这类占位对用户没有信息量
         if (!text) return null;
         if (field.multiline) {
@@ -251,16 +290,32 @@ export function WritebackFieldsView({ tool, args }: { tool: string; args: Record
             </div>
           );
         }
+        const value = <span data-testid={`writeback-view-${field.key}`}>{text}</span>;
         return row(
           field.key,
           labels[field.key] ?? field.key,
-          <span data-testid={`writeback-view-${field.key}`}>{text}</span>,
+          previous === undefined ? value : (
+            <>
+              <span className="inline-block text-zinc-500" data-testid={`writeback-view-${field.key}-old`}>{previous}</span>
+              <span className="text-zinc-500"> → </span>
+              <span className="inline-block">{value}</span>
+            </>
+          ),
         );
       })}
       {attachments.length > 0 && row('attachments', w.fieldAttachments.replace(/（.*）|\(.*\)/, ''), (
         <span className="font-mono text-xs text-zinc-400">{attachments.join(', ')}</span>
       ))}
     </div>
+  );
+}
+
+function OriginalUnavailableNote() {
+  const { t } = useI18n();
+  return (
+    <p className="text-xs leading-5 text-zinc-400" data-testid="calendar-original-unavailable">
+      {t.decisionCard.permission.writeback.originalUnavailable}
+    </p>
   );
 }
 
@@ -306,10 +361,11 @@ export function WritebackEditForm({
   original: Record<string, unknown>;
   onChange: (next: WritebackDraft) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const w = t.decisionCard.permission.writeback;
   const labels = useFieldLabels();
   const fields = (EDITABLE_TOOL_FIELDS[tool] ?? []).filter((field) => !field.readonly);
+  const trusted = calendarOriginalOf(tool, original);
   const pristine = draftFromArgs(tool, original, true);
   const invalid = new Map(validateWritebackDraft(tool, draft).map((issue) => [issue.fieldKey, issue.reason]));
   const attachments = Array.isArray(original.attachments)
@@ -329,6 +385,13 @@ export function WritebackEditForm({
   const renderField = (field: EditableField) => {
     const value = draft[field.key] ?? pristine[field.key] ?? '';
     const changed = value !== (pristine[field.key] ?? '');
+    const before = trusted?.[field.key as keyof CalendarOriginal];
+    let was: string | undefined;
+    // An emptied time is not sent, so it changes nothing.
+    if (before !== undefined && (field.kind !== 'datetime' || value !== '')) {
+      const old = readableValue(field, before, language);
+      if (old !== readableValue(field, value, language)) was = old || w.valueEmpty;
+    }
     const invalidReason = invalid.get(field.key);
     const errorMessage = invalidReason === WritebackValidationReason.Required
       ? w.required
@@ -384,6 +447,11 @@ export function WritebackEditForm({
             onChange={(e) => changeField(field.key, e.target.value)}
           />
         )}
+        {was !== undefined && (
+          <p className="mt-1 break-all text-xs text-zinc-500" data-testid={`writeback-edit-${field.key}-original`}>
+            {interpolate(w.originalValue, { value: was })}
+          </p>
+        )}
       </div>
     );
   };
@@ -397,6 +465,7 @@ export function WritebackEditForm({
           ? w.editingCreateHint
           : w.editingUpdateHint}
       </p>
+      {tool === 'calendar_update_event' && !trusted && <OriginalUnavailableNote />}
       <MailboxWaitApprovalNote tool={tool} args={original} />
       {fields.map(renderField)}
       {attachments.length > 0 && (

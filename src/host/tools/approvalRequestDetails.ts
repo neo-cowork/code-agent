@@ -103,12 +103,15 @@ export async function decorateApprovalRequest(
     if (pathDisplays.some(Boolean)) permissionRequest.details.pathDisplays = pathDisplays;
   }
   // 日历写回：批准卡的补充信息（默认日历名 / 要改或删那条的标题时间）只在这唯一一次审批里补，不改 params
-  // Only the host enrichment may label display-only calendar snapshot fields.
+  // Only the host enrichment may label display-only calendar snapshot fields or state what an event holds now.
   delete permissionRequest.details.calendarApprovalSnapshotFields;
+  delete permissionRequest.details.calendarApprovalOriginal;
   if (executionToolName.startsWith('calendar_')) {
-    const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
+    const { calendarApprovalDetails, calendarUpdateMissingStart, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
     const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
+    const missingStart = executionToolName === 'calendar_update_event' ? calendarUpdateMissingStart(params) : null;
+    if (missingStart) return { kind: 'early', result: { success: false, ...missingStart, metadata: { code: 'INVALID_ARGS' } } };
     try {
       const enriched = await calendarApprovalDetails(executionToolName, params);
       Object.assign(permissionRequest.details, enriched);
