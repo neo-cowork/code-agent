@@ -766,3 +766,7 @@ Context Health 的 bySource 是当前消息、system prompt 与已挂载技能�
 | 091 | 协作空间用「归档」代替「删除」（有聊天的空间因 `PROJECT_BOUNDARY_IMMUTABLE` 无法删除；空间从列表隐藏、会话保留原归属仍可从侧边栏和搜索查看；列表页「已归档（N）」视图可恢复；隔离边界不变，设置对话框删除路径暂未改） | 已接受（方案 B，爸 11-16） | [ADR-091](./architecture/decisions/ADR-091-project-space-archive-not-delete.md) |
 | 092 | 完全访问档下内置技能的 allowed-tools 边界不再弹审批（会话档 `bypassPermissions` 且边界 `source` 为 `builtin` 时，边界外调用交给正常分类；user / project / plugin / cloud / library 与缺少来源的边界照旧弹；其他档位不变） | 已接受（方案 B，决策点 11-08） | [ADR-092](./architecture/decisions/ADR-092-full-access-builtin-skill-boundary.md) |
 | 093 | 「本次任务内允许」run 档授权按用户指令作用域管理（作用域键 `message:<用户消息 id>`，经 `SessionCommandCenter.spawn` 派出的后台与排队运行沿 `parentRunId` 继承，无用户消息起点退回 `run:<runId>`；单 run 收尾仅摘除自身，作用域归零才清授权；不跨下一句话与跨会话，其他档位和默认不变） | 已接受（方案 B，爸 11-28） | [ADR-093](./architecture/decisions/ADR-093-run-grant-instruction-scope.md) |
+| 094 | 深度研究引擎 V2（单一渐进式研究引擎收口、移除 3000/8000 字硬截断、多源只读工具融合与论断级引文核验） | 已接受（2027-01-02） | [ADR-094](./architecture/decisions/ADR-094-deep-research-v2.md) |
+| 095 | 程序化工具调用（PTC / `run_code` 与 `workflow`）生产启用合同（只读本地+只读联网白名单首发放行、沙箱 fail-closed、Windows 自动降级） | 已接受（2027-01-02） | [ADR-095](./architecture/decisions/ADR-095-programmatic-tool-calling-prod.md) |
+| 096 | 程序性记忆与技能自进化闭环（任务/工具签名聚类替代逐字哈希、`distill`/`dream` 草稿化接线与多版本回滚） | 已接受（2027-01-02） | [ADR-096](./architecture/decisions/ADR-096-procedural-memory-skill-evolution.md) |
+| 097 | 主模型层原生多模态输入（PDF / 音频）与动态推理预算（按能力矩阵分流降级、自定义 Claude 协议缓存补齐） | 已接受（2027-01-02） | [ADR-097](./architecture/decisions/ADR-097-native-multimodal-and-adaptive-thinking.md) |
