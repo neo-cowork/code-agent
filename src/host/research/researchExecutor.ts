@@ -117,6 +117,8 @@ export interface ResearchExecutorConfig {
   maxConcurrentFetches?: number;
   /** 启用步骤级并行（独立 research 步骤并行执行），默认 true */
   enableStepParallelism?: boolean;
+  /** 取消检查回调（由 DeepResearchMode 传入） */
+  isCancelled?: () => boolean;
 }
 
 
@@ -137,7 +139,8 @@ export class ResearchExecutor {
   private toolExecutor: ToolExecutor;
   private modelRouter: ModelRouter;
   private onProgress: ProgressCallback;
-  private config: Required<ResearchExecutorConfig>;
+  private config: Required<Omit<ResearchExecutorConfig, 'isCancelled'>>;
+  private isCancelled: () => boolean;
   private _urlCompressor: UrlCompressor;
   private _lastReflection: ReflectionResult | null = null;
   private _researchConfig: DeepResearchConfig = {};
@@ -153,6 +156,7 @@ export class ResearchExecutor {
     this.toolExecutor = toolExecutor;
     this.modelRouter = modelRouter;
     this.onProgress = onProgress ?? (() => {});
+    this.isCancelled = config.isCancelled ?? (() => false);
     this._urlCompressor = new UrlCompressor();
     this.config = {
       maxSearchPerStep: config.maxSearchPerStep ?? 3,
@@ -300,17 +304,23 @@ export class ResearchExecutor {
     // Execute initial research steps
     const updatedPlan = await this.execute(plan);
 
-    if (!enableReflection) {
+    if (!enableReflection || this.isCancelled()) {
       return updatedPlan;
     }
 
     // Iterative reflection loop (NOT recursive)
     let loopCount = 0;
     while (loopCount < maxRounds) {
+      if (this.isCancelled()) {
+        break;
+      }
       loopCount++;
 
       const reflection = await this.reflect(updatedPlan);
       this._lastReflection = reflection;
+      if (this.isCancelled()) {
+        break;
+      }
 
       logger.info(`Reflection round ${loopCount}:`, {
         recommendation: reflection.recommendation,
@@ -374,6 +384,9 @@ export class ResearchExecutor {
    */
   private async executeSequentially(plan: ResearchPlan): Promise<void> {
     for (let i = 0; i < plan.steps.length; i++) {
+      if (this.isCancelled()) {
+        break;
+      }
       const step = plan.steps[i];
       await this.executeSingleStep(step, plan, i, plan.steps.length);
     }
@@ -406,7 +419,7 @@ export class ResearchExecutor {
     });
 
     // 批次 1: 并行执行所有独立的 research 步骤
-    if (independentResearchSteps.length > 0) {
+    if (independentResearchSteps.length > 0 && !this.isCancelled()) {
       logger.info(`Executing ${independentResearchSteps.length} research steps in parallel`);
 
       // 更新所有 research 步骤状态为 running
@@ -417,6 +430,7 @@ export class ResearchExecutor {
 
       // 并行执行
       const researchPromises = independentResearchSteps.map(async (idx) => {
+        if (this.isCancelled()) return;
         const step = plan.steps[idx];
         try {
           logger.info(`[Parallel] Executing research step: ${step.title}`);
@@ -438,6 +452,9 @@ export class ResearchExecutor {
 
     // 批次 2+: 串行执行依赖步骤（analysis/processing）
     for (const idx of dependentSteps) {
+      if (this.isCancelled()) {
+        break;
+      }
       const step = plan.steps[idx];
       await this.executeSingleStep(step, plan, idx, plan.steps.length);
     }
@@ -452,6 +469,9 @@ export class ResearchExecutor {
     index: number,
     total: number
   ): Promise<void> {
+    if (this.isCancelled()) {
+      return;
+    }
     step.status = 'running';
     this.onProgress(step, (index / total) * 100);
 

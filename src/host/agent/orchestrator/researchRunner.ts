@@ -16,11 +16,13 @@ export interface ResearchRunnerDeps {
   toolExecutor: ToolExecutor;
   generateId: () => string;
   addMessage: (message: Message) => void;
+  modelRouter?: ModelRouter;
+  onInstanceCreated?: (instance: DeepResearchMode) => void;
+  onInstanceCleared?: (instance: DeepResearchMode) => void;
 }
 
 /**
  * 运行深度研究模式
- * @returns DeepResearchMode instance (caller should store for cancel support)
  */
 export async function runDeepResearch(
   topic: string,
@@ -33,16 +35,20 @@ export async function runDeepResearch(
   logger.info('Topic:', topic);
   logger.info('Report style:', reportStyle);
 
-  const modelRouter = new ModelRouter();
+  const modelRouter = deps.modelRouter ?? new ModelRouter();
 
   const deepResearchMode = new DeepResearchMode({
     modelRouter,
     toolExecutor: deps.toolExecutor,
     onEvent,
   });
+  deps.onInstanceCreated?.(deepResearchMode);
 
   try {
-    const result = await deepResearchMode.run(topic, reportStyle ?? 'default');
+    const result = await deepResearchMode.run(topic, reportStyle ?? 'default', {
+      ...(modelConfig.provider ? { modelProvider: modelConfig.provider } : {}),
+      ...(modelConfig.model ? { model: modelConfig.model } : {}),
+    });
 
     if (result.success && result.report) {
       const reportMessage: Message = {
@@ -73,6 +79,7 @@ export async function runDeepResearch(
       },
     });
   } finally {
+    deps.onInstanceCleared?.(deepResearchMode);
     onEvent({ type: 'agent_complete', data: null });
   }
 }

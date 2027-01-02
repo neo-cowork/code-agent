@@ -687,6 +687,14 @@ export class AgentOrchestrator {
       toolExecutor: this.toolExecutor,
       generateId: () => this.generateId(),
       addMessage: (msg) => this.addMessage(this.applyHistoryVisibility(msg, options)),
+      onInstanceCreated: (instance) => {
+        this.deepResearchMode = instance;
+      },
+      onInstanceCleared: (instance) => {
+        if (this.deepResearchMode === instance) {
+          this.deepResearchMode = null;
+        }
+      },
     });
   }
 
