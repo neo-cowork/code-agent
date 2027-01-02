@@ -137,7 +137,16 @@ test('点会话回到聊天区，二级页让位', async ({ page, geometrySensor
   const newTaskBtn = page.getByTestId('sidebar-new-task');
   await expect(newTaskBtn).toBeVisible({ timeout: 15_000 });
   await newTaskBtn.click();
-  const activeSession = page.locator('[data-current-session-id]').first();
+  const chat = page.locator('[data-current-session-id]').first();
+  await expect(chat).toBeVisible({ timeout: 15_000 });
+
+  // A new task can be an unlisted draft. Open a listed home and remember its
+  // sidebar row before the secondary page unmounts ChatView.
+  await page.getByTestId('sidebar-capability-roster').click();
+  await page.getByTestId('roster-page').getByRole('button', { name: /万卷/ }).click();
+  await expect(chat).toHaveAttribute('data-current-session-id', /.+/);
+  const home = await chat.getAttribute('data-current-session-id');
+  const activeSession = page.getByTestId(`sidebar-session-${home}`);
   await expect(activeSession).toBeVisible({ timeout: 15_000 });
 
   await page.getByTestId('sidebar-capability-hub').click();
@@ -146,6 +155,7 @@ test('点会话回到聊天区，二级页让位', async ({ page, geometrySensor
 
   // 点的是**当前**会话（switchSession 早退分支）——照样必须回得来
   await activeSession.click();
+  await expect(chat).toHaveAttribute('data-current-session-id', home!);
   await expect(page.getByTestId('capability-hub-page')).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
 });
@@ -247,4 +257,55 @@ test('shows refresh and rollback status and lets users manage refresh from Libra
   await expect(failed).toBeVisible();
   await expect(failed.getByText(rollback)).toHaveCount(0);
   await expect(failed.getByRole('button', { name: details })).toHaveCount(0);
+});
+
+test('900px roster tabs through the lead and every expert, opens with Enter and preserves the first draft', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.goto('/');
+  await dismissFirstRunDialogs(page);
+  await page.getByTestId('titlebar-expand-sidebar').click();
+  const entry = page.getByTestId('sidebar-capability-roster');
+  const roster = page.getByTestId('roster-page');
+  const experts = roster.locator('button[data-testid^="roster-page-"]:not([data-testid="roster-page-lead"])');
+  const input = page.getByTestId('chat-composer-textarea');
+  const chat = page.locator('[data-current-session-id]');
+  await entry.click();
+  await expect(experts.nth(1)).toBeVisible();
+  const first = await experts.first().getAttribute('data-testid');
+  await experts.first().click();
+  await expect(chat).toHaveAttribute('data-current-session-id', /.+/);
+  const home = await chat.getAttribute('data-current-session-id');
+  const draft = '明天再核对会议纪要 — draft 42';
+  await input.fill(draft);
+  await expect(input).toHaveAttribute('data-plain-text', draft);
+
+  await entry.click();
+  await expect(experts.nth(1)).toBeVisible();
+  await roster.getByRole('searchbox').focus();
+  // Group toggles and chat expanders are tab stops between the person rows.
+  const people = roster.locator('button[data-testid^="roster-page-"]');
+  await expect(people.first()).toHaveAttribute('data-testid', 'roster-page-lead');
+  const count = await people.count();
+  const stops = await roster.getByRole('button').count();
+  let visited = 0;
+  for (let i = 0; i < stops && visited < count; i++) {
+    await page.keyboard.press('Tab');
+    if (await people.nth(visited).evaluate(row => row === document.activeElement)) visited++;
+  }
+  expect(visited).toBe(count);
+  await expect(experts.last()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(roster).toHaveCount(0);
+  await expect(chat).toHaveAttribute('data-current-session-id', /.+/);
+  await expect(chat).not.toHaveAttribute('data-current-session-id', home!);
+  await expect(input).toHaveAttribute('data-plain-text', '');
+  await expect(page.getByTestId('unsent-draft-put-back')).toHaveCount(0);
+
+  await entry.click();
+  await roster.getByTestId(first!).click();
+  await expect(chat).toHaveAttribute('data-current-session-id', home!);
+  const restore = page.getByTestId('unsent-draft-put-back');
+  await expect(input.and(page.locator(`[data-plain-text="${draft}"]`)).or(restore)).toBeVisible();
+  if (await restore.isVisible()) await restore.click();
+  await expect(input).toHaveAttribute('data-plain-text', draft);
 });
