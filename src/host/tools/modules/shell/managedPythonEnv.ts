@@ -10,18 +10,22 @@
 //          按需安装（K1 inflight 单飞：安装期间再次调用不再 kick）。
 // ============================================================================
 
+import { ENV_RESUME_RUNTIME_STALL_MS, ENV_RUNTIME_PROGRESS_INTERVAL_MS } from '../../../../shared/constants/envResume';
+import { installFailedError } from '../../../runtime/pythonEnv/errors';
 import type { ToolContext } from '../../../protocol/tools';
 import { ensurePythonEnv } from '../../../runtime/pythonEnv/ensure';
 import { getManagedPythonPath, getPythonEnvState } from '../../../runtime/pythonEnv/state';
 import type { PythonRuntimeError, PythonRuntimeErrorCode } from '../../../runtime/pythonEnv/types';
 
-type ManagedPythonEnvCode = 'PYTHON_RUNTIME_INSTALLING' | PythonRuntimeErrorCode;
+type ManagedPythonEnvCode = 'ABORTED' | 'PYTHON_RUNTIME_INSTALLING' | PythonRuntimeErrorCode;
 
 export interface ManagedPythonEnvBlock {
   ok: false;
   code: ManagedPythonEnvCode;
   error: string;
 }
+
+const managedReference = /\bNEO_PYTHON\b/;
 
 const FIRST_INSTALL_HINT =
   'Neo is downloading its managed Python (pandas/openpyxl/python-pptx/python-docx/pdfplumber/xlwings included); ' +
@@ -52,7 +56,7 @@ export function applyManagedPython(
     env.NEO_PYTHON = managedPath;
     return null;
   }
-  if (!/\bNEO_PYTHON\b/.test(command)) return null;
+  if (!managedReference.test(command)) return null;
 
   const state = getPythonEnvState();
   if (state.phase === 'unsupported' && state.error) {
@@ -81,4 +85,47 @@ export function applyManagedPython(
     code: 'PYTHON_RUNTIME_INSTALLING',
     error: installingMessage(state.phase === 'installing' ? state.percent : undefined),
   };
+}
+
+/** Bash waits before building its child env. Cancellation only detaches this caller. */
+export async function waitForManagedPython(
+  command: string,
+  signal: AbortSignal,
+): Promise<ManagedPythonEnvBlock | null> {
+  if (!managedReference.test(command)) return null;
+  const aborted = { ok: false, code: 'ABORTED', error: 'aborted' } as const;
+  if (signal.aborted) return aborted;
+  const state = getPythonEnvState();
+  if (state.phase === 'installed' || state.phase === 'unsupported') return null;
+
+  let percent = state.percent ?? 0;
+  let changedAt = Date.now();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const stopped = new Promise<ManagedPythonEnvBlock>((resolve) => {
+      onAbort = () => resolve(aborted);
+      signal.addEventListener('abort', onAbort, { once: true });
+      timer = setInterval(() => {
+        const current = getPythonEnvState().percent ?? 0;
+        if (current !== percent) {
+          percent = current;
+          changedAt = Date.now();
+        } else if (Date.now() - changedAt >= ENV_RESUME_RUNTIME_STALL_MS) {
+          resolve({ ok: false, code: 'PYTHON_RUNTIME_INSTALLING', error: installingMessage(percent) });
+        }
+      }, ENV_RUNTIME_PROGRESS_INTERVAL_MS);
+    });
+    const result = await Promise.race([ensurePythonEnv(), stopped]);
+    if (signal.aborted) return aborted;
+    if (result.ok) return null;
+    if ('code' in result) return result;
+    return { ok: false, code: result.error.code, error: failedMessage(result.error) };
+  } catch {
+    const error = installFailedError(state.root);
+    return { ok: false, code: error.code, error: failedMessage(error) };
+  } finally {
+    clearInterval(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
