@@ -1,15 +1,26 @@
 /* global AbortController, URL, WebSocket, chrome, clearTimeout, console, crypto, fetch, importScripts, setTimeout */
 
 importScripts('protocol-v2.js');
+importScripts('clipper-extractor.js');
+importScripts('sidepanel-i18n.js');
 
 const RELAY_PROTOCOL = globalThis.NEO_BROWSER_RELAY_V2;
+const CLIPPER = globalThis.NEO_CLIPPER_EXTRACTOR || null;
+const SIDEPANEL_I18N = globalThis.NEO_SIDEPANEL_I18N || null;
 const PROTOCOL_VERSION = RELAY_PROTOCOL.protocolVersion;
 const DEBUGGER_PROTOCOL_VERSION = '1.3';
 const STORAGE_KEYS = Object.freeze({
   extensionInstanceId: 'browserRelayExtensionInstanceIdV2',
   leases: 'browserRelayLeasesV2',
   pendingLease: 'browserRelayPendingLeaseV2',
+  pendingSidePanelPrompt: 'pendingSidePanelPromptV1',
 });
+const CONTEXT_MENU_IDS = Object.freeze({
+  askSelection: 'neo-ask-about-selection',
+  clipPage: 'neo-clip-page',
+});
+const capturedUrls = new Set();
+const inFlightClips = new Set();
 
 const CAPABILITIES = RELAY_PROTOCOL.capabilities;
 const ACTION_METHODS = RELAY_PROTOCOL.actionMethods;
@@ -115,6 +126,8 @@ async function init() {
   await loadConfig();
   connect();
   setupAlarms();
+  setupContextMenus();
+  setupTabOverlayListeners();
 }
 
 async function restoreProtocolState() {
@@ -938,6 +951,7 @@ function markLeaseDocumentOutOfScope(lease) {
   dialogsByLease.delete(lease.leaseId);
   advanceDocumentRevision(lease);
   abortLeaseOperationsForOriginMismatch(lease);
+  void syncTakeoverOverlay(lease.nativeTabId, 'hide', lease);
 }
 
 function abortLeaseOperationsForOriginMismatch(lease) {
@@ -1147,10 +1161,11 @@ async function capturePageContent(lease, signal) {
     { nodeId: documentResult.root.nodeId },
   );
   throwIfAborted(signal);
-  const output = typeof outer?.outerHTML === 'string'
+  const rawOutput = typeof outer?.outerHTML === 'string'
     ? outer.outerHTML.slice(0, 1_000_000)
     : '';
-  return { output, tabRef: lease.tabRef, truncated: output.length >= 1_000_000 };
+  const output = stripOverlayHtml(rawOutput);
+  return { output, tabRef: lease.tabRef, truncated: rawOutput.length >= 1_000_000 };
 }
 
 async function captureDomSnapshot(lease, params, signal) {
@@ -1168,7 +1183,7 @@ async function captureDomSnapshot(lease, params, signal) {
   const elements = await captureInteractiveElements(lease, signal);
   return {
     tabRef: lease.tabRef,
-    snapshot: stripNativeTargetIdentifiers(result || {}),
+    snapshot: stripOverlayDomSnapshot(stripNativeTargetIdentifiers(result || {})),
     elements,
   };
 }
@@ -1181,8 +1196,10 @@ async function captureAccessibilitySnapshot(lease, _params, signal) {
     {},
   );
   throwIfAborted(signal);
-  const elements = await interactiveElementsFromAxTree(lease, result?.nodes || [], signal);
-  return { tabRef: lease.tabRef, tree: stripNativeTargetIdentifiers(result || {}), elements };
+  const filteredNodes = stripOverlayAxNodes(result?.nodes || []);
+  const elements = await interactiveElementsFromAxTree(lease, filteredNodes, signal);
+  const filteredTree = stripNativeTargetIdentifiers({ ...(result || {}), nodes: filteredNodes });
+  return { tabRef: lease.tabRef, tree: filteredTree, elements };
 }
 
 async function captureInteractiveElements(lease, signal) {
@@ -1191,7 +1208,7 @@ async function captureInteractiveElements(lease, signal) {
     'Accessibility.getFullAXTree',
     {},
   );
-  return interactiveElementsFromAxTree(lease, result?.nodes || [], signal);
+  return interactiveElementsFromAxTree(lease, stripOverlayAxNodes(result?.nodes || []), signal);
 }
 
 async function interactiveElementsFromAxTree(lease, nodes, signal) {
@@ -2110,6 +2127,7 @@ async function approveTabLease(allowFocus) {
     documentInScopeByLease.set(lease.leaseId, true);
     pendingLeaseRequest = null;
     await persistProtocolState();
+    void syncTakeoverOverlay(lease.nativeTabId, 'show', lease);
     send({
       type: 'lease.approved',
       protocolVersion: PROTOCOL_VERSION,
@@ -2240,6 +2258,7 @@ async function performLeaseReturn(lease, reason, options) {
     : Date.now() + 2_000;
   lease.state = 'returning';
   abortLeaseOperationsForReturn(lease.leaseId, excludeOperationId);
+  void syncTakeoverOverlay(lease.nativeTabId, 'hide', lease);
   await persistProtocolState();
 
   await waitForLeaseOperationsToStop(
@@ -2374,6 +2393,7 @@ function markLeasesOrphaned() {
   for (const lease of leases.values()) {
     if (lease.state === 'leased') {
       lease.state = 'orphaned';
+      void syncTakeoverOverlay(lease.nativeTabId, 'hide', lease);
       changed = true;
     }
   }
@@ -2554,6 +2574,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (!lease) return;
   lease.debuggerApproved = false;
   lease.state = 'recovery_required';
+  void syncTakeoverOverlay(lease.nativeTabId, 'hide', lease);
   persistProtocolState();
   sendLeaseRecoveryRequired(lease, new RelayError(
     ERROR_CODES.TAB_UNAVAILABLE,
@@ -2589,7 +2610,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message !== 'object') return false;
   if (message.type === 'getStatus') {
     getPopupStatus().then(sendResponse).catch((error) => {
       sendResponse({ error: errorPayload(error) });
@@ -2610,6 +2632,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.type === 'returnCurrentLease') {
     returnCurrentLease().then(sendResponse).catch((error) => {
+      sendResponse({ error: errorPayload(error) });
+    });
+    return true;
+  }
+  if (message.type === 'returnLeaseById') {
+    returnLeaseById(message.leaseId, sender).then(sendResponse).catch((error) => {
+      sendResponse({ error: errorPayload(error) });
+    });
+    return true;
+  }
+  if (message.type === 'stopTakeoverFromOverlay') {
+    stopTakeoverFromOverlay(message.leaseId, sender).then(sendResponse).catch((error) => {
+      sendResponse({ error: errorPayload(error) });
+    });
+    return true;
+  }
+  if (message.type === 'getActiveTabContext') {
+    getActiveTabContext(sender).then(sendResponse).catch((error) => {
+      sendResponse({ error: errorPayload(error) });
+    });
+    return true;
+  }
+  if (message.type === 'clipCurrentTab') {
+    clipCurrentTab(message, sender).then(sendResponse).catch((error) => {
       sendResponse({ error: errorPayload(error) });
     });
     return true;
@@ -2651,11 +2697,16 @@ async function getPopupStatus() {
         expiresAtMs: pendingLeaseRequest.consentDeadlineAt,
       }
     : null;
+  const activeLeases = Array.from(leases.values())
+    .filter((lease) => lease.state !== 'returned')
+    .map((lease) => publicLeaseReference(lease));
   return {
     connectionState,
     handshakeComplete,
     port: config.port,
-    activeLeaseCount: Array.from(leases.values()).filter((lease) => lease.state !== 'returned').length,
+    activeLeaseCount: activeLeases.length,
+    activeLeases,
+    clippedCount: capturedUrls.size,
     currentTab,
     pendingLease: pending,
   };
@@ -2668,6 +2719,443 @@ async function returnCurrentLease() {
   ));
   if (!lease) throw new RelayError(ERROR_CODES.LEASE_NOT_FOUND, 'Current tab is not leased');
   return returnLease(lease, 'user_request');
+}
+
+function assertExtensionUiSender(sender) {
+  if (sender && sender.tab) {
+    throw new RelayError(ERROR_CODES.ACTION_NOT_ALLOWED, 'This action is restricted to Agent Neo extension UI pages');
+  }
+}
+
+async function returnLeaseById(leaseId, sender) {
+  assertExtensionUiSender(sender);
+  if (!isNonEmptyString(leaseId)) {
+    throw new RelayError(ERROR_CODES.INVALID_COMMAND, 'leaseId is required');
+  }
+  const lease = leases.get(leaseId);
+  if (!lease || lease.state === 'returned') {
+    throw new RelayError(ERROR_CODES.LEASE_NOT_FOUND, 'Lease does not exist');
+  }
+  return returnLease(lease, 'user_request');
+}
+
+async function stopTakeoverFromOverlay(leaseId, sender) {
+  if (!isNonEmptyString(leaseId)) {
+    throw new RelayError(ERROR_CODES.INVALID_COMMAND, 'leaseId is required');
+  }
+  const lease = leases.get(leaseId);
+  if (!lease || lease.state === 'returned') {
+    return { returned: true, alreadyReturned: true };
+  }
+  const senderTabId = sender?.tab?.id;
+  const isTopFrame = sender?.frameId === undefined || sender?.frameId === 0;
+  if (!Number.isInteger(senderTabId) || senderTabId !== lease.nativeTabId || !isTopFrame) {
+    throw new RelayError(ERROR_CODES.LEASE_OWNER_MISMATCH, 'Only the controlled tab top frame may stop its takeover overlay');
+  }
+  return returnLease(lease, 'user_request');
+}
+
+function resolveOverlayLang() {
+  const rawLang = String(globalThis.navigator?.language || '').toLowerCase();
+  return rawLang.startsWith('en') ? 'en' : 'zh';
+}
+
+function stripOverlayHtml(html) {
+  if (CLIPPER?.stripTakeoverOverlayFromHtml) {
+    return CLIPPER.stripTakeoverOverlayFromHtml(html);
+  }
+  if (typeof html !== 'string' || !html) return html;
+  if (!html.includes('neo-takeover-overlay-root') && !html.includes('data-neo-internal-overlay')) {
+    return html;
+  }
+  return html
+    .replace(/<([a-z0-9-]+)[^>]*\bid=["']neo-takeover-overlay-root["'][^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<([a-z0-9-]+)[^>]*\bdata-neo-internal-overlay=["'][^"']*["'][^>]*>[\s\S]*?<\/\1>/gi, '');
+}
+
+function stripOverlayAxNodes(nodes) {
+  if (CLIPPER?.stripTakeoverOverlayFromAxTree) {
+    return CLIPPER.stripTakeoverOverlayFromAxTree(nodes);
+  }
+  return Array.isArray(nodes) ? nodes : [];
+}
+
+function stripOverlayDomSnapshot(snapshot) {
+  if (CLIPPER?.stripTakeoverOverlayFromDomSnapshot) {
+    return CLIPPER.stripTakeoverOverlayFromDomSnapshot(snapshot);
+  }
+  return snapshot;
+}
+
+async function syncTakeoverOverlay(tabId, action, lease) {
+  if (!Number.isInteger(tabId)) return;
+  const payload = {
+    type: 'neoTakeoverOverlay',
+    action,
+    leaseId: lease?.leaseId || '',
+    origin: lease?.origin || '',
+    expiresAtMs: lease?.expiresAtMs ?? null,
+    lang: resolveOverlayLang(),
+  };
+  if (action === 'show') {
+    try {
+      if (chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          files: ['takeover-overlay.js'],
+        });
+      }
+    } catch {
+      // Restricted pages or mock test harnesses may disallow script injection.
+      return;
+    }
+  }
+  try {
+    if (chrome.tabs?.sendMessage) {
+      await chrome.tabs.sendMessage(tabId, payload);
+    }
+  } catch {
+    // Tab may have closed, navigated, or not yet mounted the overlay script.
+  }
+}
+
+function setupTabOverlayListeners() {
+  if (!chrome.tabs?.onUpdated?.addListener) return;
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo?.status !== 'complete') return;
+    const lease = Array.from(leases.values()).find((candidate) => (
+      candidate.nativeTabId === tabId && candidate.state === 'leased'
+    ));
+    if (!lease) return;
+    const tabUrl = tab?.url || '';
+    if (tabUrl && !isUrlWithinLeaseScope(tabUrl, lease)) {
+      void syncTakeoverOverlay(tabId, 'hide', lease);
+      return;
+    }
+    if (Date.now() >= lease.expiresAtMs) {
+      void syncTakeoverOverlay(tabId, 'hide', lease);
+      return;
+    }
+    void syncTakeoverOverlay(tabId, 'show', lease);
+  });
+}
+
+function contextMenuTitle(key, fallback) {
+  const lang = SIDEPANEL_I18N?.detectLanguage?.(globalThis.navigator?.language) || 'en';
+  return SIDEPANEL_I18N?.translate?.(lang, key) || fallback;
+}
+
+function registerContextMenus() {
+  if (!chrome.contextMenus?.create) return;
+  const createItems = () => {
+    try {
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.askSelection,
+        title: contextMenuTitle('contextMenuAsk', 'Ask Agent Neo about selection'),
+        contexts: ['selection'],
+      });
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.clipPage,
+        title: contextMenuTitle('contextMenuClip', 'Clip to Neo Knowledge Base'),
+        contexts: ['page', 'selection'],
+      });
+    } catch {
+      // Ignore duplicate creation errors when service worker restarts.
+    }
+  };
+  if (typeof chrome.contextMenus.removeAll === 'function') {
+    chrome.contextMenus.removeAll(createItems);
+  } else {
+    createItems();
+  }
+}
+
+function setupContextMenus() {
+  if (chrome.runtime?.onInstalled?.addListener) {
+    chrome.runtime.onInstalled.addListener(() => {
+      registerContextMenus();
+    });
+  }
+  registerContextMenus();
+  if (!chrome.contextMenus?.onClicked?.addListener) return;
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info?.menuItemId === CONTEXT_MENU_IDS.askSelection) {
+      void handleAskSelectionContextMenu(info, tab);
+    } else if (info?.menuItemId === CONTEXT_MENU_IDS.clipPage && Number.isInteger(tab?.id)) {
+      void clipTabToKnowledgeBase(tab.id, {}).catch(() => {});
+    }
+  });
+}
+
+async function handleAskSelectionContextMenu(info, tab) {
+  const handoff = {
+    type: 'selection',
+    text: String(info?.selectionText || '').trim().slice(0, 8000),
+    url: String(tab?.url || info?.pageUrl || '').trim(),
+    title: String(tab?.title || '').trim(),
+    createdAt: Date.now(),
+  };
+  try {
+    await chrome.storage.session.set({ [STORAGE_KEYS.pendingSidePanelPrompt]: handoff });
+  } catch (error) {
+    console.warn('[Agent Neo Relay] Failed to persist Side Panel selection handoff', error);
+  }
+  try {
+    if (chrome.sidePanel?.open) {
+      if (Number.isInteger(tab?.id)) {
+        await chrome.sidePanel.open({ tabId: tab.id });
+      } else if (Number.isInteger(tab?.windowId)) {
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+      }
+    }
+  } catch (error) {
+    console.warn('[Agent Neo Relay] Failed to open Side Panel from context menu', error);
+  }
+  try {
+    if (chrome.runtime?.sendMessage) {
+      await chrome.runtime.sendMessage({ type: 'sidePanelHandoffReady' });
+    }
+  } catch {
+    // Side Panel may not be mounted yet; it reads pendingSidePanelPrompt on open.
+  }
+}
+
+function isUnsupportedClipUrl(url) {
+  if (CLIPPER?.shouldSkipUrl) return CLIPPER.shouldSkipUrl(url);
+  if (!isNonEmptyString(url)) return true;
+  const lower = url.trim().toLowerCase();
+  return ['chrome://', 'chrome-extension://', 'about:', 'edge://', 'brave://', 'devtools://', 'file://', 'data:', 'blob:']
+    .some((prefix) => lower.startsWith(prefix));
+}
+
+function normalizeLocalEndpoint(rawUrl, fallbackUrl) {
+  if (CLIPPER?.normalizeLoopbackUrl) {
+    return CLIPPER.normalizeLoopbackUrl(rawUrl, fallbackUrl);
+  }
+  const candidate = isNonEmptyString(rawUrl) ? rawUrl.trim() : fallbackUrl;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost') return null;
+    const port = parsed.port ? Number(parsed.port) : 80;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return `http://${host}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+async function extractTabSnapshotById(tabId) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const overlayId = 'neo-takeover-overlay-root';
+      const overlayAttr = 'data-neo-internal-overlay';
+      const removeSelectors = [
+        `#${overlayId}`,
+        `[${overlayAttr}]`,
+        'script', 'style', 'nav', 'header', 'footer', 'iframe', 'noscript',
+        '.ad', '.ads', '.advertisement',
+        '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
+      ];
+      const mainSelectors = ['article', 'main', '[role="main"]', '.post-content', '.article-content', '.entry-content'];
+      const isOverlay = (node) => Boolean(
+        node && (node.id === overlayId || (node.getAttribute && node.getAttribute(overlayAttr))),
+      );
+      const htmlToText = (el) => {
+        if (!el || isOverlay(el)) return '';
+        let text = '';
+        for (const node of el.childNodes || []) {
+          if (node.nodeType === 3) {
+            const trimmed = String(node.textContent || '').trim();
+            if (trimmed) text += `${trimmed} `;
+          } else if (node.nodeType === 1) {
+            if (isOverlay(node)) continue;
+            const tag = String(node.tagName || '').toLowerCase();
+            if (/^h[1-6]$/.test(tag)) {
+              const heading = String(node.textContent || '').trim();
+              if (heading) text += `\n${'#'.repeat(Number(tag[1]))} ${heading}\n\n`;
+            } else if (tag === 'p') {
+              const para = String(node.textContent || '').trim();
+              if (para) text += `${para}\n\n`;
+            } else if (tag === 'li') {
+              const item = String(node.textContent || '').trim();
+              if (item) text += `- ${item}\n`;
+            } else if (tag === 'br') {
+              text += '\n';
+            } else if (tag === 'pre' || tag === 'code') {
+              const code = String(node.textContent || '').trim();
+              if (code) text += `\n\`\`\`\n${code}\n\`\`\`\n\n`;
+            } else if (tag === 'a') {
+              const href = node.getAttribute ? node.getAttribute('href') : '';
+              const linkText = String(node.textContent || '').trim();
+              text += href && linkText ? `[${linkText}](${href}) ` : `${linkText} `;
+            } else if (tag === 'img') {
+              const alt = node.getAttribute ? node.getAttribute('alt') : '';
+              if (alt) text += `[Image: ${alt}] `;
+            } else {
+              text += htmlToText(node);
+            }
+          }
+        }
+        return text.replace(/\n{3,}/g, '\n\n').trim();
+      };
+      const meta = {};
+      const readMeta = (selectors) => {
+        for (const selector of selectors) {
+          const el = document.querySelector(selector);
+          const content = el?.getAttribute?.('content');
+          if (content && content.trim()) return content.trim();
+        }
+        return '';
+      };
+      const author = readMeta(['meta[name="author"]', 'meta[property="article:author"]']);
+      if (author) meta.author = author;
+      const publishDate = readMeta(['meta[property="article:published_time"]', 'meta[name="date"]']);
+      if (publishDate) meta.publishDate = publishDate;
+      const description = readMeta(['meta[name="description"]', 'meta[property="og:description"]']);
+      if (description) meta.description = description;
+      const keywords = readMeta(['meta[name="keywords"]']);
+      if (keywords) meta.keywords = keywords;
+
+      const cloned = document.cloneNode(true);
+      for (const selector of removeSelectors) {
+        cloned.querySelectorAll(selector).forEach((el) => el.remove());
+      }
+      let mainEl = null;
+      for (const selector of mainSelectors) {
+        mainEl = cloned.querySelector(selector);
+        if (mainEl) break;
+      }
+      const content = htmlToText(mainEl || cloned.body || cloned.documentElement).slice(0, 100000);
+      const selection = String(window.getSelection?.()?.toString() || '').trim().slice(0, 8000);
+      return {
+        url: String(window.location.href || ''),
+        title: String(document.title || '').trim(),
+        content,
+        excerpt: content.slice(0, 4000),
+        selection,
+        metadata: meta,
+      };
+    },
+  });
+  return results?.[0]?.result || null;
+}
+
+async function getActiveTabContext(sender) {
+  assertExtensionUiSender(sender);
+  const tab = await getCurrentActiveTab();
+  if (isUnsupportedClipUrl(tab.url)) {
+    throw new RelayError('CLIP_UNSUPPORTED_URL', 'This page does not support context extraction');
+  }
+  let snapshot = null;
+  if (chrome.scripting?.executeScript) {
+    try {
+      snapshot = await extractTabSnapshotById(tab.id);
+    } catch {
+      snapshot = null;
+    }
+  }
+  return {
+    ok: true,
+    context: {
+      url: snapshot?.url || tab.url || '',
+      title: snapshot?.title || tab.title || '',
+      excerpt: snapshot?.excerpt || '',
+      selection: snapshot?.selection || '',
+      metadata: snapshot?.metadata || {},
+    },
+  };
+}
+
+async function loadClipperEndpoints(overrides = {}) {
+  let stored = {};
+  try {
+    stored = await chrome.storage.local.get(['neoWebServerUrl', 'neoCaptureApiUrl', 'neoWebServerToken']);
+  } catch {
+    stored = {};
+  }
+  const defaultWeb = CLIPPER?.DEFAULT_WEB_SERVER_URL || 'http://127.0.0.1:8180';
+  const defaultCapture = CLIPPER?.DEFAULT_CAPTURE_API_URL || 'http://127.0.0.1:8080';
+  const webServerUrl = normalizeLocalEndpoint(overrides.webServerUrl || stored.neoWebServerUrl, defaultWeb);
+  const captureApiUrl = normalizeLocalEndpoint(overrides.captureApiUrl || stored.neoCaptureApiUrl, defaultCapture);
+  const bearerToken = isNonEmptyString(overrides.authToken)
+    ? overrides.authToken.trim()
+    : (isNonEmptyString(stored.neoWebServerToken) ? stored.neoWebServerToken.trim() : '');
+  if (!webServerUrl && !captureApiUrl) {
+    throw new RelayError('CLIP_INVALID_ENDPOINT', 'Capture server URL must be loopback http://127.0.0.1:<port> or http://localhost:<port>');
+  }
+  return {
+    captureApiUrl: captureApiUrl || webServerUrl,
+    webServerUrl: webServerUrl || captureApiUrl,
+    bearerToken,
+  };
+}
+
+async function clipCurrentTab(message, sender) {
+  assertExtensionUiSender(sender);
+  const tab = await getCurrentActiveTab();
+  return clipTabToKnowledgeBase(tab.id, message || {}, tab.url);
+}
+
+async function clipTabToKnowledgeBase(tabId, overrides = {}, knownUrl = '') {
+  const tab = knownUrl ? { id: tabId, url: knownUrl } : await chrome.tabs.get(tabId);
+  if (isUnsupportedClipUrl(tab.url)) {
+    throw new RelayError('CLIP_UNSUPPORTED_URL', 'This page cannot be clipped to the Knowledge Base');
+  }
+  if (!chrome.scripting?.executeScript) {
+    throw new RelayError('CLIP_SCRIPTING_UNAVAILABLE', 'Page content extraction is unavailable');
+  }
+  const extraction = await extractTabSnapshotById(tabId);
+  const payload = CLIPPER?.buildCapturePayload
+    ? CLIPPER.buildCapturePayload(extraction)
+    : (extraction?.content?.trim().length >= 100
+        ? {
+            url: String(extraction.url || tab.url || '').trim(),
+            title: String(extraction.title || tab.url || '').trim(),
+            content: String(extraction.content).trim(),
+            source: 'browser_extension',
+            metadata: extraction.metadata || {},
+          }
+        : null);
+  if (!payload) {
+    throw new RelayError('CLIP_TOO_SHORT', 'Page content is too short to clip');
+  }
+  if (inFlightClips.has(payload.url)) {
+    return { ok: true, duplicate: true, clippedCount: capturedUrls.size };
+  }
+  inFlightClips.add(payload.url);
+  try {
+    const { captureApiUrl, webServerUrl, bearerToken } = await loadClipperEndpoints(overrides);
+    const endpoints = captureApiUrl === webServerUrl ? [captureApiUrl] : [captureApiUrl, webServerUrl];
+    let lastError = null;
+    for (const baseUrl of endpoints) {
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (bearerToken && baseUrl === webServerUrl) {
+          headers.Authorization = `Bearer ${bearerToken}`;
+        }
+        const response = await fetch(`${baseUrl}/api/capture`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        if (response.ok) {
+          const data = await response.json();
+          capturedUrls.add(payload.url);
+          return { ok: true, data, clippedCount: capturedUrls.size };
+        }
+        lastError = new RelayError('CLIP_HTTP_ERROR', `HTTP ${response.status}`);
+        if (response.status !== 404) break;
+      } catch (error) {
+        lastError = new RelayError('CLIP_NETWORK_ERROR', error?.message || 'Local Agent Neo server is unreachable');
+      }
+    }
+    throw lastError || new RelayError('CLIP_NETWORK_ERROR', 'Local Agent Neo server is unreachable');
+  } finally {
+    inFlightClips.delete(payload.url);
+  }
 }
 
 init();

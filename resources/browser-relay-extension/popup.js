@@ -78,4 +78,31 @@ document.getElementById('returnLease').addEventListener('click', async () => {
   setTimeout(refresh, 200);
 });
 
+document.getElementById('openSidePanel')?.addEventListener('click', async () => {
+  try {
+    if (chrome.sidePanel?.open && chrome.windows?.getCurrent) {
+      const currentWindow = await chrome.windows.getCurrent();
+      await chrome.sidePanel.open({ windowId: currentWindow.id });
+    } else if (chrome.sidePanel?.open) {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id) await chrome.sidePanel.open({ tabId: tab.id });
+    }
+  } catch (error) {
+    setText('message', error?.message || 'Side Panel is not available.');
+  }
+});
+
+document.getElementById('clipPage')?.addEventListener('click', async () => {
+  const button = document.getElementById('clipPage');
+  if (button) button.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'clipCurrentTab' });
+    if (showResult(result)) setText('message', 'Saved to Agent Neo Knowledge Base.');
+  } catch (error) {
+    setText('message', error?.message || 'Clip failed.');
+  } finally {
+    if (button) button.disabled = false;
+  }
+});
+
 refresh();
