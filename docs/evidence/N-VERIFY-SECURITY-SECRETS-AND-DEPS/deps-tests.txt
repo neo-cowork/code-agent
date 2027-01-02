@@ -144,3 +144,915 @@ stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPriva
              at least ~3.96s faster with isolate: false — reuses workers across files instead of one per file
 
 exit=0
+RUN deps 2027-01-01T06:35:52Z 95d66c0c85c34f008366e08ac6b3bfd811c20672
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/tools/modules/network/imageProcess.test.ts tests/unit/main/services/media/imageConsistency.test.ts tests/unit/voiceSpeakerEmbedding.test.ts tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts tests/unit/ipc/desktop.audioVadThrow.chain.test.ts tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/services/screenshotPrivacyRedactor.test.ts tests/unit/audioVadRuntimeShape.test.ts tests/unit/services/desktop/desktopAudioCapture.x64.test.ts tests/unit/runtime/sharpRuntime.test.ts tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-check.5N5wCLMj/tree
+
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares correct name and category 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > requires action and can fallback input_path from current image attachments 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares 4 actions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > happy path convert returns metadata 4ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resolves a relative output_path against workingDir for both write and event 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > falls back to the current image attachment when input_path is omitted 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > returns a short failure when image_process has no input image 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > compress action with quality 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resize action with dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > 请求尺寸与 fit-inside 实际尺寸不一致时 fail-loud，禁止输出成功文案 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > upscale action uses lanczos kernel 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects pre-aborted signal 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects missing input_path 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects invalid action 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects non-existent file 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects unsupported input format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects convert without format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects resize without dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > emits onProgress 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域完全相同（只改了选区）→ passed=true, maxDelta=0, changedPixels=0 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域被改且超过 ε → passed=false 且统计到越界像素 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域改动在 ε 内（如重压缩噪声）→ passed=true 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > mask 全白（整图皆编辑区）→ keepPixels=0, passed=true（无可越界区） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > compositeRegionLock — 留区贴回原图，逐像素一致 > 留区(黑)逐像素 == 原图，编辑区(白) == 模型输出 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > buildDiffOverlay — 越界像素标红作证据 > 留区越界处标红 (255,0,0)，输出 RGBA 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型守住未选区 → status=clean，finalPng 即模型输出 10ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型越界改了未选区 → status=locked，finalPng 留区逐像素回原图，产出 diffPng 5ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型返回尺寸不一致 → 自动 resize 对齐，dimensionMatched=false 仍可合成 7ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > clean 路径输出始终是合法 PNG（模型返回 JPEG 也重编码） 6ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 1x1 图（最小边界）clean 路径正确 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 2x2 池化小图 locked 路径：留区逐像素回原图（多解码无别名串扰） 7ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > mask 全黑（无编辑区）+ 模型漂移 → locked 还原整张原图 6ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 可用：无论是否严格都返回 true（继续跑闸） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 非严格：返回 false（best-effort 降级，不抛错） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 严格：抛错（拒绝产出未保证产物，付费前拦截） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 非严格：静默返回（调用方降级写模型原图） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 严格：抛错且链上 cause 0ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型缺失 → 返回 null 且 warn 出「模型未下载」，不是静默 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型在但 ONNX 运行时缺失 → 返回 null 且 warn 指明是运行时（真机首轮的形态） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 两样齐备 → 不再报缺失（正例，证明上面的 warn 不是恒发） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 状态查询如实分别报告两个前置（设置页据此决定显示下载还是不可用） 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 只在显式准备声纹时按需请求 onnxruntime-vad，缺失不阻断基础通话链 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 完整且体积+SHA256 匹配的模型文件 → modelReady: true，重复轮询命中内存缓存 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 截断文件（前半段）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 空文件（0 字节）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 同尺寸错误内容文件（篡改件）→ modelReady: false 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 随包资源回退路径同样走体积+SHA256 校验，损坏回退件不算就绪且不会被删 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > createSpeakerEmbedder 遇到损坏模型文件 → warn 写明模型文件校验失败（modelState 为 invalid，不是缺失） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > prepareVoiceprintPrerequisites 遇到损坏模型文件 → 先删除损坏件再重新下载并落盘通过校验 2ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 数据包一次到一大批时，VAD 推理也不并发 232ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 送进模型的每块前面拼着上一块的最后 64 个样本（Silero v5 16kHz 用法） 53ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 说到一半就停：这段照样存成录音交去转写，不随停止丢掉 154ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 收尾只交够最短时长的段，太短的（误触）不交 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 段落开头带上开口前 200ms 的样本，跨了好几块也不丢 5ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 长句超过 15 秒切分时，切在最安静那块的开头，不被段首补白带偏 13ms
+ ✓ tests/unit/ipc/desktop.audioVadThrow.chain.test.ts > DESKTOP startAudioCapture -> real desktopAudioCapture -> throwing VAD leaf > call 1 fails AUDIO_START_FAILED/voice_detection_missing; call 2 fails again with a fresh VAD init (>=2 loads), never already-capturing success 12ms
+stderr | tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+2027-01-01T06:35:55.875Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:35:55.875Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:35:55.876Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/src/.env
+2027-01-01T06:35:55.876Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:35:55.876Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:35:55.883Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:35:55.883Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:35:55.883Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-iBps2q/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:35:55.884Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > converts a real SVG to PNG by default 55ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns promptly when an svg tag never closes 8ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > counts only real external hrefs outside comments and data urls 47ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > ignores an SVG image pointing to a neighboring red PNG 9ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns recovery guidance and removes partial output after an injected sips failure 3ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits truncated images on every projection 12ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits corrupt images on every projection 54ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess bytes images on every projection 16ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess width images on every projection 8ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes 7ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots 4ms
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction
+2027-01-01T06:35:56.603Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 33, matchCount: 0, types: [] }
+2027-01-01T06:35:56.604Z DEBUG [LogMasker] Text masked {
+  originalLength: 33,
+  maskedLength: 33,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T06:35:56.605Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T06:35:56.605Z DEBUG [LogMasker] Text masked {
+  originalLength: 22,
+  maskedLength: 22,
+  maskCount: 0,
+  truncated: false
+}
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates
+2027-01-01T06:35:56.625Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 14, matchCount: 0, types: [] }
+2027-01-01T06:35:56.626Z DEBUG [LogMasker] Text masked {
+  originalLength: 14,
+  maskedLength: 14,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T06:35:56.626Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 24, matchCount: 0, types: [] }
+2027-01-01T06:35:56.626Z DEBUG [LogMasker] Text masked {
+  originalLength: 24,
+  maskedLength: 24,
+  maskCount: 0,
+  truncated: false
+}
+
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction 7ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > blurs only the requested screenshot region 18ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates 2ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports normalized OCR regions for local pixel redaction 9ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports full-frame blur for sensitive screenshot fallback 6ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是 class（onnxruntime-node 的真实形态）→ 认得出来 53ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是普通对象 → 同样认得出来（不为修 class 而破坏原形态） 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > darwin/x64 明确说明永久能力边界，并在采集启动前返回 32ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > 其他架构缺 runtime 时不声称等待组件准备 1ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > loads Sharp from an active managed runtime asset 7ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > reports a missing package when no managed or bundled module exists 1ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > Retina 截图按 scaleFactor 降到逻辑点空间（未超 cap 不再额外缩） 44ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 逻辑尺寸仍超 MAX_EDGE_PX 时继续等比降采样，analyzed 从输出文件回读 64ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 非 Retina（scaleFactor=1）且未超 cap → 不 resize，原图直发 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 文件完全读不出来 → 抛错（交给调用方 catch） 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 未降采样的原图超过 MAX_BYTES → 抛错带上限值，不返回任何字节 324ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 降采样后仍超 MAX_BYTES → 抛错且不留泄漏的 temp 文件 1226ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 运行时不可用 → 抛错声明图片未发送，不回退读原始字节 5ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 步骤抛错 → 错误点名 sharp 失败且图片未发送，不回退原始字节 3ms
+
+ Test Files  12 passed (12)
+      Tests  87 passed (87)
+   Start at  22:35:54
+   Duration  5.59s (transform 42%, tests 36%, import 19%, setup 2%, worker 1%)
+
+    Isolate  12 workers spawned · ~111ms startup each (spawn + environment, per file)
+             at least ~555ms faster with isolate: false — reuses workers across files instead of one per file
+
+exit=0
+RUN adjacent 2027-01-01T06:36:04Z 95d66c0c85c34f008366e08ac6b3bfd811c20672
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.excelJson.ipc.test.ts tests/unit/ipc/settings.attachmentExtract.ipc.test.ts tests/unit/ipc/sheetContextRowNumber.test.ts tests/unit/services/infra/keptPageResources.test.ts tests/unit/tools/modules/network/readXlsx.material.test.ts tests/unit/tools/modules/network/readXlsx.nsRels.test.ts tests/unit/tools/modules/network/readXlsx.test.ts tests/unit/tools/network/htmlUtils-complex.test.ts tests/unit/tools/network/htmlUtils.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-check.5N5wCLMj/tree
+
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove nav elements 8ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove footer elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove script and style tags 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove sidebar elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove ad elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove cookie notices 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize main element content 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize article element 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should fall back to body if no content area found 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert headings to markdown 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert list items to markdown 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap code blocks in markdown fences 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap inline code in backticks 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should not double-wrap code inside pre 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should extract table data 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert links to markdown 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle links without http href as plain text 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle blockquotes 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links when baseUrl is provided 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links with path 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should keep absolute links unchanged with baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should treat relative links as plain text without baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > inline text merging > should merge inline text within a paragraph 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should prefix blockquote content with > 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should handle nested blockquote content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > li nesting > should not duplicate text from nested lists 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle empty HTML 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle plain text (no HTML tags) 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should collapse excessive newlines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should return text unchanged if within limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should truncate at paragraph boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should fall back to newline boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should hard cut as last resort 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should handle exact limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include user prompt 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include raw content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should truncate very long content at 30K chars 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should not truncate content under 30K 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include maxChars instruction 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should use default maxChars of 8000 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove script tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove style tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert block elements to newlines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert br to newline 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should strip remaining HTML tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should decode HTML entities 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should collapse multiple blank lines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should handle empty input 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should extract content from a documentation page with sidebar 10ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle blog post with social widgets 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle data table extraction 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle deeply nested divs 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle nested lists 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle content in role="main" selector 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle unclosed tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle mismatched tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle HTML fragments (no body tag) 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle only text content 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle interspersed code and prose 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle mixed internal and external links 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with only single newlines (no paragraph breaks) 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle paragraph break at exactly 50% boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle single character input exceeding maxChars 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with trailing whitespace 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle nested script tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle multiple HTML entity types 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle self-closing br variants 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle heading-level block elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle deeply nested inline elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large HTML document without timeout 13ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large table without timeout 11ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > schema > has correct metadata 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects missing file_path 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects invalid format 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns PERMISSION_DENIED when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ABORTED when signal aborted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ENOENT when file missing 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects non-xlsx/xls extension 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > table format produces markdown table 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > json format returns JSON array 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > csv format returns comma-separated values 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by name 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by index 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > returns INVALID_ARGS when sheet name not found 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > defaults to first worksheet when sheet omitted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > respects max_rows 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > records data fingerprint 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > wraps ExcelJS errors as FS_ERROR 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > onProgress > emits starting progress 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表名（string）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表索引（number）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet_name（未识别参数名）被拒，不再静默回落第一个工作表 0ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:36:06.320Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:36:06.321Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:36:06.321Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/src/.env
+2027-01-01T06:36:06.321Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:36:06.322Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:36:06.322Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:36:06.322Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:36:06.322Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-ZqxgGS/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:36:06.323Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:36:06.799Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:36:06.799Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:36:07.106Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 改名为 .xlsx 的纯文本文件：extract-excel-json rejects 且 warn 记 parse failure 4ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 改名为 .xlsx 的纯文本文件：extract-excel-text rejects 且 warn 记 parse failure 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 截断的真实 xlsx 字节：extract-excel-json rejects（不再是 {sheets:[]} 空成功） 9ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 文件读不到：两个 handler 都 rejects 且 warn 记 cannot read file 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 真 .csv（Windows 上 MIME=vnd.ms-excel 也会走 excel 分支）仍被接受，不进签名闸 3ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 有效但空的工作簿仍被接受：两个 handler 照常 resolve 11ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext / python3 全部 ENOENT → read_pdf stub（工具缺失保留的既有兜底） 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 非零退出（exit 1 打不开文件）→ rejects pdf extraction failed 并 warn 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 进程级失败（signal 杀死 code=null / maxBuffer）→ 继续回落 read_pdf stub 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > python 以 exit 2 退出（PyPDF2 未安装）→ read_pdf stub 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > python 以 exit 3 退出（PyPDF2 解析失败）→ rejects pdf extraction failed 并 warn 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 正常出文本 → 照旧 resolve（含扫描页 pageCount 计数） 1ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > table 格式里「三月」标真实行号 4
+2027-01-01T06:36:07.224Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > A1 起始表的上下文文本逐字节不变 15ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > used range 从 B3 开始时，表头标真实行号 3，数据行继续标 4/5 31ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 「三月」标的是 xlsx 真实行号 4，不是压缩后的 3 5ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 空行不占篇幅，但跳号让模型看得见它存在 3ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 上下文里写明了行号怎么用，模型不用猜第一列是什么 2ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 单元格内含换行符时，后续行的行号不跟着跑偏 2ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 值里的逗号/引号仍被正确转义（转义归 XLSX，没手搓） 3ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文与预览的值语义各自稳定 > text handler 输出日期和百分比的格式化文本，普通数字不变 13ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文与预览的值语义各自稳定 > preview JSON 保持日期、百分比和普通数字的 raw 数值语义 8ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > csv 格式里「三月」标真实行号 4
+2027-01-01T06:36:07.231Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > json 格式用 __row__ 带出行号
+2027-01-01T06:36:07.236Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > 表里自带「行号」列时，真实行号不被它覆盖（json）
+2027-01-01T06:36:07.240Z INFO [DataFingerprint] [DataFingerprint] Recorded: collide.xlsx:Sheet1 (2 rows, 2 cols)
+
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > table 格式里「三月」标真实行号 4 21ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > csv 格式里「三月」标真实行号 4 6ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > json 格式用 __row__ 带出行号 5ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > 表里自带「行号」列时，真实行号不被它覆盖（json） 5ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 两个数据源与预览侧同源 > 缺少 rangeStart 时按 A1 换算，sheetCellRef 结果逐字节不变 0ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 两个数据源与预览侧同源 > 模型看到的行号 = 预览 sheetCellRef 算出的 A1 行号 3ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:36:07.706Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:36:07.707Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:36:07.707Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/src/.env
+2027-01-01T06:36:07.707Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:36:07.707Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:36:07.708Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/tree/.env
+2027-01-01T06:36:07.708Z DEBUG [ConfigService]   - /private/tmp/neo-check.5N5wCLMj/.env
+2027-01-01T06:36:07.708Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-ZqxgGS/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:36:07.709Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR
+2027-01-01T06:36:07.800Z INFO [DataFingerprint] [DataFingerprint] Recorded: ns1-rels.xlsx:Sheet1 (1 rows, 2 cols)
+[Logger] file sink → <tmp>/code-agent-vitest-run-ZqxgGS/user-config-dir/logs/code-agent-2027-01-01.log
+
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法）
+2027-01-01T06:36:07.811Z INFO [DataFingerprint] [DataFingerprint] Recorded: plain-rels.xlsx:Sheet1 (1 rows, 2 cols)
+
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR 38ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法） 8ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > isNsPrefixedRelationshipsError 只命中带前缀 Relationships 的 parseOpen 错误 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 重写 zip 内所有 .rels 部件 4ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 对无前缀文件不改写 rels 内容 4ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:36:08.112Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:36:08.112Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on overBudget without logging addresses 15ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on readFailed without logging addresses 3ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on timedOut without logging addresses 2ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:36:08.374Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 中间空行必须保留，否则后续行的 A1 引用会左移 15ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 尾部虚高的 !ref 不会灌进一堆空行，且不破坏对齐 5ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 多 sheet 时每张表都带真实表名（DocEdit 靠它定位，缺省会落到第一张表） 3ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > returns a single cell as data 3ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > renders the full width of a single row, including columns after Z 3ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > keeps an empty first cell from shifting the number into column A 3ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > stringifies numeric and missing headers in place on a multi-row sheet 2ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > preserves an empty sheet and uses the real columns on an offset headerless sheet 4ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > maps a headerless data row to the first row of the used range 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.material.test.ts > read_xlsx source artifact role > marks the workbook as material on each of four reads, leaving zero deliverable outputs 57ms
+
+ Test Files  9 passed (9)
+      Tests  137 passed (137)
+   Start at  22:36:04
+   Duration  3.72s (import 66%, transform 25%, tests 7%, setup 1%, worker 1%)
+
+     Import  1043 modules were evaluated 4512 times · 4.12s total, 66% of tracked time
+             ~1.12s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+RUN deps 2027-01-01T06:50:35Z ee5bfa518fe8bd27c87091f8fca4d6da578d466e
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/tools/modules/network/imageProcess.test.ts tests/unit/main/services/media/imageConsistency.test.ts tests/unit/voiceSpeakerEmbedding.test.ts tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts tests/unit/ipc/desktop.audioVadThrow.chain.test.ts tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/services/screenshotPrivacyRedactor.test.ts tests/unit/audioVadRuntimeShape.test.ts tests/unit/services/desktop/desktopAudioCapture.x64.test.ts tests/unit/runtime/sharpRuntime.test.ts tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-check.4jRx6QWf/tree
+
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares correct name and category 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > requires action and can fallback input_path from current image attachments 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares 4 actions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > happy path convert returns metadata 3ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resolves a relative output_path against workingDir for both write and event 2ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > falls back to the current image attachment when input_path is omitted 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > returns a short failure when image_process has no input image 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > compress action with quality 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resize action with dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > 请求尺寸与 fit-inside 实际尺寸不一致时 fail-loud，禁止输出成功文案 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > upscale action uses lanczos kernel 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects pre-aborted signal 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects missing input_path 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects invalid action 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects non-existent file 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects unsupported input format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects convert without format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects resize without dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > emits onProgress 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域完全相同（只改了选区）→ passed=true, maxDelta=0, changedPixels=0 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域被改且超过 ε → passed=false 且统计到越界像素 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域改动在 ε 内（如重压缩噪声）→ passed=true 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > mask 全白（整图皆编辑区）→ keepPixels=0, passed=true（无可越界区） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > compositeRegionLock — 留区贴回原图，逐像素一致 > 留区(黑)逐像素 == 原图，编辑区(白) == 模型输出 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > buildDiffOverlay — 越界像素标红作证据 > 留区越界处标红 (255,0,0)，输出 RGBA 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型守住未选区 → status=clean，finalPng 即模型输出 14ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型越界改了未选区 → status=locked，finalPng 留区逐像素回原图，产出 diffPng 10ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型返回尺寸不一致 → 自动 resize 对齐，dimensionMatched=false 仍可合成 10ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > clean 路径输出始终是合法 PNG（模型返回 JPEG 也重编码） 13ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 1x1 图（最小边界）clean 路径正确 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 2x2 池化小图 locked 路径：留区逐像素回原图（多解码无别名串扰） 7ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > mask 全黑（无编辑区）+ 模型漂移 → locked 还原整张原图 11ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 可用：无论是否严格都返回 true（继续跑闸） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 非严格：返回 false（best-effort 降级，不抛错） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 严格：抛错（拒绝产出未保证产物，付费前拦截） 1ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 非严格：静默返回（调用方降级写模型原图） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 严格：抛错且链上 cause 0ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型缺失 → 返回 null 且 warn 出「模型未下载」，不是静默 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型在但 ONNX 运行时缺失 → 返回 null 且 warn 指明是运行时（真机首轮的形态） 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 两样齐备 → 不再报缺失（正例，证明上面的 warn 不是恒发） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 状态查询如实分别报告两个前置（设置页据此决定显示下载还是不可用） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 只在显式准备声纹时按需请求 onnxruntime-vad，缺失不阻断基础通话链 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 完整且体积+SHA256 匹配的模型文件 → modelReady: true，重复轮询命中内存缓存 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 截断文件（前半段）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 空文件（0 字节）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 同尺寸错误内容文件（篡改件）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 随包资源回退路径同样走体积+SHA256 校验，损坏回退件不算就绪且不会被删 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > createSpeakerEmbedder 遇到损坏模型文件 → warn 写明模型文件校验失败（modelState 为 invalid，不是缺失） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > prepareVoiceprintPrerequisites 遇到损坏模型文件 → 先删除损坏件再重新下载并落盘通过校验 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 数据包一次到一大批时，VAD 推理也不并发 341ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 送进模型的每块前面拼着上一块的最后 64 个样本（Silero v5 16kHz 用法） 53ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 说到一半就停：这段照样存成录音交去转写，不随停止丢掉 207ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 收尾只交够最短时长的段，太短的（误触）不交 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 段落开头带上开口前 200ms 的样本，跨了好几块也不丢 9ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 长句超过 15 秒切分时，切在最安静那块的开头，不被段首补白带偏 34ms
+ ✓ tests/unit/ipc/desktop.audioVadThrow.chain.test.ts > DESKTOP startAudioCapture -> real desktopAudioCapture -> throwing VAD leaf > call 1 fails AUDIO_START_FAILED/voice_detection_missing; call 2 fails again with a fresh VAD init (>=2 loads), never already-capturing success 118ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > converts a real SVG to PNG by default 36ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns promptly when an svg tag never closes 19ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > counts only real external hrefs outside comments and data urls 74ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > ignores an SVG image pointing to a neighboring red PNG 20ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns recovery guidance and removes partial output after an injected sips failure 5ms
+stderr | tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+2027-01-01T06:50:40.592Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/src/.env
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:40.594Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:40.594Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-HJ5k80/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:50:40.596Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits truncated images on every projection 27ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits corrupt images on every projection 95ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess bytes images on every projection 10ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess width images on every projection 6ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes 8ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots 5ms
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction
+2027-01-01T06:50:41.620Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 33, matchCount: 0, types: [] }
+2027-01-01T06:50:41.622Z DEBUG [LogMasker] Text masked {
+  originalLength: 33,
+  maskedLength: 33,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T06:50:41.624Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T06:50:41.625Z DEBUG [LogMasker] Text masked {
+  originalLength: 22,
+  maskedLength: 22,
+  maskCount: 0,
+  truncated: false
+}
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates
+2027-01-01T06:50:41.664Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 14, matchCount: 0, types: [] }
+2027-01-01T06:50:41.664Z DEBUG [LogMasker] Text masked {
+  originalLength: 14,
+  maskedLength: 14,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T06:50:41.664Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 24, matchCount: 0, types: [] }
+2027-01-01T06:50:41.664Z DEBUG [LogMasker] Text masked {
+  originalLength: 24,
+  maskedLength: 24,
+  maskCount: 0,
+  truncated: false
+}
+
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction 10ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > blurs only the requested screenshot region 36ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates 3ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports normalized OCR regions for local pixel redaction 16ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports full-frame blur for sensitive screenshot fallback 13ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是 class（onnxruntime-node 的真实形态）→ 认得出来 19ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是普通对象 → 同样认得出来（不为修 class 而破坏原形态） 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > darwin/x64 明确说明永久能力边界，并在采集启动前返回 49ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > 其他架构缺 runtime 时不声称等待组件准备 0ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > loads Sharp from an active managed runtime asset 7ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > reports a missing package when no managed or bundled module exists 1ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > Retina 截图按 scaleFactor 降到逻辑点空间（未超 cap 不再额外缩） 42ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 逻辑尺寸仍超 MAX_EDGE_PX 时继续等比降采样，analyzed 从输出文件回读 61ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 非 Retina（scaleFactor=1）且未超 cap → 不 resize，原图直发 3ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 文件完全读不出来 → 抛错（交给调用方 catch） 1ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 未降采样的原图超过 MAX_BYTES → 抛错带上限值，不返回任何字节 174ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 降采样后仍超 MAX_BYTES → 抛错且不留泄漏的 temp 文件 1149ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 运行时不可用 → 抛错声明图片未发送，不回退读原始字节 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 步骤抛错 → 错误点名 sharp 失败且图片未发送，不回退原始字节 3ms
+
+ Test Files  12 passed (12)
+      Tests  87 passed (87)
+   Start at  22:50:37
+   Duration  7.17s (transform 51%, tests 28%, import 17%, setup 2%, worker 1%)
+
+    Isolate  12 workers spawned · ~162ms startup each (spawn + environment, per file)
+             at least ~809ms faster with isolate: false — reuses workers across files instead of one per file
+
+exit=0
+RUN adjacent 2027-01-01T06:50:50Z ee5bfa518fe8bd27c87091f8fca4d6da578d466e
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.excelJson.ipc.test.ts tests/unit/ipc/settings.attachmentExtract.ipc.test.ts tests/unit/ipc/sheetContextRowNumber.test.ts tests/unit/services/infra/keptPageResources.test.ts tests/unit/tools/modules/network/readXlsx.material.test.ts tests/unit/tools/modules/network/readXlsx.nsRels.test.ts tests/unit/tools/modules/network/readXlsx.test.ts tests/unit/tools/network/htmlUtils-complex.test.ts tests/unit/tools/network/htmlUtils.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-check.4jRx6QWf/tree
+
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove nav elements 15ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove footer elements 2ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove script and style tags 2ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove sidebar elements 2ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove ad elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove cookie notices 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize main element content 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize article element 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should fall back to body if no content area found 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert headings to markdown 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert list items to markdown 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap code blocks in markdown fences 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap inline code in backticks 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should not double-wrap code inside pre 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should extract table data 2ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert links to markdown 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle links without http href as plain text 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle blockquotes 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links when baseUrl is provided 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links with path 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should keep absolute links unchanged with baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should treat relative links as plain text without baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > inline text merging > should merge inline text within a paragraph 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should prefix blockquote content with > 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should handle nested blockquote content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > li nesting > should not duplicate text from nested lists 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle empty HTML 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle plain text (no HTML tags) 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should collapse excessive newlines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should return text unchanged if within limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should truncate at paragraph boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should fall back to newline boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should hard cut as last resort 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should handle exact limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include user prompt 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include raw content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should truncate very long content at 30K chars 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should not truncate content under 30K 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include maxChars instruction 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should use default maxChars of 8000 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove script tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove style tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert block elements to newlines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert br to newline 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should strip remaining HTML tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should decode HTML entities 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should collapse multiple blank lines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should handle empty input 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should extract content from a documentation page with sidebar 7ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle blog post with social widgets 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle data table extraction 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle deeply nested divs 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle nested lists 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle content in role="main" selector 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle unclosed tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle mismatched tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle HTML fragments (no body tag) 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle only text content 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle interspersed code and prose 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle mixed internal and external links 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with only single newlines (no paragraph breaks) 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle paragraph break at exactly 50% boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle single character input exceeding maxChars 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with trailing whitespace 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle nested script tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle multiple HTML entity types 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle self-closing br variants 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle heading-level block elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle deeply nested inline elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large HTML document without timeout 14ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large table without timeout 14ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > schema > has correct metadata 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects missing file_path 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects invalid format 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns PERMISSION_DENIED when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ABORTED when signal aborted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ENOENT when file missing 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects non-xlsx/xls extension 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > table format produces markdown table 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > json format returns JSON array 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > csv format returns comma-separated values 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by name 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by index 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > returns INVALID_ARGS when sheet name not found 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > defaults to first worksheet when sheet omitted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > respects max_rows 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > records data fingerprint 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > wraps ExcelJS errors as FS_ERROR 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > onProgress > emits starting progress 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表名（string）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表索引（number）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet_name（未识别参数名）被拒，不再静默回落第一个工作表 0ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:50:53.371Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/src/.env
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:53.372Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:53.372Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-aaxuVL/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:50:53.374Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:50:54.217Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:50:54.218Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts
+2027-01-01T06:50:55.055Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 改名为 .xlsx 的纯文本文件：extract-excel-json rejects 且 warn 记 parse failure 22ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 改名为 .xlsx 的纯文本文件：extract-excel-text rejects 且 warn 记 parse failure 14ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 截断的真实 xlsx 字节：extract-excel-json rejects（不再是 {sheets:[]} 空成功） 23ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 文件读不到：两个 handler 都 rejects 且 warn 记 cannot read file 4ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 真 .csv（Windows 上 MIME=vnd.ms-excel 也会走 excel 分支）仍被接受，不进签名闸 13ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > A1 起始表的上下文文本逐字节不变 36ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > used range 从 B3 开始时，表头标真实行号 3，数据行继续标 4/5 57ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-excel-json / extract-excel-text：损坏输入必须拒绝 > 有效但空的工作簿仍被接受：两个 handler 照常 resolve 24ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext / python3 全部 ENOENT → read_pdf stub（工具缺失保留的既有兜底） 3ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 非零退出（exit 1 打不开文件）→ rejects pdf extraction failed 并 warn 2ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 进程级失败（signal 杀死 code=null / maxBuffer）→ 继续回落 read_pdf stub 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > python 以 exit 2 退出（PyPDF2 未安装）→ read_pdf stub 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > python 以 exit 3 退出（PyPDF2 解析失败）→ rejects pdf extraction failed 并 warn 1ms
+ ✓ tests/unit/ipc/settings.attachmentExtract.ipc.test.ts > extract-pdf-text：工具拒文件 → reject；工具缺失 → read_pdf stub > pdftotext 正常出文本 → 照旧 resolve（含扫描页 pageCount 计数） 3ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > table 格式里「三月」标真实行号 4
+2027-01-01T06:50:55.266Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > csv 格式里「三月」标真实行号 4
+2027-01-01T06:50:55.274Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > json 格式用 __row__ 带出行号
+2027-01-01T06:50:55.282Z INFO [DataFingerprint] [DataFingerprint] Recorded: blank-row.xlsx:Sheet1 (2 rows, 2 cols)
+
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 「三月」标的是 xlsx 真实行号 4，不是压缩后的 3 8ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 空行不占篇幅，但跳号让模型看得见它存在 7ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 上下文里写明了行号怎么用，模型不用猜第一列是什么 4ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 单元格内含换行符时，后续行的行号不跟着跑偏 3ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文的 CSV：模型不用数行 > 值里的逗号/引号仍被正确转义（转义归 XLSX，没手搓） 4ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文与预览的值语义各自稳定 > text handler 输出日期和百分比的格式化文本，普通数字不变 20ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 附件上下文与预览的值语义各自稳定 > preview JSON 保持日期、百分比和普通数字的 raw 数值语义 11ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > table 格式里「三月」标真实行号 4 23ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > csv 格式里「三月」标真实行号 4 7ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > json 格式用 __row__ 带出行号 8ms
+stderr | tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > 表里自带「行号」列时，真实行号不被它覆盖（json）
+2027-01-01T06:50:55.314Z INFO [DataFingerprint] [DataFingerprint] Recorded: collide.xlsx:Sheet1 (2 rows, 2 cols)
+
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > read_xlsx：主动核对这条退路也带行号 > 表里自带「行号」列时，真实行号不被它覆盖（json） 37ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 两个数据源与预览侧同源 > 缺少 rangeStart 时按 A1 换算，sheetCellRef 结果逐字节不变 1ms
+ ✓ tests/unit/ipc/sheetContextRowNumber.test.ts > 两个数据源与预览侧同源 > 模型看到的行号 = 预览 sheetCellRef 算出的 A1 行号 10ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:50:56.170Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:50:56.171Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:56.172Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/src/.env
+2027-01-01T06:50:56.172Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:56.172Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:50:56.172Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/tree/.env
+2027-01-01T06:50:56.172Z DEBUG [ConfigService]   - /private/tmp/neo-check.4jRx6QWf/.env
+2027-01-01T06:50:56.172Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-aaxuVL/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:50:56.173Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR
+2027-01-01T06:50:56.812Z INFO [DataFingerprint] [DataFingerprint] Recorded: ns1-rels.xlsx:Sheet1 (1 rows, 2 cols)
+[Logger] file sink → <tmp>/code-agent-vitest-run-aaxuVL/user-config-dir/logs/code-agent-2027-01-01.log
+
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法）
+2027-01-01T06:50:56.852Z INFO [DataFingerprint] [DataFingerprint] Recorded: plain-rels.xlsx:Sheet1 (1 rows, 2 cols)
+
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR 222ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法） 27ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > isNsPrefixedRelationshipsError 只命中带前缀 Relationships 的 parseOpen 错误 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 重写 zip 内所有 .rels 部件 9ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 对无前缀文件不改写 rels 内容 8ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:50:57.111Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:50:57.111Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on overBudget without logging addresses 17ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on readFailed without logging addresses 4ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on timedOut without logging addresses 3ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:50:57.521Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 中间空行必须保留，否则后续行的 A1 引用会左移 23ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 尾部虚高的 !ref 不会灌进一堆空行，且不破坏对齐 11ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 多 sheet 时每张表都带真实表名（DocEdit 靠它定位，缺省会落到第一张表） 12ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > returns a single cell as data 5ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > renders the full width of a single row, including columns after Z 8ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > keeps an empty first cell from shifting the number into column A 3ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > stringifies numeric and missing headers in place on a multi-row sheet 10ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > preserves an empty sheet and uses the real columns on an offset headerless sheet 10ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > maps a headerless data row to the first row of the used range 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.material.test.ts > read_xlsx source artifact role > marks the workbook as material on each of four reads, leaving zero deliverable outputs 111ms
+
+ Test Files  9 passed (9)
+      Tests  137 passed (137)
+   Start at  22:50:51
+   Duration  6.44s (import 58%, transform 32%, tests 9%, setup 1%)
+
+     Import  1043 modules were evaluated 4512 times · 6.31s total, 58% of tracked time
+             ~1.71s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+R3 deps
+deps f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:21:18Z
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/runtime/sharpRuntime.test.ts tests/unit/tools/modules/network/imageProcess.test.ts tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts tests/unit/services/desktop/visionAnalysisService.prepare.test.ts tests/unit/services/screenshotPrivacyRedactor.test.ts tests/unit/main/services/media/imageConsistency.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/audioVadRuntimeShape.test.ts tests/unit/voiceSpeakerEmbedding.test.ts tests/unit/services/desktop/desktopAudioCapture.x64.test.ts tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts tests/unit/ipc/desktop.audioVadThrow.chain.test.ts
+[heavy] local vitest elapsed=0.0s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 数据包一次到一大批时，VAD 推理也不并发 265ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 送进模型的每块前面拼着上一块的最后 64 个样本（Silero v5 16kHz 用法） 55ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 说到一半就停：这段照样存成录音交去转写，不随停止丢掉 207ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 收尾只交够最短时长的段，太短的（误触）不交 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 段落开头带上开口前 200ms 的样本，跨了好几块也不丢 6ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 长句超过 15 秒切分时，切在最安静那块的开头，不被段首补白带偏 21ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits truncated images on every projection 18ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits corrupt images on every projection 106ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess bytes images on every projection 117ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess width images on every projection 33ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes 19ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots 5ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是 class（onnxruntime-node 的真实形态）→ 认得出来 1033ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是普通对象 → 同样认得出来（不为修 class 而破坏原形态） 5ms
+stderr | tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+2027-01-01T13:21:23.212Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:21:23.214Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/src/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - ~/work/wt/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T13:21:23.217Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/.env
+2027-01-01T13:21:23.217Z DEBUG [ConfigService]   - ~/work/wt/.env
+2027-01-01T13:21:23.217Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-q63Ve2/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:21:23.220Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction
+2027-01-01T13:21:23.598Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 33, matchCount: 0, types: [] }
+2027-01-01T13:21:23.600Z DEBUG [LogMasker] Text masked {
+  originalLength: 33,
+  maskedLength: 33,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T13:21:23.601Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T13:21:23.601Z DEBUG [LogMasker] Text masked {
+  originalLength: 22,
+  maskedLength: 22,
+  maskCount: 0,
+  truncated: false
+}
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates
+2027-01-01T13:21:23.641Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 14, matchCount: 0, types: [] }
+2027-01-01T13:21:23.642Z DEBUG [LogMasker] Text masked {
+  originalLength: 14,
+  maskedLength: 14,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T13:21:23.642Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 24, matchCount: 0, types: [] }
+2027-01-01T13:21:23.642Z DEBUG [LogMasker] Text masked {
+  originalLength: 24,
+  maskedLength: 24,
+  maskCount: 0,
+  truncated: false
+}
+
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction 12ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > blurs only the requested screenshot region 33ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates 4ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports normalized OCR regions for local pixel redaction 14ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports full-frame blur for sensitive screenshot fallback 11ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域完全相同（只改了选区）→ passed=true, maxDelta=0, changedPixels=0 3ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域被改且超过 ε → passed=false 且统计到越界像素 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域改动在 ε 内（如重压缩噪声）→ passed=true 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > mask 全白（整图皆编辑区）→ keepPixels=0, passed=true（无可越界区） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > compositeRegionLock — 留区贴回原图，逐像素一致 > 留区(黑)逐像素 == 原图，编辑区(白) == 模型输出 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > buildDiffOverlay — 越界像素标红作证据 > 留区越界处标红 (255,0,0)，输出 RGBA 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型守住未选区 → status=clean，finalPng 即模型输出 7ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型越界改了未选区 → status=locked，finalPng 留区逐像素回原图，产出 diffPng 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型返回尺寸不一致 → 自动 resize 对齐，dimensionMatched=false 仍可合成 10ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > clean 路径输出始终是合法 PNG（模型返回 JPEG 也重编码） 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 1x1 图（最小边界）clean 路径正确 6ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 2x2 池化小图 locked 路径：留区逐像素回原图（多解码无别名串扰） 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > mask 全黑（无编辑区）+ 模型漂移 → locked 还原整张原图 15ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 可用：无论是否严格都返回 true（继续跑闸） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 非严格：返回 false（best-effort 降级，不抛错） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 严格：抛错（拒绝产出未保证产物，付费前拦截） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 非严格：静默返回（调用方降级写模型原图） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 严格：抛错且链上 cause 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > converts a real SVG to PNG by default 11ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns promptly when an svg tag never closes 4ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > counts only real external hrefs outside comments and data urls 5ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > ignores an SVG image pointing to a neighboring red PNG 4ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns recovery guidance and removes partial output after an injected sips failure 2ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > darwin/x64 明确说明永久能力边界，并在采集启动前返回 45ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > 其他架构缺 runtime 时不声称等待组件准备 1ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > loads Sharp from an active managed runtime asset 5ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > reports a missing package when no managed or bundled module exists 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > Retina 截图按 scaleFactor 降到逻辑点空间（未超 cap 不再额外缩） 37ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型缺失 → 返回 null 且 warn 出「模型未下载」，不是静默 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型在但 ONNX 运行时缺失 → 返回 null 且 warn 指明是运行时（真机首轮的形态） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 两样齐备 → 不再报缺失（正例，证明上面的 warn 不是恒发） 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 状态查询如实分别报告两个前置（设置页据此决定显示下载还是不可用） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 只在显式准备声纹时按需请求 onnxruntime-vad，缺失不阻断基础通话链 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 完整且体积+SHA256 匹配的模型文件 → modelReady: true，重复轮询命中内存缓存 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 截断文件（前半段）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 空文件（0 字节）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 同尺寸错误内容文件（篡改件）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 随包资源回退路径同样走体积+SHA256 校验，损坏回退件不算就绪且不会被删 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > createSpeakerEmbedder 遇到损坏模型文件 → warn 写明模型文件校验失败（modelState 为 invalid，不是缺失） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > prepareVoiceprintPrerequisites 遇到损坏模型文件 → 先删除损坏件再重新下载并落盘通过校验 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 逻辑尺寸仍超 MAX_EDGE_PX 时继续等比降采样，analyzed 从输出文件回读 77ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 非 Retina（scaleFactor=1）且未超 cap → 不 resize，原图直发 6ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 文件完全读不出来 → 抛错（交给调用方 catch） 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 未降采样的原图超过 MAX_BYTES → 抛错带上限值，不返回任何字节 165ms
+ ✓ tests/unit/ipc/desktop.audioVadThrow.chain.test.ts > DESKTOP startAudioCapture -> real desktopAudioCapture -> throwing VAD leaf > call 1 fails AUDIO_START_FAILED/voice_detection_missing; call 2 fails again with a fresh VAD init (>=2 loads), never already-capturing success 54ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares correct name and category 5ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > requires action and can fallback input_path from current image attachments 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares 4 actions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > happy path convert returns metadata 9ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resolves a relative output_path against workingDir for both write and event 2ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > falls back to the current image attachment when input_path is omitted 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > returns a short failure when image_process has no input image 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > compress action with quality 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resize action with dimensions 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > 请求尺寸与 fit-inside 实际尺寸不一致时 fail-loud，禁止输出成功文案 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > upscale action uses lanczos kernel 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects pre-aborted signal 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects missing input_path 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects invalid action 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects non-existent file 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects unsupported input format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects convert without format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects resize without dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > emits onProgress 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 降采样后仍超 MAX_BYTES → 抛错且不留泄漏的 temp 文件 1300ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 运行时不可用 → 抛错声明图片未发送，不回退读原始字节 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 步骤抛错 → 错误点名 sharp 失败且图片未发送，不回退原始字节 3ms
+
+ Test Files  12 passed (12)
+      Tests  87 passed (87)
+   Start at  05:21:20
+   Duration  6.16s (tests 39%, transform 33%, import 25%, setup 2%, worker 1%)
+
+    Isolate  12 workers spawned · ~150ms startup each (spawn + environment, per file)
+             at least ~751ms faster with isolate: false — reuses workers across files instead of one per file
+
+exit=0
+R3 security and neighbours
+security f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:22:05Z
++ npx vitest run --maxWorkers=2 tests/security tests/unit/runtime/localDependencyAdapters.test.ts tests/unit/ipc/settings.excelJson.ipc.test.ts tests/unit/ipc/settings.attachmentExtract.ipc.test.ts tests/unit/ipc/sheetContextRowNumber.test.ts tests/unit/shared/sheetLocalityRoundtrip.test.ts tests/unit/tools/modules/network/readXlsx.test.ts tests/unit/tools/modules/network/excelGenerate.test.ts tests/unit/host/artifactLocatorGuard.test.ts tests/unit/testing/excel59196.test.ts
+[heavy] local vitest elapsed=195.7s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+
+ Test Files  29 passed (29)
+      Tests  754 passed (754)
+   Start at  05:25:22
+   Duration  13.98s (import 54%, tests 25%, transform 19%, setup 1%)
+
+     Import  1579 modules were evaluated 18035 times · 13.65s total, 54% of tracked time
+             ~5.70s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+R3 script tests that read the changed install files
+config-tests f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:26:49Z
+[heavy] local vitest elapsed=152.4s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+
+ Test Files  7 passed (7)
+      Tests  123 passed (123)
+   Start at  05:29:22
+   Duration  83.51s (tests 99%)
+
+exit=0

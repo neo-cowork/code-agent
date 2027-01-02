@@ -14,6 +14,7 @@ import { fileGrepTool } from '../../../packages/bridge/src/tools/fileGrep';
 import { fileWriteTool } from '../../../packages/bridge/src/tools/fileWrite';
 import { shellExecTool } from '../../../packages/bridge/src/tools/shellExec';
 import type { BridgeConfig, ToolContext } from '../../../packages/bridge/src/types';
+import { readPidFile } from '../../helpers/pidFile';
 
 function config(workspace: string): BridgeConfig {
   return {
@@ -343,14 +344,11 @@ describe('Bridge run context isolation', () => {
       (error: unknown) => error,
     );
 
-    let childPid: number | undefined;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      try {
-        childPid = Number(await fs.readFile(childPidPath, 'utf8'));
-        break;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+    let childPid: number | null = null;
+    // 子进程先建文件再写 pid：读到空内容时 Number('') 是 0，会误判成「子进程已死」。只认真 pid，次数上限不变
+    for (let attempt = 0; attempt < 100 && childPid === null; attempt += 1) {
+      childPid = readPidFile(childPidPath);
+      if (childPid === null) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(childPid).toBeTypeOf('number');
     abortController.abort();
