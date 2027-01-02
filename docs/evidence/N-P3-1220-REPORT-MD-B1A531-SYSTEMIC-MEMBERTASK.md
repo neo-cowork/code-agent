@@ -738,3 +738,177 @@ F 的 Web 与 renderer 预先构建，Playwright 复用同一构建，端口 230
    Baseline: run the ② scenario in both languages on the unmodified build, and paste the raw brief next to the visible section text.
 ② Detached helper, after the fix. Target: the helper-node source in `MemberConversationView`. Stage both files: `[MINI PENDING] fixture 季度销售.xlsx [MINI PENDING] fixture 项目周报.md`, with `workspace` set to the path printed by `[MINI PENDING] local verification start`. Send the ② prompt under Real runs. Open the detail page from the UI. The section shows the helper's name and one goal about totalling sales by region, with no tool name, absolute path or requirement list. Proof of path: the `spawn_agent` call in `run-N.sse` whose `task` contains `Read` or `ExcelAutomate`, plus the page assertion.
 ```
+
+## Rework r3 · public CI follow-up (2027-01-01)
+
+2fed1706b7335591 [①] measure · PR #5544。沿用上文 737–739、15、26–34 行原条款。启动时 fetch 的分支与本地 HEAD 均为 B = be76aa21e677949162e113c277432886bf5420d7，main = 84badde2663d7ee3c99552dff93ed02d1f251833。未合并 main。T = 0da3c041bc18ebb4a7b8acedcb30b0e120d16a21 只加测试。F = 1ea80cf5fd1d88422b6a4df979b2fbe5d8fe6238 修复展示路径。以下本地运行 ID 为 /tmp/member-ci 日志名，冒号后为原始行号，时间为 UTC。
+
+## 验收条件对照
+
+### 失败 · B 静态扫描
+
+[Swarm smoke 53216115882](https://github.com/neo-cowork/code-agent/actions/runs/53216115882/job/164795926070) 测试类型检查已通过，内部文本门要求零新增。对照 [main 同一 job](https://github.com/neo-cowork/code-agent/actions/runs/53203590004/job/164756156037) 未出现该错误。两次 CI 扫描文件总数不同。只比较同一检查。
+
+```text
+164795926070:1156 [tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+164795926070:2124 [internal-text-leak-gate] ✗ 1 un-allowlisted internal-text leak(s) detected in renderer/host-copy surfaces:
+164795926070:2125   - src/renderer/components/features/expert/MemberConversationView.tsx:570 [rule=call_id] sample="{plainNode ? receivedTask(plainNode.task, name) : receivedTask(plainTask?.title, plainTask?.title ?? '', delegatedTaskGoal(sessionMessages, plainTask?.toolCallId))}"
+164756156037:2112 [internal-text-leak-gate] ✓ scanned 1798 renderer files + 150 host-copy files; added roots: src/shared/i18n, src/shared/constants/backgroundTaskPreannounce.ts, src/host/services/sessionAutomation/sessionAutomationService.ts, src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts (63 allowlisted hit(s), 0 new leaks) + 4 legacy dynamic surfaces + 7 exits × zh/en passed.
+```
+
+### 通过 · F
+
+- [x] ④ tests/unit/shared/plainTaskGoal.test.ts:67–107 原输入与期望不变，完整文件 55/55，target:4。提取器未改。
+- [x] ⑤ tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx:83–96、115–131、133–170。全文件 50 → 52 项，target:5。新增两种语言的查找测试。前一调用要求核对库存，匹配的 call_privateLookup7F3 指向三步销售任务。两种语言均按预期显示标题和「按区域汇总销售额并指出最高的区域」或「Total sales by region and name the highest region.」，完整区域无该 ID。保留节点、存档与委派的原有回退断言。
+- [x] ⑥ 历史三路负控见 66–108 行。本轮新增原始 ID 注入负控如下。
+
+## 反向变异
+
+2027-01-01 23:36:43–23:38:52。B → F 同门 `npm run gate:internal-text-leak` 的该处新增命中 1 → 0。T → F 双语固定输入显示原始 ID 的页面 0/2 → 0/2。静态报警不能证明用户看见 ID。以 cp 备份 F 源码，临时在目标区域直接渲染 `{plainTask?.toolCallId}`，injected 命中 1，mutant 两个新用例均显示 ID，连同原委派断言共 18 项失败。用 cp 恢复并以 cmp 核对，再跑完整门和两个完整文件。动态扫描只在静态通过后运行。
+
+```text
+npm run gate:internal-text-leak
+npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+target additionally used --reporter=default --reporter=json --outputFile.json=/tmp/member-ci/results.json
+red:24 [internal-text-leak-gate] ✗ 1 un-allowlisted internal-text leak(s) detected in renderer/host-copy surfaces:
+red:25   - src/renderer/components/features/expert/MemberConversationView.tsx:570 [rule=call_id] sample="{plainNode ? receivedTask(plainNode.task, name) : receivedTask(plainTask?.title, plainTask?.title ?? '', delegatedTaskGoal(sessionMessages, plainTask?.toolCallId))}"
+red:27 exit=1
+before:5  Test Files  2 passed (2)
+before:6       Tests  107 passed (107)
+before:7    Start at  23:37:13
+before:10 exit=0
+injected:24 [internal-text-leak-gate] ✗ 1 un-allowlisted internal-text leak(s) detected in renderer/host-copy surfaces:
+injected:25   - src/renderer/components/features/expert/MemberConversationView.tsx:570 [rule=call_id] sample="{plainTask?.toolCallId}"
+injected:27 exit=1
+mutant:31 AssertionError: expected '收到的任务call_privateLookup7F3销售汇总按区域汇总销售…' not to contain 'call_privateLookup7F3'
+mutant:33 Expected: "call_privateLookup7F3"
+mutant:34 Received: "收到的任务call_privateLookup7F3销售汇总按区域汇总销售额并指出最高的区域"
+mutant:130 AssertionError: expected 'Received taskcall_privateLookup7F3Sal…' not to contain 'call_privateLookup7F3'
+mutant:132 Expected: "call_privateLookup7F3"
+mutant:133 Received: "Received taskcall_privateLookup7F3Sales summaryTotal sales by region and name the highest region."
+mutant:199  Test Files  1 failed | 1 passed (2)
+mutant:200       Tests  18 failed | 89 passed (107)
+mutant:201    Start at  23:38:02
+mutant:204 exit=1
+green:24 [internal-text-leak-gate] ✓ scanned 1797 renderer files + 148 host-copy files; added roots: src/shared/i18n, src/shared/constants/backgroundTaskPreannounce.ts, src/host/services/sessionAutomation/sessionAutomationService.ts, src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts (63 allowlisted hit(s), 0 new leaks) + 4 legacy dynamic surfaces + 7 exits × zh/en passed.
+green:25 exit=0
+target:4  ✓ tests/unit/shared/plainTaskGoal.test.ts (55 tests) 174ms
+target:5  ✓ tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx (52 tests) 1857ms
+target:7  Test Files  2 passed (2)
+target:8       Tests  107 passed (107)
+target:9    Start at  23:38:41
+target:13 exit=0
+```
+
+## 真实运行
+
+### 未运行 · G1
+
+本轮按分工未启动 Neo 模型会话。无实机 ID、原始派活、审批记录或可比页面，不能计算真实改善率。probe:1 为 MISSING，仓库根目录按规定仅探测一次。
+
+- [ ] NOT_RUN ① G1 (0/2). Build unmodified main 84badde2663d7ee3c99552dff93ed02d1f251833 after the original fix. Use the mini runner, recipes, configured dogfood model, 季度销售.xlsx and 项目周报.md with both original ② prompts. Compare raw tool-bearing spawn_agent.task with Received task in View details to establish reproduction.
+- [ ] NOT_RUN ② G1 (0/2). Repeat on delivered HEAD with the same inputs. Pair each SSE task with the visible section and screenshot. Expect the helper name and one regional sales goal without tools, absolute paths or lists.
+- [ ] NOT_RUN ③ G1 (0/2). Both files, original ③ zh/en prompts on delivered HEAD. Pair two dispatched_task rows per session with both detail pages (risk and sales goals, 0/4 inspected). Restart on the same data and expect identical text on one reopened page per language (0/2).
+- [ ] NOT_RUN ①–③ screenshot and UI naming self-check. Confirm locale, names, approvals, wording and workbench card. Keep commands, model, run IDs, raw transcripts, retries and screenshots. Mini focus on tests/unit/shared and tests/renderer/sessionTask with both affected files must pass on delivered HEAD.
+- [ ] NOT_RUN gates:fast / private-inputs / mini (probe MISSING). Full downstream verification on delivered HEAD and queue prompt gate pending.
+
+## Screenshot self-check
+
+- [ ] NOT_RUN ①–③ 待 mini。UI naming defects: 未观察真实界面，无法评价可见名称。
+
+## Siblings
+
+MemberConversationView.tsx:468 在 JSX 外查找提示。570–571 行节点仍优先读原任务，委派只接收标题和已提取的目标。存档路径 699 行未动。useRunWorkbenchModel.ts:499 按范围仅在 mini 观察。
+
+## Acceptance self-check
+
+F 本地运行，预期全部退出 0。全目录结果包含 107 项目标测试，不重复累计。CI 仅证明对应步骤，本轮因目录检查失败未推送，无 F 的远端运行 ID。
+
+### 首轮失败
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+focus:10  FAIL  tests/unit/shared/firstWakeSuggestionsFence.test.ts > firstWakeSuggestionsFence — linear parser & stripper > runs in linear time (< 10ms) on 16k spaces and 1 MiB adversarial inputs
+focus:11 AssertionError: expected 110.92672500000003 to be less than 100
+focus:12  ❯ tests/unit/shared/firstWakeSuggestionsFence.test.ts:134:22
+focus:15     134|     expect(dtOneMib).toBeLessThan(100);
+focus:24       Tests  1 failed | 1053 passed (1054)
+focus:32 exit=1
+```
+
+1 MiB 样例断言上限为 100 ms。未动测试、阈值或实现。浏览器结束后按原命令完整复跑，再串行复跑。三轮均失败，详见下方。
+
+### 公共检查
+
+```text
+node scripts/tsc-tests-ratchet.mjs
+ratchet:1 [tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+ratchet:2 [tsc-tests-ratchet] ✓ 等于基线，通过（未新增）
+ratchet:3 exit=0
+npm run typecheck
+type:3 > node node_modules/typescript7/bin/tsc --noEmit
+type:5 exit=0
+npx vitest run --maxWorkers=2 tests/renderer/components/memberConversationView.test.tsx tests/renderer/components/memberConversationView.duration.test.tsx tests/renderer/components/memberConversationView.standby.test.tsx tests/renderer/components/internalTextExitMatrix.test.tsx tests/renderer/components/teamRecordPanel.test.tsx tests/unit/services/commandCenter/relayedInputArchive.test.ts
+regression:5  Test Files  6 passed (6)
+regression:6       Tests  195 passed (195)
+regression:14 exit=0
+npx eslint src/renderer/components/features/expert/MemberConversationView.tsx tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+lint:1 exit=0
+node scripts/check-design-system.mjs
+design:65 ✓ 设计系统门通过
+design:66 exit=0
+node scripts/check-copy.mjs
+copy:7 [check-copy] ✓ 文案门通过
+copy:8 exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt:2 exit=0
+npm run build:web && npm run build:renderer
+build:9   ✓ Web Server → dist/web/webServer.bundle.cjs (15669ms)
+build:376 ✓ built in 21.49s
+build:377 exit=0
+export E2E_SKIP_BUILD=1 PLAYWRIGHT_BROWSERS_PATH=/tmp/member-r2/pw FONTCONFIG_FILE=/tmp/member-r2/fonts.conf E2E_DISABLE_VIDEO=1; npm run verify:browser-runtime && npm run test:swarm:e2e
+browser:588 Running 34 tests using 1 worker
+browser:1729   ✘   4 [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示） (57.8s)
+browser:2030   ✓   5 [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示） (retry #1) (56.9s)
+browser:3173     Expected: false
+browser:3174     Received: true
+browser:3178     > 275 |     expect(dispatch.skeletonVisible).toBe(skeletonVisible);
+browser:3199   1 flaky
+browser:3201   33 passed (16.1m)
+browser:3205 Scans: 39; rules with violations: 5; violating nodes: 503.
+browser:3216 exit=0
+```
+
+浏览器使用 F 刚完成的构建，端口 26917，沿用临时 Chromium 148 与字体，诊断提示缓存不全和 ffmpeg 缺失。34 项中 33 项首次通过，长会话滚轮测试首次骨架屏可见，内置重试通过，0 最终失败，0 跳过。axe 报告五类共 503 个节点。恢复工作台测试写出的两张图片。
+
+### 未解决的公开失败 · 2027-01-02 UTC
+
+F 无代码改动。rerun 为原命令，serial 为第二次重试，固定 CPU 4 并关闭文件并行。两次均保留 78 个完整文件，1054 项（含 107 项目标测试，较上一轮增加 2），均 1053 通过，1 失败，0 跳过。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+rerun:10  FAIL  tests/unit/shared/firstWakeSuggestionsFence.test.ts > firstWakeSuggestionsFence — linear parser & stripper > runs in linear time (< 10ms) on 16k spaces and 1 MiB adversarial inputs
+rerun:11 AssertionError: expected 293.34637900000007 to be less than 100
+rerun:12  ❯ tests/unit/shared/firstWakeSuggestionsFence.test.ts:134:22
+rerun:15     134|     expect(dtOneMib).toBeLessThan(100);
+rerun:23  Test Files  1 failed | 77 passed (78)
+rerun:24       Tests  1 failed | 1053 passed (1054)
+rerun:32 exit=1
+taskset -c 4 npx vitest run --maxWorkers=2 tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx --no-file-parallelism
+serial:10  FAIL  tests/unit/shared/firstWakeSuggestionsFence.test.ts > firstWakeSuggestionsFence — linear parser & stripper > runs in linear time (< 10ms) on 16k spaces and 1 MiB adversarial inputs
+serial:11 AssertionError: expected 202.16283299999998 to be less than 100
+serial:12  ❯ tests/unit/shared/firstWakeSuggestionsFence.test.ts:134:22
+serial:15     134|     expect(dtOneMib).toBeLessThan(100);
+serial:23  Test Files  1 failed | 77 passed (78)
+serial:24       Tests  1 failed | 1053 passed (1054)
+serial:32 exit=1
+git diff --exit-code origin/main HEAD -- tests/unit/shared/firstWakeSuggestionsFence.test.ts src/shared/utils/firstWakeSuggestionsFence.ts
+exit=0
+```
+
+compare:1 表明两个文件与 main 相同，未在 main 本地测时。复查 B 的 GitHub run 53216115882 已结束，失败 job 为 164795926070。F 没有远端 CI，未声称 main 有相同超时。重试额度用尽，按硬门保留本地提交，未推送或修改 PR。step 2 尚未交接。
+
+## 任务书缺什么、我假设了什么
+
+收到的任务在 renderer 的 MemberConversationView 渲染，故在稳定性目录外修改该组件和对应测试，回归范围见上方六个原文件。组件 784 → 785 行，测试 154 → 172 行。只将查找提前，未改工具定义、模型输入、提示、回执、存储、门禁或基线。未改范围外性能实现。
