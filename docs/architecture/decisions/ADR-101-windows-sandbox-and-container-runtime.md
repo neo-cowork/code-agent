@@ -1,9 +1,18 @@
 # ADR-101：Windows 原生沙盒、Linux 严格档对等与可选容器/MicroVM 运行时
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=B, D2=B, D3=B, D4=A, D5=B, D6=A，全按推荐）
 - 单号：`N-WIN-SANDBOX-CONTAINER-ADR`（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
-- 相关：[ADR-066](./ADR-066-egress-domain-allowlist-and-secret-sentinel.md)（出网白名单与凭据哨兵，待拍板）、[ADR-076](./ADR-076-sandbox-tool-layer.md)（文件工具层沙盒写边界，待拍板）、[ADR-081](./ADR-081-execution-environment.md)（执行环境一等对象，已接受）、[ADR-087](./ADR-087-cloud-run-ledger.md)（云端 run 账本，已接受）、ADR-095（PTC 脚本运行时生产化，Wave 1A PR #5589 草稿）
+- 相关：[ADR-066](./ADR-066-egress-domain-allowlist-and-secret-sentinel.md)（出网白名单与凭据哨兵，待拍板）、[ADR-076](./ADR-076-sandbox-tool-layer.md)（文件工具层沙盒写边界，待拍板）、[ADR-081](./ADR-081-execution-environment.md)（执行环境一等对象，已接受）、[ADR-087](./ADR-087-cloud-run-ledger.md)（云端 run 账本，已接受）、ADR-095（PTC 脚本运行时生产化，Wave 1A PR #5589 已接受）
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = B（按推荐）**：Windows Tier-1 先灰度环境变量 opt-in 跑一版，验证通过后转默认启用。
+- **D2 = B（按推荐）**：默认 Restricted Token + Job Object + 目录 ACL 写围栏，`allowNetwork=false` 或 `confined` 时升 AppContainer。
+- **D3 = B（按推荐）**：本机可选容器后端自动按优先级探测 Docker / Podman / OrbStack / Colima。
+- **D4 = A（按推荐）**：云端 Worker 强隔离底座近期落地 Docker + gVisor (`runsc`)，预留 Firecracker / Kata 接口。
+- **D5 = B（按推荐）**：macOS Seatbelt 读隔离 v2 仅对 `confined` / 无人值守档收紧，交互档维持黑名单。
+- **D6 = A（按推荐）**：PTC `processKernel.ts` 在 Windows 上须等 Windows Tier-1 探针通过后再放开 `run_script`，维持 fail-closed 红线。
 
 ---
 

@@ -1,9 +1,18 @@
 # ADR-102：一线 SaaS 连接器体系与云端事件驱动织网
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=A, D2=B, D3=A, D4=B 覆盖推荐 [一刀切强制 HMAC 验签], D5=B 覆盖推荐 [直接原生 Push：Gmail Pub/Sub + Graph Webhook], D6=B）
 - 单号：`N-CONNECTOR-EVENT-FABRIC-ADR`（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
 - 相关：[ADR-042](./ADR-042-mcp-oauth-authorization.md)（远程 MCP OAuth，已接受）、[ADR-050](./ADR-050-mcp-secret-reference.md)（`secureref:` 凭据引用，已接受）、[ADR-051](./ADR-051-capability-center-connector-user-scope.md)（连接器用户级落点，已接受）、[ADR-066](./ADR-066-egress-domain-allowlist-and-secret-sentinel.md)（出网白名单，待拍板）、[ADR-081](./ADR-081-execution-environment.md)（执行环境一等对象，已接受）、[ADR-082](./ADR-082-cloud-cron-approval.md)（云端定时审批停车，已接受）、[ADR-085](./ADR-085-cloud-connector-auth.md)（云端连接器授权）、[ADR-087](./ADR-087-cloud-run-ledger.md)（云端 run 账本，已接受）、[ADR-089](./ADR-089-web-channels-desktop-only.md)（通道账号管理边界，已接受）
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = A（按推荐）**：飞书读写 + Gmail/GDrive + Slack + Linear 先行，M365 第二批。
+- **D2 = B（按推荐）**：先支持 BYO Client ID + 官方只读审过后再放开写 scope，同步推进官方 OAuth App 审核。
+- **D3 = A（按推荐）**：云端事件触发（`trigger: 'event'`）与交互/cron 共用每用户在飞配额 2（事件优先级低于交互 `manual`）。
+- **D4 = B（覆盖推荐）**：云端 Webhook 一刀切强制 HMAC 验签，不保留历史无签名订阅兼容期。
+- **D5 = B（覆盖推荐）**：邮件类 SaaS 事件（Gmail / M365）直接采用原生 Push（Gmail Pub/Sub + Microsoft Graph Webhook Subscription），不走云端轮询过渡。
+- **D6 = B（按推荐）**：保持原只读 `lark` 不变，新增/升级写工具集需显式二次确认开启并独立记入 `readOnlyTools` 之外。
 
 ---
 

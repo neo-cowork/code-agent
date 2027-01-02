@@ -1,9 +1,18 @@
 # ADR-103：交付物全栈托管发布与可编辑音视频工作台
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=A, D2=A, D3=B 覆盖推荐 [引入 Remotion 动效渲染路线], D4=A, D5=A, D6=B 覆盖推荐 [不设 12 镜硬上限，靠总价确认]）
 - 单号：`N-DELIVERABLE-STUDIO-HOST-ADR`（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
 - 相关：ADR-012（Live Preview Vite-only MVP，已接受，见 `docs/ARCHITECTURE.md` 索引）、[ADR-039](./ADR-039-artifact-repair-no-progress-escape.md)（产物修复逃生门，已接受）、[ADR-040](./ADR-040-artifact-locator-contract.md)（Artifact Locator 契约，已接受）、[ADR-055](./ADR-055-artifact-role-axis.md)（产物角色轴，已接受）、[ADR-090](./ADR-090-env-assist.md)（环境自愈 Env Assist，已接受）、[设计模式分册](../design-mode.md)
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = A（按推荐）**：Track 1 升级现有分享服务支持多文件 bundle + 独立内容子域。
+- **D2 = A（按推荐）**：Track 2 全栈一键部署优先对接 Vercel，预留 Cloudflare Pages/Workers 接口。
+- **D3 = B（覆盖推荐）**：视频动效卡引入 Remotion 动效渲染路线（不采用 Playwright 逐帧截屏方案）。
+- **D4 = A（按推荐）**：检测系统 FFmpeg，缺失时走 Env Assist（`ADR-090`）引导或按需下载静态二进制到运行资产目录。
+- **D5 = A（按推荐）**：TTS 优先接入 DashScope CosyVoice + MiniMax Speech，并同步建 OpenAI TTS / ElevenLabs 适配器接口。
+- **D6 = B（覆盖推荐）**：成片视频不设 12 镜硬上限，依靠单次汇总总价确认门控成本。
 
 ---
 
