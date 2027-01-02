@@ -2,6 +2,7 @@
 // answers like the bridge and changes the copied file the way Excel would.
 // Nothing here starts Excel or asks the user for permission.
 import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,9 @@ import type { DesktopReplayStep, DesktopSnapshot, DesktopState, DesktopStep } fr
 import { demoReadiness, type DemoDraft, type DemoTrial } from '../../../src/shared/contract/demoDraft';
 import type { DemoRunState, DemoSkill } from '../../../src/shared/contract/demoRun';
 import { DESKTOP_REPLAY } from '../../../src/shared/constants/timeouts';
+
+// SheetJS's ESM entry reads and writes files only through an fs it is given.
+XLSX.set_fs(fs);
 
 const config = vi.hoisted(() => ({ folder: '' }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -116,7 +120,8 @@ function excel(operation: string, body: Body): Reply {
     const file = body.path as string;
     if (!trusted || automation !== 0) return { error: 'DEMO_PERMISSION' };
     if (held.size) return { error: 'DEMO_BUSY' };
-    if ([file, ...held.values()].some(open => names.has(basename(open)))) return { error: 'DEMO_NAME_TAKEN' };
+    const out = typeof body.outputName === 'string' ? [body.outputName] : [];
+    if ([file, ...out, ...held.values()].some(open => names.has(basename(open)))) return { error: 'DEMO_NAME_TAKEN' };
     if (!existsSync(file)) return { error: 'DEMO_FILE' };
     held.set(run, file);
     return { ok: true };
@@ -152,7 +157,7 @@ async function shell(route: string, body: Body): Promise<unknown> {
   if (route === 'list') return { trusted, windows };
   const current = recording;
   if (route === 'start') {
-    recording = { state: 'recording', reason: '', steps: [], recordingId: body.recordingId as string };
+    recording = { state: 'recording', reason: '', steps: [], gaps: [], recordingId: body.recordingId as string };
     return recording;
   }
   if (!current) throw new Error('DEMO_EXPIRED');
@@ -253,7 +258,7 @@ async function saveDraft(edit?: (draft: DemoDraft) => void, steps = recorded) {
   const view = await routes.desktopStart({}, { ...session, windowId }) as Exclude<DesktopState, { state: 'idle' }>;
   expect(view.state).toBe('recording');
   const key = { ...session, recordingId: view.recordingId };
-  recording = { state: 'recording', reason: '', steps, recordingId: key.recordingId };
+  recording = { state: 'recording', reason: '', steps, gaps: [], recordingId: key.recordingId };
   await routes.desktopFinish({}, key);
   const made = await routes.desktopSynthesize({}, { ...key, language: 'zh' }) as { draft: DemoDraft };
   edit?.(made.draft);
@@ -1001,4 +1006,17 @@ it.each([
     passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY',
   });
   expect(log).toEqual([]);
+});
+it('stops a manual run before opening when Excel already has the result file name open', async () => {
+  await enabled();
+  const { file, before } = await input('march.xlsx');
+  names.add(delivered);
+  expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+  const state = await finished();
+  expect(state).toMatchObject({ status: 'failed', result: { passed: false, results: [], intercepted: 0, error: 'DEMO_NAME_TAKEN' } });
+  expect(state).not.toHaveProperty('file');
+  expect(requests('open')[0]?.body).toMatchObject({ outputName: delivered });
+  expect(applied()).toEqual([]);
+  expect(await readdir(folder)).toEqual(['march.xlsx']);
+  await expectQuiet(file, before);
 });

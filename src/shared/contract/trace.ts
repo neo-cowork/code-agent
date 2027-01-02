@@ -104,6 +104,8 @@ export interface TraceTurn {
    * 对回这一轮。任务卡的「已完成 / 已结束·待核验」只认它；缺印章就不报结局。
    */
   voiceWorkOutcome?: 'done' | 'unverified' | 'failed' | 'cancelled';
+  /** True when any assistant message in the turn carried raw toolCalls (including dropped internal calls such as attempt_completion). */
+  hasRawToolCalls?: boolean;
 }
 
 export interface TraceProjection {

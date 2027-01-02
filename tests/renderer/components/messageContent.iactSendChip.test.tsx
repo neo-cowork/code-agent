@@ -10,6 +10,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FOREGROUND_NETWORK_REPLIES } from '../../../src/shared/i18n/foregroundNetworkReplies';
 
 const { MessageContent } = await import(
   '../../../src/renderer/components/features/chat/MessageBubble/MessageContent'
@@ -54,6 +55,21 @@ describe('IACT !send chip：B+A 组合', () => {
 
     fireEvent.click(chip);
     expect(received).toEqual(['验证首击删除']);
+  });
+
+  it.each(['zh', 'en'] as const)('网页读取失败的回复只有一个可点的后台选项（%s）', async (language) => {
+    const { missing, siteError, unreadable, offer } = FOREGROUND_NETWORK_REPLIES[language].unread;
+    for (const reason of [missing, siteError, unreadable]) {
+      const received = collectIactSend();
+      const { container } = await renderAssistant(`${reason}\n\n${offer}`);
+      const chips = container.querySelectorAll<HTMLElement>('[data-iact-send]');
+      expect(chips).toHaveLength(1);
+      expect(container.textContent).toContain(reason);
+      expect(container.textContent).not.toContain('!send');
+      fireEvent.click(chips[0]);
+      expect(received).toEqual([chips[0].dataset.iactSend]);
+      cleanup();
+    }
   });
 
   it('同段 2 个 !send：正文降级纯文本，段后出现选项行（2 按钮、首项品牌青、点击 detail 正确）', async () => {

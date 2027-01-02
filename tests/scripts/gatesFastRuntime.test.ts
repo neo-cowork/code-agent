@@ -128,7 +128,7 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     if (sharedDependency?.rewriteHiddenDuringRun) {
       write('scripts/check-provider-symmetry.sh', `cat > ${shellQuote(path.join(sharedNodeModules, '.package-lock.json'))} <<'EOF'\n${hiddenLockSource(tinyHiddenRewriteVersion)}EOF\necho hidden-lock-rewritten-during-run\nexit 0\n`);
     }
-    for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs']) {
+    for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs', 'ci/gitleaks-gate.mjs', 'ci/check-e2e-spec-routing.mjs']) {
       write(`scripts/${name}`, name === 'tsc-tests-ratchet.mjs' && opts.ratchet ? opts.ratchet : 'process.exit(0);\n');
     }
     // Start the short hold at the last command before src, independent of Git/npm startup.
@@ -306,10 +306,10 @@ describe('fast gate runner deferral', () => {
   }, 30000);
 
   it.each([
-    ['stderr', "console.error('Found 3 errors');", 'Found 3 errors'],
-    ['stdout', "process.stdout.write('Found 1 '); setTimeout(() => process.stdout.write('error.'), 50);", 'Found 1 error.'],
-    ['stdout', "console.log('src/a.ts(1,1): error TS2322: incompatible');", 'error TS2322'],
-  ])('⑥ src timeout after diagnostic on %s fails locally (%s)', (stream, script, diagnostic) => {
+    ['stderr error count', 'stderr', "console.error('Found 3 errors');", 'Found 3 errors'],
+    ['split stdout error count', 'stdout', "process.stdout.write('Found 1 '); setTimeout(() => process.stdout.write('error.'), 50);", 'Found 1 error.'],
+    ['stdout compiler diagnostic', 'stdout', "console.log('src/a.ts(1,1): error TS2322: incompatible');", 'error TS2322'],
+  ])('⑥ src timeout after diagnostic on %s fails locally', (_label, stream, script, diagnostic) => {
     const { result, receipt, srcGate } = runFixture(1, false, undefined, { src: script + hang, srcBudgetMs: 1500 });
     expect(stream === 'stdout' ? result.stdout : result.stderr).toContain(diagnostic);
     expect(srcGate.status).toBe('failed');

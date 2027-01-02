@@ -16,9 +16,20 @@ async function dismissProjectTrust(page: Page) {
   }
 }
 
+async function ensureVoiceLiveCapabilityInstalled(page: Page) {
+  await page.evaluate(async () => {
+    const api = (window as unknown as {
+      electronAPI?: { invoke: (channel: string, ...args: unknown[]) => Promise<unknown> };
+    }).electronAPI;
+    if (!api) throw new Error('window.electronAPI unavailable');
+    await api.invoke('capability-state:install', 'builtin.voice-live');
+  });
+}
+
 async function openVoiceModelSettings(page: Page) {
   await page.goto('/');
   await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
+  await ensureVoiceLiveCapabilityInstalled(page);
   // 真机存量会话可能先触发项目级配置的信任弹窗；本用例不消费项目配置，明确阻止即可。
   // 若不先处理，它的遮罩会盖住稍后出现的 onboarding，Playwright 会一直等点击落下。
   await dismissProjectTrust(page);
@@ -31,12 +42,12 @@ async function openVoiceModelSettings(page: Page) {
     await dismissProjectTrust(page);
     await onboarding.getByRole('button', { name: '跳过，稍后在设置里配置' }).click();
     await expect(onboarding).toBeHidden();
-  } else {
-    await page.getByRole('button', { name: '用户菜单' }).click();
-    await page.getByRole('button', { name: '设置', exact: true }).click();
   }
 
-  const settingsDialog = page.getByRole('dialog', { name: '设置' });
+  const settingsDialog = page.getByTestId('settings-panel');
+  if (!(await settingsDialog.isVisible().catch(() => false))) {
+    await page.keyboard.press('ControlOrMeta+Comma');
+  }
   await expect(settingsDialog).toBeVisible({ timeout: 10_000 });
   await settingsDialog.getByRole('button', { name: '语音模型', exact: true }).click();
   await expect(settingsDialog.getByTestId('voice-model-settings')).toBeVisible({ timeout: 10_000 });

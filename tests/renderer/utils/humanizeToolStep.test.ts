@@ -786,3 +786,67 @@ describe.each(['Read', 'Write', 'Edit'])('%s project tool rows', (tool) => {
     }
   });
 });
+
+describe('close action classification across domains', () => {
+  it.each([
+    ['pending-approval', '请求执行工具操作', 'Request to run a tool operation'],
+    ['running', '正在执行工具操作', 'Running a tool operation'],
+    ['completed', '执行了工具操作', 'Ran a tool operation'],
+    ['failed', '执行工具操作未成功', 'Could not run the tool operation'],
+  ] as const)('mcp__acme-crm__close_deal (%s) uses the operate sentence', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep('mcp__acme-crm__close_deal', {}, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('mcp__acme-crm__close_deal', {}, en, undefined, status)).toBe(expectedEn);
+  });
+
+  it.each([
+    ['pending-approval', '请求调用 github', 'Request to call github'],
+    ['running', '正在调用 github', 'Calling github'],
+    ['completed', '调用了 github', 'Called github'],
+    ['failed', '调用 github 未成功', 'Could not call github'],
+  ] as const)('mcp__github__close_issue (%s) uses the mcp operate sentence', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep('mcp__github__close_issue', {}, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('mcp__github__close_issue', {}, en, undefined, status)).toBe(expectedEn);
+  });
+
+  it.each([
+    ['pending-approval', '请求删除内容', 'Request to delete content'],
+    ['running', '正在删除内容', 'Deleting content'],
+    ['completed', '删除了内容', 'Deleted content'],
+    ['failed', '删除内容未成功', 'Could not delete content'],
+  ] as const)('mcp__acme-crm__delete_deal (%s) keeps the delete sentence', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep('mcp__acme-crm__delete_deal', {}, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('mcp__acme-crm__delete_deal', {}, en, undefined, status)).toBe(expectedEn);
+    expect(humanizeToolStep('mcp__acme-crm__close_and_delete', {}, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('mcp__acme-crm__close_and_delete', {}, en, undefined, status)).toBe(expectedEn);
+  });
+
+  it.each([
+    ['pending-approval', '请求清理浏览器数据', 'Request to clear browser data'],
+    ['running', '正在清理浏览器数据', 'Clearing browser data'],
+    ['completed', '清理了浏览器数据', 'Cleared browser data'],
+    ['failed', '清理浏览器数据未成功', 'Could not clear browser data'],
+  ] as const)('browser_action close_tab (%s) keeps its browser sentence', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep('browser_action', { action: 'close_tab' }, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('browser_action', { action: 'close_tab' }, en, undefined, status)).toBe(expectedEn);
+  });
+
+  it.each([
+    ['pending-approval', '请求清理电脑内容', 'Request to clear computer content'],
+    ['running', '正在清理电脑内容', 'Clearing computer content'],
+    ['completed', '清理了电脑内容', 'Cleared computer content'],
+    ['failed', '清理电脑内容未成功', 'Could not clear computer content'],
+  ] as const)('mcp__cua-driver__close_window (%s) keeps its computer sentence', (status, expectedZh, expectedEn) => {
+    expect(humanizeToolStep('mcp__cua-driver__close_window', {}, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('mcp__cua-driver__close_window', {}, en, undefined, status)).toBe(expectedEn);
+  });
+});
+
+it('③ distinguishes Mail hand-off from direct delivery in both languages', () => {
+  for (const t of [zh, en]) {
+    const text = humanizeToolStep('mail_send', {}, t, undefined, 'completed', undefined, {
+      resultMetadata: { sent: false, deliveryState: 'handed_off' },
+    });
+    expect(text).toContain(t === zh ? '尚未确认发出' : 'not yet confirmed as sent');
+    expect(humanizeToolStep('mail_send', {}, t)).not.toBe(text);
+  }
+});

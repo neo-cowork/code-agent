@@ -168,9 +168,9 @@ vi.mock('../../../src/renderer/stores/localBridgeStore', () => ({
 }));
 
 vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
-  useMessageActionStore: (selector?: (state: { register: (...args: unknown[]) => void; unregister: () => void }) => unknown) => selector
+  useMessageActionStore: Object.assign((selector?: (state: { register: (...args: unknown[]) => void; unregister: () => void }) => unknown) => selector
     ? selector({ register: vi.fn(), unregister: vi.fn() })
-    : { register: vi.fn(), unregister: vi.fn() },
+    : { register: vi.fn(), unregister: vi.fn() }, { getState: () => ({ settleSend: vi.fn() }) }),
 }));
 
 vi.mock('../../../src/renderer/hooks/useAgent', () => ({

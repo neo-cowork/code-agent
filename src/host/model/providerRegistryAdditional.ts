@@ -259,6 +259,22 @@ export const ADDITIONAL_PROVIDER_REGISTRY: Record<string, ProviderConfig> = {
           supportedFormats: ['png', 'jpeg', 'gif', 'webp'],
         },
       },
+      {
+        id: 'neohorse-1.6-flash',
+        name: 'NeoHorse 1.6 Flash',
+        capabilities: ['general', 'code', 'vision', 'reasoning', 'longContext'],
+        thinking: { kind: 'none' },
+        maxTokens: MODEL_MAX_OUTPUT_TOKENS['neohorse-1.6-flash'],
+        supportsTool: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        costType: 'payg',
+        visionCapabilities: {
+          supportsBase64: true,
+          supportsUrl: true,
+          supportedFormats: ['png', 'jpeg', 'gif', 'webp'],
+        },
+      },
     ],
   },
   longcat: {

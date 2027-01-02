@@ -1,3 +1,4 @@
+import { RELAY_MODEL_NAMESPACES } from './constants/relayModelNamespaces';
 import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskStrategyModelSlot } from './contract';
 import {
   DEFAULT_MODELS,
@@ -322,10 +323,9 @@ export function normalizeProviderIcon(value?: string): string | undefined {
   return result.valid ? result.normalized : undefined;
 }
 
-function looksLikeClaudeModelId(modelId?: string): boolean {
-  if (!modelId) return false;
-  const id = modelId.toLowerCase();
-  return id.startsWith('claude-') || id.startsWith('anthropic/') || id.includes('/claude-');
+function matchesLatestAlias(id: string, group: ModelProvider): boolean | undefined {
+  const namespaces: Partial<Record<ModelProvider, RegExp>> = RELAY_MODEL_NAMESPACES;
+  return id.startsWith('~') ? namespaces[group]?.test(id) : undefined;
 }
 
 const CUSTOM_PROVIDER_GROUP_PATTERNS: Array<{
@@ -357,7 +357,7 @@ function inferSingleModelProviderGroup(models: RuntimeProviderModel[]): ModelPro
 
   for (const model of models) {
     const group = inferProviderGroupFromText(model.id);
-    if (!group) return undefined;
+    if (!group || matchesLatestAlias(model.id.toLowerCase(), group) === false) return undefined;
     groups.add(group);
     if (groups.size > 1) return undefined;
   }
@@ -394,9 +394,11 @@ function resolveProviderGroup(args: {
 
 function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvider): boolean {
   const id = modelId.toLowerCase();
+  const aliasMatch = matchesLatestAlias(id, providerGroup);
+  if (aliasMatch !== undefined) return aliasMatch;
   switch (providerGroup) {
     case 'claude':
-      return looksLikeClaudeModelId(id);
+      return id.startsWith('claude-') || id.startsWith('anthropic/') || id.includes('/claude-');
     case 'openai':
       return /(^|[/\s-])gpt-[\w.-]+|(^|[/\s-])o[1345]([\s./-]|$)|openai/.test(id);
     case 'gemini':
@@ -410,7 +412,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
     case 'deepseek':
       return /deepseek/.test(id);
     case 'zhipu':
-      return /glm|zhipu/.test(id);
+      return /^~?(?:z-ai|zai-org)\//.test(id) || /glm|zhipu/.test(id);
     case 'qwen':
       return /qwen|dashscope/.test(id);
     case 'minimax':
@@ -418,7 +420,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
     case 'perplexity':
       return /sonar|perplexity/.test(id);
     case 'grok':
-      return /grok|xai/.test(id);
+      return /^~?x-ai\//.test(id) || /grok|xai/.test(id);
     case 'volcengine':
       return /doubao|volcengine/.test(id);
     default:
@@ -478,9 +480,30 @@ export function mediaTypeForGenCapability(cap: ModelCapability): 'image' | 'vide
   return null;
 }
 
-export function inferModelCapabilities(modelId: string): ModelCapability[] {
-  const id = modelId.toLowerCase();
+// A colon can delimit a vendor, a model or a routing tag. Keep every segment
+// available to the classifiers without changing the ID used for routing.
+export function modelIdClassificationParts(modelId: string): string[] {
+  return modelId.trim().toLowerCase().split(':');
+}
 
+export function inferModelCapabilities(modelId: string): ModelCapability[] {
+  const parts = modelIdClassificationParts(modelId);
+  if (parts.length === 1) return inferPartCapabilities(parts[0]);
+
+  // A tag like :code-route must not turn a generation model into a chat model.
+  const candidates = parts.map(inferPartCapabilities);
+  const generation = candidates.find(isPureGenerationModel);
+  if (generation) return generation;
+
+  // Chat features such as :vision and :thinking are additive. Take the
+  // speed tier from the model, not a subsequent route such as :fast-lane.
+  const primary = candidates.find(caps => caps.some(cap => cap !== 'general'));
+  return uniqueCapabilities(candidates.flatMap(caps =>
+    caps === primary ? caps : caps.filter(cap => cap !== 'fast'),
+  ));
+}
+
+function inferPartCapabilities(id: string): ModelCapability[] {
   // 生成能力（输出）——先判，且与 vision（输入）互斥消歧。视频/音乐与图像同样边界锚定（对称）。
   const isImageGen = /(^|[/\s-])(image|t2i|text2image|draw|paint|imagen|wanx|gpt-image|cogview|flux)([\w.]*)?([\s./-]|$)/.test(id) && !/\b(4o|vl|omni|vision)\b/.test(id);
   const isVideoGen = /(^|[/\s-])(video|t2v|i2v|sora|veo|seedance|hailuo|happyhorse|kling|pika|runway)([\s./-]|$)|wan2(\.\d+)?-(t2v|i2v)/.test(id);

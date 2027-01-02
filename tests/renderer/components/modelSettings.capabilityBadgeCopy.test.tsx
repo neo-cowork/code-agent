@@ -95,7 +95,7 @@ describe('model list capability badge copy', () => {
 describe('provider-specific model settings', () => {
   it.each([
     ['deepseek/deepseek-v4.1-flash', '384K'],
-    ['deepseek/deepseek-v4-pro', '393K'],
+    ['deepseek/deepseek-v4-pro', '384K'],
   ])('displays full catalog limits for %s', (id, output) => {
     const view = renderSection({ ...model, id }, 'openrouter');
     expect(view.getByText('1049K')).toBeTruthy();

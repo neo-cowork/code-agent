@@ -266,7 +266,7 @@ describe('incomplete delete retry in the task panel', () => {
   });
 
   it('sends one draft with the remaining names and ledger id', () => {
-    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue({ outcome: 'sent' });
     const retry = within(renderRow(task, 'en')).getByRole('button', { name: 'Retry' });
     fireEvent.click(retry);
     fireEvent.click(retry);

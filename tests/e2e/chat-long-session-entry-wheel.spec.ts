@@ -181,8 +181,9 @@ async function prepareHistory(page: Page, request: APIRequestContext, prefix: st
   const auth = await page.evaluate(() => (window as unknown as { __CODE_AGENT_TOKEN__: string }).__CODE_AGENT_TOKEN__);
   const id = await createSession(request, auth, '月度销售汇总');
   const short = await createSession(request, auth, '本月变化');
-  await seed(request, auth, id, conversation(prefix, 40, repetitions));
-  await seed(request, auth, short, conversation(prefix + '-short', 1));
+  const uniquePrefix = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  await seed(request, auth, id, conversation(uniquePrefix, 40, repetitions));
+  await seed(request, auth, short, conversation(uniquePrefix + '-short', 1));
   await ready(page);
   return { id, short };
 }

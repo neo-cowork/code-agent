@@ -34,8 +34,10 @@ import {
   classifyProviderFallbackReason,
   formatFallbackReason,
   getFallbackChainForRequest,
+  getFallbackProviderConnection,
   hasArtifactFileWriteRequiredMarker,
   isArtifactLikeRequest,
+  isFallbackTargetConfigured,
   shouldAllowArtifactFallbackAfterSelectedRetry,
   shouldKeepArtifactRequestOnSelectedProvider,
   shouldRetryArtifactNonStreaming,
@@ -415,6 +417,8 @@ export class ModelRouter {
       const fallbackHealth = getProviderHealthMonitor().getHealth(fallback.provider);
       if (fallbackHealth?.status === 'unavailable') continue;
 
+      if (!isFallbackTargetConfigured(fallback.provider)) continue;
+
       const apiKey = getConfigService().getApiKey(fallbackProvider);
       if (!apiKey) continue;
 
@@ -422,11 +426,14 @@ export class ModelRouter {
         `[ModelRouter] Artifact write-required follow-up detected; preferring ${fallback.provider}/${fallback.model} over ${config.provider}/${config.model}`
       );
 
+      const fallbackConnection = getFallbackProviderConnection(fallback.provider);
       return {
         ...config,
         provider: fallbackProvider,
         model: fallback.model,
         apiKey,
+        ...(fallbackConnection?.baseUrl ? { baseUrl: fallbackConnection.baseUrl } : {}),
+        ...(fallbackConnection?.protocol ? { protocol: fallbackConnection.protocol } : {}),
         maxTokens: resolveModelMaxOutputTokens(fallback.model, fallbackProvider),
       };
     }
@@ -800,6 +807,18 @@ export class ModelRouter {
           continue;
         }
 
+        if (!isFallbackTargetConfigured(fallback.provider)) {
+          fallbackSkipped.push(fallbackTraceStep(
+            fallback.provider,
+            fallback.model,
+            'skipped',
+            'provider_not_configured',
+            fallbackCategory,
+            `${fallback.provider} is not configured`,
+          ));
+          continue;
+        }
+
         const fallbackApiKey = getConfigService().getApiKey(fallback.provider as ModelProvider);
         if (!fallbackApiKey) {
           fallbackSkipped.push(fallbackTraceStep(
@@ -813,11 +832,14 @@ export class ModelRouter {
           continue;
         }
 
+        const fallbackConnection = getFallbackProviderConnection(fallback.provider);
         const fallbackConfig: ModelConfig = {
           ...effectiveConfig,
           provider: fallback.provider as ModelProvider,
           model: fallback.model,
           apiKey: fallbackApiKey,
+          ...(fallbackConnection?.baseUrl ? { baseUrl: fallbackConnection.baseUrl } : {}),
+          ...(fallbackConnection?.protocol ? { protocol: fallbackConnection.protocol } : {}),
           maxTokens: resolveModelMaxOutputTokens(fallback.model, fallback.provider),
         };
 

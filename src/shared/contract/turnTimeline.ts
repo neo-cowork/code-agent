@@ -188,7 +188,7 @@ export type TurnArtifactKind = 'file' | 'artifact' | 'link' | 'note';
 export type TurnArtifactOwnerKind = 'assistant' | 'tool' | 'agent';
 
 export interface TurnArtifactReceiptPresentation {
-  status: 'succeeded' | 'failed';
+  status: 'succeeded' | 'failed' | 'handed_off';
   summary: string;
   detail?: string;
   sourceTool: string;

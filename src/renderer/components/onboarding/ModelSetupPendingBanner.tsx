@@ -1,3 +1,4 @@
+import { registerTopBanner } from '../../hooks/useTopBannerClearance';
 import React, { useEffect } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { invokeDomain } from '../../services/ipcService';
@@ -32,6 +33,7 @@ export const ModelSetupPendingBanner: React.FC<{
 
   return (
     <div
+      ref={registerTopBanner}
       role="status"
       className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-zinc-300"
     >

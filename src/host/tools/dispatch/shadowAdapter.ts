@@ -290,6 +290,11 @@ export function buildCanUseToolFromLegacy(
         ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
       };
       delete permissionRequest.details.approvedBeforeRestart;
+      // 日历原值和快照标记只认宿主查出来的（子 agent 转发的 hint 已由它的执行器核过）；这里的 details 是模型参数。
+      if (!requestHint) {
+        delete permissionRequest.details.calendarApprovalOriginal;
+        delete permissionRequest.details.calendarApprovalSnapshotFields;
+      }
       const allowed = await legacyCtx.requestPermission(permissionRequest);
       const ask = legacyCtx.permissionAskResults?.get(permissionRequest);
       return allowed

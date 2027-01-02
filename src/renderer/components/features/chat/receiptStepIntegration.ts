@@ -17,6 +17,7 @@ export function integrateToolReceipts(
   const items = artifactNode?.turnTimeline?.artifactOwnership || [];
   const matchedReceiptItems = items.filter((item) => (
     item.role === 'receipt'
+    && item.receipt?.status !== 'handed_off'
     && Boolean(item.sourceNodeId)
     && groupedToolNodeIds.has(item.sourceNodeId as string)
   ));
@@ -33,6 +34,7 @@ export function integrateToolReceipts(
         ...artifactNode.turnTimeline,
         artifactOwnership: items.filter((item) => (
           item.role !== 'receipt'
+          || item.receipt?.status === 'handed_off'
           || !item.sourceNodeId
           || !matchedSourceNodeIds.has(item.sourceNodeId)
         )),

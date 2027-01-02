@@ -460,11 +460,17 @@ async function postDesktopAction<T>(action: string, payload?: Record<string, unk
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ action, payload }),
   });
-  if (!resp.ok) throw new Error(copy.requestFailed(resp.status));
+  if (!resp.ok) {
+    const err = new Error(copy.requestFailed(resp.status)) as Error & { code?: string };
+    err.code = `HTTP_${resp.status}`;
+    throw err;
+  }
   const payloadValue: unknown = await resp.json();
   const result = parseIPCResponse<T>(payloadValue);
   if (!result.success) {
-    throw new Error(result.error?.message || copy.actionFailed);
+    const err = new Error(result.error?.message || copy.actionFailed) as Error & { code?: string };
+    if (result.error?.code) err.code = result.error.code;
+    throw err;
   }
   return result.data as T;
 }

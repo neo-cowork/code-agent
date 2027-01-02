@@ -2,7 +2,10 @@
 // MailSend (native ToolModule) Tests — P0-6.3 Batch 4
 // ============================================================================
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import type {
   ToolContext,
   CanUseToolFn,
@@ -92,7 +95,7 @@ describe('mailSendModule (native)', () => {
 
     it('still sends through the Mail app when the thread headers are blank', async () => {
       execMock.mockResolvedValue({
-        data: { subject: 'Hi', to: ['a@x.com'], cc: [], bcc: [], attachments: [], sent: true },
+        data: { subject: 'Hi', to: ['a@x.com'], cc: [], bcc: [], attachments: [], sent: false, deliveryState: 'handed_off' },
       });
       const result = await run({ ...validArgs, inReplyTo: ' \n ', references: [''] });
       expect(result.ok).toBe(true);
@@ -101,6 +104,23 @@ describe('mailSendModule (native)', () => {
   });
 
   describe('validation & errors', () => {
+    it('rejects missing files and directories before calling the connector', async () => {
+      const result = await run({ ...validArgs, attachments: ['missing-a', 'src', 'missing-b'] });
+      expect(result).toMatchObject({ ok: false, code: 'MAIL_ATTACHMENT_UNAVAILABLE', error: expect.stringContaining('missing-a, src, missing-b') });
+      expect(execMock).not.toHaveBeenCalled();
+    });
+    it('keeps requested paths in the tool error but only file names on the failure card', async () => {
+      const file = join(tmpdir(), 'weekly-report-fixture', 'missing-final.md');
+      const result = await run({ ...validArgs, attachments: [file, 'also-gone.txt'] });
+      expect(result).toMatchObject({
+        ok: false, code: 'MAIL_ATTACHMENT_UNAVAILABLE',
+        error: expect.stringContaining(file), userMessage: expect.stringContaining('missing-final.md, also-gone.txt'),
+      });
+      if (!result.ok) expect(result.userMessage).not.toContain(file);
+      expect(JSON.stringify(result.meta?.artifact)).not.toContain(file);
+      expect(execMock).not.toHaveBeenCalled();
+    });
+
     it('rejects missing subject', async () => {
       const result = await run({ to: ['a@x.com'] });
       expect(result.ok).toBe(false);
@@ -240,13 +260,13 @@ describe('mailSendModule (native)', () => {
           cc: [],
           bcc: [],
           attachments: [],
-          sent: true,
+          sent: false, deliveryState: 'handed_off',
         },
       });
       const result = await run(validArgs);
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('已发送邮件：Hi');
+        expect(result.output).toContain('已交给「邮件」应用，尚未确认发出：Hi');
         expect(result.output).toContain('To: a@x.com');
         expect(result.output).not.toContain('CC:');
         expect(result.output).not.toContain('BCC:');
@@ -254,7 +274,7 @@ describe('mailSendModule (native)', () => {
         expect(result.meta).toMatchObject({
           action: 'send_message',
           connector: 'mail',
-          sent: true,
+          sent: false, deliveryState: 'handed_off',
           subject: 'Hi',
           toCount: 1,
         });
@@ -267,7 +287,7 @@ describe('mailSendModule (native)', () => {
         expect(artifact).toMatchObject({
           kind: 'text',
           role: 'receipt',
-          name: '已发送邮件：Hi',
+          name: '已交给「邮件」应用，尚未确认发出：Hi',
         });
         expect(artifact.name).not.toContain('@');
         expect(artifact.metadata?.action).toBe('send_message');
@@ -275,7 +295,7 @@ describe('mailSendModule (native)', () => {
         expect(normalized).toMatchObject({
           kind: 'text',
           role: 'receipt',
-          label: '已发送邮件：Hi',
+          label: '已交给「邮件」应用，尚未确认发出：Hi',
         });
         expect(resolveArtifactRole(normalized)).toBe('receipt');
       }
@@ -290,19 +310,25 @@ describe('mailSendModule (native)', () => {
           cc: ['c@x.com'],
           bcc: ['d@x.com'],
           attachments: ['report.pdf'],
-          sent: true,
+          sent: false, deliveryState: 'handed_off',
         },
       });
+      const workingDir = mkdtempSync(join(tmpdir(), 'mail-report-'));
+      onTestFinished(() => rmSync(workingDir, { recursive: true, force: true }));
+      writeFileSync(join(workingDir, 'report.pdf'), 'report');
       const result = await run({
         subject: 'Report',
         to: ['a@x.com', 'b@x.com'],
         cc: ['c@x.com'],
         bcc: ['d@x.com'],
         attachments: ['report.pdf'],
-      });
+      }, makeCtx({ workingDir }));
+      expect(execMock).toHaveBeenCalledWith('send_message', expect.objectContaining({
+        attachments: [join(workingDir, 'report.pdf')],
+      }));
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('已发送邮件：Report');
+        expect(result.output).toContain('已交给「邮件」应用，尚未确认发出：Report');
         expect(result.output).toContain('To: a@x.com, b@x.com');
         expect(result.output).toContain('CC: c@x.com');
         expect(result.output).toContain('BCC: d@x.com');
@@ -314,7 +340,7 @@ describe('mailSendModule (native)', () => {
   describe('onProgress', () => {
     it('emits starting progress', async () => {
       execMock.mockResolvedValue({
-        data: { subject: 'Hi', to: ['a@x.com'], cc: [], bcc: [], attachments: [], sent: true },
+        data: { subject: 'Hi', to: ['a@x.com'], cc: [], bcc: [], attachments: [], sent: false, deliveryState: 'handed_off' },
       });
       const onProgress = vi.fn();
       await run(validArgs, makeCtx(), allowAll, onProgress);

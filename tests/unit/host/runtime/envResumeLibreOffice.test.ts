@@ -12,7 +12,9 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../../src/shared/contract/envAssist';
+import { ENV_RUNTIME_PROGRESS_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 import { createLogger } from '../../../../src/host/services/infra/logger';
+import { followRuntimeInstall } from '../../../../src/host/permissions/envAssist/runtimeNotice';
 import { getLibreOfficeState } from '../../../../src/host/runtime/libreOffice/state';
 import type { EnsureLibreOfficeOptions } from '../../../../src/host/runtime/libreOffice/types';
 
@@ -102,7 +104,7 @@ import { getApplicationRunRegistry } from '../../../../src/host/app/applicationR
 import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
 import { finalizeOrParkDurableRun } from '../../../../src/host/agent/orchestrator/durableRunTerminal';
 import { buildForArch } from '../../../../src/host/runtime/libreOffice/constants';
-import { clearInflight, clearInstallPercent, forgetError } from '../../../../src/host/runtime/libreOffice/state';
+import { clearInflight, getInflight, clearInstallPercent, forgetError } from '../../../../src/host/runtime/libreOffice/state';
 import { resolveLibreOfficeRoot } from '../../../../src/host/runtime/libreOffice/layout';
 import { getProtocolRegistry } from '../../../../src/host/tools/protocolRegistry';
 import { setToolLedgerSink } from '../../../../src/host/tools/toolLedgerSink';
@@ -232,10 +234,23 @@ const settleUntil = async (predicate: () => boolean | undefined, timeoutMs = 20_
 const logsOf = (needle: string) => store.logs.filter(([text]) => text.includes(needle)).map(([text, data]) => `${text} ${JSON.stringify(data)}`);
 
 beforeEach(() => { getProtocolRegistry(); });
-afterEach(() => {
+const waitTicks = (count: number) => new Promise<void>((resolve) => setTimeout(resolve, count * ENV_RUNTIME_PROGRESS_INTERVAL_MS));
+
+afterEach(async () => {
   clearEnvResumeWaiter(runId);
   registerEnvResumeContinuer(null);
+  // Keep the install root and DB alive for the terminal tick, even for a deleted card.
+  world.hold = false;
   world.release?.();
+  await getInflight(resolveLibreOfficeRoot());
+  if (db && !db.open) {
+    // The closed-DB case has already lost its row. Drain the terminal retry
+    // through the missing-card path before another fixture takes over.
+    store.db.getMessages = () => [];
+    await settleUntil(() => logsOf('update not written').some((line) => line.includes('"phase":"resolved"')));
+  } else if (liveCards().some((card) => card.phase === 'fixing')) {
+    await waitTicks(1);
+  }
   clearInflight(resolveLibreOfficeRoot()); clearInstallPercent(resolveLibreOfficeRoot()); forgetError(resolveLibreOfficeRoot());
   build.sha256 = pinnedSha256;
   vi.unstubAllEnvs(); vi.useRealTimers();
@@ -303,6 +318,112 @@ describe('② a Bash command that needs LibreOffice parks the run and shows one 
     out('CARD_FIRST', cards()[0]);
     expect(cards()[0]).toMatchObject({ id: `${runId}|runtime_missing|libreoffice`, class: 'runtime_missing', phase: 'fixing', parkedToolCallId: toolCallId, target: { id: 'libreoffice', labelKey: 'env.target.libreoffice' } });
     expect((await registry.getDurableEnvelope(runId))?.pendingOperations?.[0]).toMatchObject({ operationId: `tool:${toolCallId}`, status: 'dispatched', sideEffect: true });
+  });
+});
+
+describe('runtime card write failures', () => {
+  const warnings = () => store.logs.filter(([, data]) => (data as { reason?: string } | null)?.reason === 'write_failed')
+    .map(([, data]) => data);
+
+  async function withUnavailableStore(run: () => Promise<void>): Promise<void> {
+    const read = store.db.getMessages;
+    store.db.getMessages = () => { throw new Error('fixture store offline'); };
+    try { await run(); } finally { store.db.getMessages = read; }
+  }
+
+  it('catches up to current progress after repeated failed writes', async () => {
+    const f = await setup();
+    await f.park();
+    clearEnvResumeWaiter(runId); // Only the ticker can repair this card.
+    const before = cards()[0]!;
+    await withUnavailableStore(async () => {
+      world.report!(Math.round(build.bytes * 0.375), build.bytes);
+      await waitTicks(1.1);
+      world.report!(Math.round(build.bytes * 0.75), build.bytes);
+      await waitTicks(1.1);
+      expect(cards()[0]).toEqual(before);
+    });
+    await vi.waitFor(() => expect(cards()[0]?.progress).toMatchObject({ percent: 70 }), { timeout: 2 * ENV_RUNTIME_PROGRESS_INTERVAL_MS });
+    expect(warnings()).toEqual([{ reason: 'write_failed', noticeId: before.id, phase: 'fixing', error: 'fixture store offline' }]);
+  });
+
+  it('retries a failed final write until the card is resolved', async () => {
+    const f = await setup();
+    await f.park();
+    clearEnvResumeWaiter(runId);
+    const before = cards()[0]!;
+    await withUnavailableStore(async () => {
+      world.hold = false;
+      world.release!();
+      await getInflight(resolveLibreOfficeRoot());
+      expect(getLibreOfficeState().phase).toBe('installed');
+      await waitTicks(2.2);
+      expect(cards()[0]).toEqual(before);
+    });
+    await vi.waitFor(() => expect(cards()[0]?.phase).toBe('resolved'), { timeout: 2 * ENV_RUNTIME_PROGRESS_INTERVAL_MS });
+    expect(warnings()).toEqual([{ reason: 'write_failed', noticeId: before.id, phase: 'resolved', error: 'fixture store offline' }]);
+  });
+
+  it('keeps a second card moving when the first card cannot be saved', async () => {
+    const f = await setup();
+    await f.park();
+    clearEnvResumeWaiter(runId);
+    const first = cards()[0]!;
+    const second = { ...first, id: 'second-card', runId: 'second-run' };
+    const row = messages().find((message) => message.id === `env-assist:${first.id}`)!;
+    upsert({ ...row, id: `env-assist:${second.id}`, metadata: { ...row.metadata, envAssist: second } });
+    followRuntimeInstall(second);
+    const save = store.db.addMessage;
+    store.db.addMessage = (_session: string, message: Message) => {
+      if (message.id === row.id) throw new Error('first card offline');
+      upsert(message);
+    };
+    try {
+      world.report!(Math.round(build.bytes * 0.75), build.bytes);
+      await settleUntil(() => cards()[1]?.progress?.percent === 70);
+      expect(cards()[0]).toEqual(first);
+      expect(warnings()).toEqual([{ reason: 'write_failed', noticeId: first.id, phase: 'fixing', error: 'first card offline' }]);
+    } finally { store.db.addMessage = save; }
+  });
+
+  it('keeps ticking when a card is followed again during a write', async () => {
+    const f = await setup();
+    await f.park();
+    clearEnvResumeWaiter(runId);
+    const save = store.db.addMessage;
+    let followed = false;
+    store.db.addMessage = (_session: string, message: Message) => {
+      upsert(message);
+      if (!followed && message.metadata?.envAssist) {
+        followed = true;
+        followRuntimeInstall(message.metadata.envAssist);
+      }
+    };
+    try {
+      world.report!(Math.round(build.bytes * 0.375), build.bytes);
+      await settleUntil(() => followed && cards()[0]?.progress?.percent === 40);
+      world.report!(Math.round(build.bytes * 0.75), build.bytes);
+      await settleUntil(() => cards()[0]?.progress?.percent === 70);
+      expect(warnings()).toEqual([]);
+    } finally { store.db.addMessage = save; }
+  });
+
+  it('logs a failed stall write once and stops following', async () => {
+    const f = await setup();
+    await warpLongTimeouts(async () => {
+      await f.park();
+      clearEnvResumeWaiter(runId);
+      const before = cards()[0]!;
+      // Let the first progress tick settle before failing just the stalled copy.
+      await settleUntil(() => cards()[0]?.progress?.percent === 18);
+      await withUnavailableStore(async () => {
+        await settleUntil(() => logCount('install made no progress') === 1);
+      });
+      expect(warnings()).toEqual([{ reason: 'write_failed', noticeId: before.id, phase: 'needs_user', error: 'fixture store offline' }]);
+      world.report!(Math.round(build.bytes * 0.75), build.bytes);
+      await waitTicks(1.2);
+      expect(cards()[0]).toMatchObject({ phase: 'fixing', progress: { percent: 18 } });
+    });
   });
 });
 
@@ -650,5 +771,54 @@ describe('⑦ a later run meets the same install while the card is still prepari
     await settleUntil(() => logsOf('update not written').length > 0);
     out('DROPPED_WRITE_LOG', logsOf('update not written')[0]);
     expect(logsOf('update not written')[0]).toContain(stale.id);
+  });
+});
+
+describe('runtime card background writes', () => {
+  const writeWarnings = () => store.logs
+    .filter(([text]) => text === 'EnvRuntimeNotice Runtime card write failed')
+    .map(([, data]) => data);
+
+  async function startDownload() {
+    const f = await setup();
+    const { ctx, engine } = makeEngine(f.execute as never);
+    Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages(), onEvent: () => undefined });
+    const call = engine.executeToolsWithHooks([{ id: 'lo-direct', name: 'Bash', arguments: { command: COMMAND } }]);
+    await settleUntil(() => cards()[0]?.phase === 'fixing' && !!world.release);
+    return { call, noticeId: cards()[0]!.id };
+  }
+
+  it('retries a failed ready card write on the next tick', async () => {
+    const { call, noticeId } = await startDownload();
+    let failures = 0;
+    store.db.getMessages = vi.fn(messages).mockImplementationOnce(() => {
+      failures++;
+      throw new Error('database is locked');
+    });
+    world.hold = false;
+    world.release!();
+    await call;
+    await settleUntil(() => cards()[0]?.phase === 'resolved', 6_000);
+    expect(failures).toBe(1);
+    const warnings = writeWarnings();
+    out('READY_WRITE', { warnings, phase: cards()[0]?.phase });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ reason: 'write_failed', noticeId, phase: 'resolved', error: 'database is locked' });
+    expect(cards()[0]).toMatchObject({ id: noticeId, phase: 'resolved' });
+  });
+
+  it('logs a leftover progress tick after the database closes', async () => {
+    const { call, noticeId } = await startDownload();
+    db.close();
+    world.report!(Math.round(build.bytes * 0.5), build.bytes);
+    await new Promise((resolve) => setTimeout(resolve, ENV_RUNTIME_PROGRESS_INTERVAL_MS + 300));
+    const warnings = writeWarnings();
+    out('CLOSED_WRITE', warnings);
+    world.hold = false;
+    world.release!();
+    await call;
+    expect(warnings).toContainEqual(expect.objectContaining({
+      reason: 'write_failed', noticeId, phase: 'fixing', error: 'The database connection is not open',
+    }));
   });
 });

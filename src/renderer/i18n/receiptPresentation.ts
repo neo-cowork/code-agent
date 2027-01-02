@@ -1,18 +1,13 @@
-import { RECOMMENDED_MCP_SERVERS } from '@shared/constants/mcpCatalog';
+import { mailHandoff } from '@shared/i18n/mailHandoff';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
-import { CATALOG_TEXT_EN } from './catalogTextEn';
 import { roleEditReceiptZh, roleEditReceiptEn } from './roleEditReceipt';
-
-/** 目录里每个连接器的界面名（id → 名称），与能力中心卡片同源。 */
-function catalogConnectorNames(language: 'zh' | 'en'): Record<string, string> {
-  return Object.fromEntries(RECOMMENDED_MCP_SERVERS.map(({ id, name, displayNameEn }) => (
-    [id, language === 'en' ? displayNameEn ?? CATALOG_TEXT_EN.get(name) ?? name : name]
-  )));
-}
 
 export const receiptPresentationZh = {
   ...roleEditReceiptZh,
   receiptPresentation: {
+    handed_off: '已交接',
+    mailHandoff: mailHandoff.zh.summary,
+    neutral: { recipientSingle: '收件人：{first}', recipientMultiple: '收件人：{first} 等 {count} 人' },
     succeeded: '成功',
     failed: '失败',
     showDetails: '展开执行详情',
@@ -27,8 +22,7 @@ export const receiptPresentationZh = {
         tmeet: '腾讯会议',
         feishu: '飞书',
       },
-      // mcp__<id>__<tool> 的连接器名直接取目录里的双语名，不用 id 拼（kdocs → 金山文档）。
-      catalogConnectors: catalogConnectorNames('zh'),
+      language: 'zh' as 'zh' | 'en',
       tools: {
         runCommand: toolUserLabel('bash', 'zh'),
         writeFile: toolUserLabel('write', 'zh'),
@@ -68,6 +62,9 @@ export const receiptPresentationZh = {
 export const receiptPresentationEn: typeof receiptPresentationZh = {
   ...roleEditReceiptEn,
   receiptPresentation: {
+    handed_off: 'Handed off',
+    mailHandoff: mailHandoff.en.summary,
+    neutral: { recipientSingle: 'Recipient: {first}', recipientMultiple: 'Recipients: {first} and others ({count} total)' },
     succeeded: 'Succeeded',
     failed: 'Failed',
     showDetails: 'Show execution details',
@@ -82,7 +79,7 @@ export const receiptPresentationEn: typeof receiptPresentationZh = {
         tmeet: 'Tencent Meeting',
         feishu: 'Feishu',
       },
-      catalogConnectors: catalogConnectorNames('en'),
+      language: 'en',
       tools: {
         runCommand: toolUserLabel('bash', 'en'),
         writeFile: toolUserLabel('write', 'en'),

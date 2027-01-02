@@ -1,3 +1,4 @@
+import { mcpDiscoverZh } from './mcpDiscoverCatalog';
 import { oauthConsentZh } from './oauthConsentText';
 import { mcpTrustSummaryZh } from './capabilitySheet';
 import { modelSwitcherCopyZh } from './modelSwitcherCopy'; import { getSettingsVocabulary } from './settingsVocabulary';
@@ -638,7 +639,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         description: '集中查看服务器可用性、工具资源数量和主操作入口。',
         serverConfig: '服务器配置',
         enabledCountSuffix: ' 已启用 · ',
-        attentionCountSuffix: ' 个需要处理',
+        attentionCount: { one: '{count} 个需要处理', other: '{count} 个需要处理' },
         noServersConfigured: '还没有配置任何 MCP 服务器',
         installing: '连接中…',
         cancelling: '取消中…',
@@ -672,8 +673,6 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           manageDescription: '添加服务器后会在这里显示连接状态、工具数量和可用操作。',
           readonlyDescription: '配置 MCP 后，这里会显示可用状态。',
         },
-        countToolSuffix: ' 工具',
-        countResourceSuffix: ' 资源',
         oauthStatusLabel: 'OAuth: ',
         oauthAuthorized: '已授权',
         oauthNotAuthorized: '未授权',
@@ -702,35 +701,10 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       oauthConsent: { ...oauthConsentZh },
       discover: {
-        chinaDirect: '国内直连',
-        officialFeatured: '官方精选',
-        requiredCredentialsPrefix: '需要: ',
-        noConfig: '免配置',
-        enable: '启用',
-        add: '添加',
-        added: '已添加',
-        runtimeBuiltin: '内置',
-        runtimeRemote: '远程',
-        expandTools: '展开工具清单',
-        collapseTools: '收起工具清单',
-        toolsCountSuffix: ' 个工具',
-        toolsVisibleAfterInstall: '安装后可见',
-        browseTitle: '按用途浏览',
-        browseDescription: '热门 MCP 连接，按要连的能力分类。点「添加」会打开预填好目录配置的确认面板，凭证类条目在面板里补齐密钥。',
+        ...mcpDiscoverZh,
         grid: {
-          viewDetails: '查看详情',
-          notConnected: '未连接 · 点开查看连接方式',
-          connectionSetup: '连接方式',
+          ...mcpDiscoverZh.grid,
           secretInNextStep: '下一步会打开安全配置面板，密钥使用密码型输入并保存到本机安全存储。',
-          addDesktopOnly: '请在桌面版里添加，这里只能查看',
-          enableDesktopOnly: '请在桌面版里启用，这里只能查看',
-          addRequiresAdmin: '需要管理员权限才能添加',
-          browserSignIn: '浏览器授权登录',
-          tryIt: '试试这样用',
-          examples: [
-            '用 {name} 帮我处理当前任务需要的外部数据，并把关键结果列出来。',
-            '先检查 {name} 能提供哪些能力，再用最合适的一项完成这件事。',
-          ],
         },
       },
       editor: {

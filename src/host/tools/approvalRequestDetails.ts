@@ -16,6 +16,7 @@ import { resolveFileTargetKind } from '../permissions/fileTargetKind';
 import { computeDeleteImpact } from './deleteImpact';
 import { getSandboxManager } from '../sandbox';
 import { computeLedgerArgsSurvival } from '../agent/parkedApprovalSurvival';
+import { getConfirmationGate } from '../agent/confirmationGate';
 import {
   resolveOsSandboxDecision,
   type OsSandboxPermissionMode,
@@ -102,14 +103,27 @@ export async function decorateApprovalRequest(
     if (pathDisplays.some(Boolean)) permissionRequest.details.pathDisplays = pathDisplays;
   }
   // 日历写回：批准卡的补充信息（默认日历名 / 要改或删那条的标题时间）只在这唯一一次审批里补，不改 params
-  // Only the host enrichment may label display-only calendar snapshot fields.
+  // Only the host enrichment may label display-only calendar snapshot fields or state what an event holds now.
   delete permissionRequest.details.calendarApprovalSnapshotFields;
+  delete permissionRequest.details.calendarApprovalOriginal;
   if (executionToolName.startsWith('calendar_')) {
-    const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
+    const { calendarApprovalDetails, calendarUpdateMissingStart, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
     const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
+    const missingStart = executionToolName === 'calendar_update_event' ? calendarUpdateMissingStart(params) : null;
+    if (missingStart) return { kind: 'early', result: { success: false, ...missingStart, metadata: { code: 'INVALID_ARGS' } } };
     try {
-      Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
+      const enriched = await calendarApprovalDetails(executionToolName, params);
+      Object.assign(permissionRequest.details, enriched);
+      // 补齐快照 title/calendar/时间后立即重建 preview，覆写 toolExecutor 在 decorateApprovalRequest 前预挂的初始 confirmationPreview，
+      // 确保 calendar_delete_event / calendar_update_event 不残留旧 UID/Event ID。
+      if (Object.keys(enriched).length > 0) {
+        const rebuilt = getConfirmationGate().buildPreview(
+          executionToolName,
+          permissionRequest.details as Record<string, unknown>,
+        );
+        if (rebuilt) permissionRequest.details.preview = rebuilt;
+      }
     } catch (error) {
       // 要改 / 删的日程找不到：不弹一张说不清是哪条的卡，直接让模型重新 list_events
       return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error), metadata: { code: 'CALENDAR_EVENT_NOT_FOUND' } } };
