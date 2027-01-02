@@ -1,3 +1,4 @@
+import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_WEB_OPEN } from '../../../shared/i18n/voiceWebOpen';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen } from './voiceWebDestination';
@@ -128,9 +129,215 @@ export function detectVoiceReceptionAmbiguity(text: string): VoiceReceptionAmbig
   return undefined;
 }
 
-export function buildVoiceTurnPrompt(latest: string): string | undefined {
+type ControlMood = 'order' | 'denied' | 'unclear';
+export interface VoiceControl {
+  stopBlocked: boolean;
+  reply?: 'denied' | 'unclear';
+  order?: string;
+  steerInstruction?: string;
+  status: boolean;
+  hasControl: boolean;
+}
+
+// Only one call can be active. Relay turn IDs restart at zero on reconnect.
+// Keep no transcript or strong reference to an ended session.
+type ControlPolicy = Pick<VoiceControl, 'reply' | 'stopBlocked'>;
+const policies = new Map<string | undefined, ControlPolicy>();
+let owner: WeakRef<ActiveSession> | undefined;
+let live: ((session: ActiveSession) => boolean) | undefined;
+
+export function rememberVoiceControl(
+  session: ActiveSession,
+  isSessionLive: (session: ActiveSession) => boolean,
+  id: string | undefined,
+  { reply, stopBlocked }: ControlPolicy,
+): void {
+  if (!isSessionLive(session)) return;
+  if (owner?.deref() !== session) {
+    policies.clear();
+    owner = new WeakRef(session);
+    live = isSessionLive;
+  }
+  policies.delete(undefined);
+  policies.delete(id);
+  policies.set(id, { reply, stopBlocked });
+  if (policies.size > 32) policies.delete(policies.keys().next().value);
+}
+
+export function voiceControlForTurn(utteranceId?: string): ControlPolicy | undefined {
+  const session = owner?.deref();
+  return session && live?.(session) ? policies.get(utteranceId) : undefined;
+}
+
+const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;
+const controlVerbGlobal = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/gu;
+
+// A lookup or writing request can mention controls as its subject matter.
+// Keep task references and short standalone controls (e.g. 别停幻灯片).
+function taskControl(clause: string): RegExpExecArray | null {
+  controlVerbGlobal.lastIndex = 0;
+  let verb: RegExpExecArray | null;
+  while ((verb = controlVerbGlobal.exec(clause)) !== null) {
+    const prefix = clause.slice(0, verb.index);
+    if (/(?:^|帮我|给我|请|麻烦你?|需要你|想让你|再|去)(?:查|搜|写|起草|拟定|生成|制作|整理|翻译|解释|介绍|分析)/u.test(prefix)
+      && !/(?:任务|那件|这件|这活|那活|继续|顺便|把|将|别|不要)/u.test(prefix)) return null;
+    if (verb[0] === '停' && /^(?:车|电|水|留|靠|机|运|业|工)/u.test(clause.slice(verb.index + 1))
+      && !/(?:别|不要|勿|不许)$/u.test(prefix)) continue;
+    return verb;
+  }
+  return null;
+}
+
+type SpeechFrame = 'reported' | 'speaker_order' | 'none';
+
+// Reporting verbs form a finite set while grammatical subjects are open.
+// Only an exact speaker subject (我/我们/咱们 + optional adverbs/addressee)
+// retains control ownership; any other subject before a reporting verb is reported.
+const LEADING_DISCOURSE = /^(?:那么|但是?|不过|然而|可是|而且|并且|然后|另外|还有|其实|反正|总之|对了|嗯|啊|诶|哎|呃|哦)+/u;
+const PURE_SPEAKER_PREFIX = /^(?:我们|咱们|我)(?:现在|此刻|刚刚才|刚刚|刚才|再次|再一次|再|又|重新|明确地?|直接地?|正式地?|亲自|自己|就是|就|还是|只是|只想|想要|想|要|已经|刚|先|真的|确实|明明|这里|这次|这回|认真地?|郑重地?|(?:跟|对|向|朝)(?:你|您|neo|尼奥))*$/iu;
+const SPEAKER_DIRECT_ORDER = /^(?:我们|咱们|我)(?:现在|此刻|刚刚才|刚刚|刚才|再次|再一次|再|又|重新|明确地?|直接地?|正式地?|亲自|自己|就是|就|还是|只是|只想|想要|想|要|已经|刚|先|真的|确实|明明|这里|这次|这回|认真地?|郑重地?)*(?:要你|让你|叫你|要求你|命令你|请你)/u;
+const ALWAYS_REPORTED_FRAME = /(?:听说|据说|据称|听闻|传闻|据报道|转述|(?:告诉|通知|提醒)(?:我|我们|咱们)|(?:跟|对|向|朝)(?:我|我们|咱们)(?:说|讲|提到|表示))/u;
+const REPORTING_VERB_SCAN = /(表示|提到|要求|通知|嘱咐|叮嘱|吩咐|交代|传达|声称|宣称|说|讲)/gu;
+
+// Exclude noun / discourse-marker compounds so words like 小说/演说/解说/说明 do not open a report frame.
+const SHUO_NOUN_BEFORE = /(?:[小演讲解传学假社评图论杂劝游胡瞎乱细详浅概来实]|按理|照理|换句话|老实|坦白|也就是|或者|不如|不用|更?别)$/u;
+const SHUO_NOUN_AFTER = /^(?:明|法|辞|话|唱|书|笑|教|服|情|谎|客|文|实话|白了|真的|不定|不好|不清|不准|的(?!是))/u;
+const JIANG_NOUN_BEFORE = /[演宣开主听试串精选购导评漫乱瞎胡]$/u;
+const JIANG_NOUN_AFTER = /^(?:座|义|稿|师|台|堂|课|解|述|究|理|价|和|情|习|评|演|故事|话|的(?!是))/u;
+const YAOQIU_NOUN_BEFORE = /(?:的|新|原|老|旧|这|那|个|些|按|照|根据|按照|满足|符合|达到|提|提出|改|修改|写|加|补充|追加|把|将|有|无|没啥|什么)$/u;
+const TONGZHI_NOUN_BEFORE = /(?:份|封|条|张|个|这|那|的|写|发|草拟|起草|拟定|看|改|删|取消|把|将)$/u;
+const BIAOSHI_NOUN_BEFORE = /(?:的|用来|用于|如何|怎么)$/u;
+const REPORT_PAUSE_SPLIT = /((?:听说|据说|据称|听闻|传闻|据报道|转述|表示|提到|要求|通知|嘱咐|叮嘱|吩咐|交代|传达|声称|宣称|(?:告诉|通知|提醒)(?:我|我们|咱们)|(?:跟|对|向|朝)(?:我|我们|咱们|你|您)(?:说|讲)|(?<![小演讲解传学假社评图论杂劝游胡瞎乱细详浅概来实])说(?:一遍|一句)?|(?<![演宣开主听试串精选购导评漫乱瞎胡])讲))[：:\s]+/gu;
+
+function isReportingVerbUse(verb: string, before: string, after: string): boolean {
+  if (verb === '说') return !SHUO_NOUN_BEFORE.test(before) && !SHUO_NOUN_AFTER.test(after);
+  if (verb === '讲') return !JIANG_NOUN_BEFORE.test(before) && !JIANG_NOUN_AFTER.test(after);
+  if (verb === '要求') return !YAOQIU_NOUN_BEFORE.test(before);
+  if (verb === '通知') return !TONGZHI_NOUN_BEFORE.test(before);
+  if (verb === '表示') return !BIAOSHI_NOUN_BEFORE.test(before);
+  return true;
+}
+
+function analyzeReportingFrame(segment: string): SpeechFrame {
+  const cleaned = segment.replace(LEADING_DISCOURSE, '');
+  if (!cleaned) return 'none';
+  if (SPEAKER_DIRECT_ORDER.test(cleaned)) return 'speaker_order';
+  if (ALWAYS_REPORTED_FRAME.test(cleaned)) return 'reported';
+  REPORTING_VERB_SCAN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = REPORTING_VERB_SCAN.exec(cleaned)) !== null) {
+    const verb = match[1];
+    const before = cleaned.slice(0, match.index);
+    const after = cleaned.slice(match.index + verb.length);
+    if (!isReportingVerbUse(verb, before, after)) continue;
+    if (verb === '提到') return 'reported';
+    if (!before) continue;
+    return PURE_SPEAKER_PREFIX.test(before) ? 'speaker_order' : 'reported';
+  }
+  return 'none';
+}
+
+const condition = /如果|假如|假设|要是/u;
+const questionPrefix = /是否|是不是|有没有|为什么|为何|怎么|何时|什么时候|谁|为啥/u;
+
+function controlMood(prefix: string, clause: string): ControlMood {
+  if (condition.test(prefix) || questionPrefix.test(prefix)) return 'denied';
+  if (/(?:能不能|可不可以|要不要|能否)/u.test(prefix)) return 'unclear';
+  const negatives = prefix.match(/不要|不用|无需|不必|不许|不能|禁止|别|勿|没|不/gu);
+  if (negatives && negatives.length > 1) return 'unclear';
+  // A completed negative predicate or a rejected value before a replacement
+  // has its own object. Keep negation over 把/将 targets and adverbs.
+  const completed = /(?:不用|不要|不必|别)(?:再)?(?:做|弄|继续|等)了$/u.test(prefix);
+  const replacement = /^(?:改成|改为|调整为)/u.test(clause.slice(prefix.length))
+    && /(?:不要|不用|别用)(?!把|将|给|帮|对)(?:[^把将]+(?:版|色|体|风格|格式|模式|尺寸|主题|方案|背景|封面|布局)|[A-Za-z0-9]+)$/u.test(prefix);
+  if (negatives && !completed && !replacement) return 'denied';
+  if (/(?:能|可以)(?:请你)?帮我/u.test(prefix) && /吗[？?]?$/u.test(clause)) return 'order';
+  if (/(?:吗|么|呢|没有|了没|对吧|是不是|[？?]|了吧|怎么样|什么状态)$/u.test(clause)) return 'denied';
+  return 'order';
+}
+
+const statusQuestion = /进度|怎么样|怎样了|什么状态|好了吗|做完了吗/u;
+
+function independentRequest(clause: string): boolean {
+  if (/^(?:请|麻烦你?|帮我)?(?:继续做|接着做|照常|照旧|谢谢|辛苦|好的|不用|不要|别)/u.test(clause)) return false;
+  return /帮我|给我|查|搜|写|生成|制作|打开|创建|派发|调用|使用|翻译|安排|提醒|发给|整理|预订/u.test(clause);
+}
+
+export function judgeVoiceControl(text: string): VoiceControl {
+  const result: VoiceControl = { stopBlocked: false, status: false, hasControl: false };
+  if (!controlVerb.test(text)) return result;
+  // Keep question marks for mood. ASR may omit the break before a
+  // correction or between a denied stop and a fresh change instruction.
+  const clauses = text.trim()
+    .replace(/(?:^|(?<=[，,。！？?、；;]))(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
+    .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
+    .replace(/((?:停掉|停止|取消|终止|中止|停)[^，,。！？?、；;]*?任务)\s*(?=停|取消|中止|终止|改成|改为|调整|追加|补充)/gu, '$1，')
+    .replace(REPORT_PAUSE_SPLIT, '$1，')
+    .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
+    .filter(part => part.trim());
+  let reporting = false;
+  let correcting = false;
+  let extendingSteer = false;
+  let stopOrder = false;
+  let anotherRequest = false;
+  let held: VoiceControl['reply'];
+  for (const raw of clauses) {
+    const clause = raw.replace(/\s+/gu, '');
+    const verb = taskControl(clause);
+    const frameSegment = verb ? clause.slice(0, verb.index) : clause;
+    const frame = analyzeReportingFrame(frameSegment);
+    // A pause in reported speech doesn't transfer the floor to the caller.
+    // Only an explicit first-person speaker frame/order or 不是…，是… ends that scope.
+    if (frame === 'speaker_order' || (correcting && clause.startsWith('是'))) reporting = false;
+    else if (frame === 'reported') reporting = true;
+    correcting = clause.startsWith('不是');
+    if (reporting && !verb) {
+      extendingSteer = false;
+      continue;
+    }
+    if (!verb) {
+      if (extendingSteer && !statusQuestion.test(clause) && !/^(?:另|再帮|帮我|请帮|请查|查一下|谢谢|辛苦|继续做)|[？?]$/u.test(clause)) {
+        result.steerInstruction += '，' + raw.trim();
+        continue;
+      }
+      extendingSteer = false;
+      if (statusQuestion.test(clause)) result.status = true;
+      else if (independentRequest(clause)) anotherRequest = true;
+      continue;
+    }
+    result.hasControl = true;
+    const mood = reporting ? 'denied' : controlMood(clause.slice(0, verb.index), clause);
+    if (!reporting && !condition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
+    if (extendingSteer && mood === 'order' && !verb[1] && verb.index === 0) {
+      result.steerInstruction += '，' + raw.trim();
+      continue;
+    }
+    extendingSteer = false;
+    if (mood === 'order') {
+      if (!result.order && !verb[1]) {
+        result.steerInstruction = clauses.length === 1 ? text.trim() : raw.trim();
+        extendingSteer = true;
+      }
+      result.order ??= clauses.length === 1 ? text.trim() : raw.trim();
+      if (verb[1]) stopOrder = true;
+    } else {
+      if (verb[1]) result.stopBlocked = true;
+      if (held !== 'unclear') held = mood;
+    }
+  }
+  if (stopOrder) result.stopBlocked = false;
+  if (!anotherRequest && !result.order && held) result.reply = held;
+  return result;
+}
+
+export function voiceControlReply(reply: 'denied' | 'unclear'): string {
+  return reply === 'unclear' ? '只问一个简短问题，确认用户的意图。' : '只回答用户，不追问。需要核实进度时可调用 task_status。';
+}
+
+export function buildVoiceTurnPrompt(latest: string, control = judgeVoiceControl(latest)): string | undefined {
   const text = latest.trim();
   if (!text) return undefined;
+  if (control.reply) return '用户最新一句话：' + text + '\n本轮不得停止、改动或新建任务。' + voiceControlReply(control.reply);
   const base = `只回应并严格执行用户最新一句话，不要继续被取消回复的目标或内容。\n用户最新一句话：${text}`;
   if (!detectVoiceReceptionAmbiguity(text)) return base;
   return `${base}\n接待信号：这句命中高歧义截断形态，可能没说完或存在多个合理任务。`
@@ -162,8 +369,12 @@ function explicitTarget(prefix: string): string | undefined {
  * Qwen Omni Realtime 的 tool_choice 只支持 auto/none，无法用 required 约束控制轮。
  * 明确的改项、状态和取消语句在 Host 侧直接落到窄工具；只有已绑定说话轮的单一网址命令可以直接派新任务。
  */
-export function resolveVoiceActionRoute(text: string, utteranceId?: string): VoiceActionRoute | undefined {
-  const normalized = text.trim().toLowerCase().replace(/[\s_-]+/g, '');
+export function resolveVoiceActionRoute(text: string, utteranceId?: string, control = judgeVoiceControl(text)): VoiceActionRoute | undefined {
+  if (control.hasControl && !control.order) {
+    return control.status ? { toolName: 'task_status', rawArguments: '{}' } : undefined;
+  }
+  const instruction = control.order ?? text.trim();
+  const normalized = instruction.toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return undefined;
 
   const url = utteranceId && explicitVoiceWebOpen(text);
@@ -183,11 +394,12 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
 
   const steer = /^(.*?)(?:那件|这件|任务|活).{0,16}(?:继续)?(?:改成|改为|调整为|补充|追加)/u.exec(normalized)
     ?? /^(.*?)(?:继续|顺便|再).{0,8}(?:改成|改为|调整|补充|追加)/u.exec(normalized);
-  if (steer) {
-    const target = explicitTarget(steer[1] ?? '');
+  // Bare redirect after a denied stop has no implicit target.
+  if (steer || (control.stopBlocked && /^(?:改成|改为|调整|补充|追加)/u.test(normalized))) {
+    const target = explicitTarget(steer?.[1] ?? '');
     return {
       toolName: 'steer_task',
-      rawArguments: JSON.stringify({ instruction: text.trim(), ...(target ? { target } : {}) }),
+      rawArguments: JSON.stringify({ instruction: control.steerInstruction ?? instruction, ...(target ? { target } : {}) }),
     };
   }
 
@@ -195,17 +407,20 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
     return { toolName: 'task_status', rawArguments: '{}' };
   }
 
-  const cancel = /(?:停掉|停止|取消)(.*)$/u.exec(normalized);
-  if (cancel && /(?:一个|这件|那件|任务|活)/u.test(cancel[1] ?? '')) {
-    const target = explicitTarget((cancel[1] ?? '').replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, ''));
+  const cancel = /(?:停掉|停止|取消|终止|中止|停)(.*)$/u.exec(normalized);
+  if (cancel && /^(?:一个|这件|那件)|任务|活(?:吧|啊|了|吗)?[？?]?$/u.test(cancel[1])) {
+    const name = cancel[1].replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, '');
+    const target = explicitTarget(name);
+    if (name && !target) return undefined;
     return { toolName: 'cancel_task', rawArguments: JSON.stringify(target ? { target } : {}) };
   }
 
   return undefined;
 }
 
-export function requiresVoiceActionTool(text: string): boolean {
-  if (resolveVoiceActionRoute(text)) return true;
+export function requiresVoiceActionTool(text: string, control = judgeVoiceControl(text)): boolean {
+  if (resolveVoiceActionRoute(text, undefined, control)) return true;
+  if (control.reply) return false;
   const normalized = text.trim().toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return false;
   // 这里匹配的是 normalized 形态（已去掉空格/下划线/连字符并小写），所以工具改名时

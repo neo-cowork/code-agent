@@ -4,7 +4,7 @@
 import type { WebSocket as WsSocket } from 'ws';
 import type { VoiceEvent } from '../../../shared/contract/voice';
 import { createLogger } from '../infra/logger';
-import { buildVoiceTurnPrompt, detectVoiceReceptionAmbiguity, requiresVoiceActionTool, resolveVoiceActionRoute } from './voiceRouting';
+import { judgeVoiceControl, rememberVoiceControl, buildVoiceTurnPrompt, detectVoiceReceptionAmbiguity, requiresVoiceActionTool, resolveVoiceActionRoute } from './voiceRouting';
 import { executeVoiceTool } from './voiceTools';
 import { resolveInterruptCandidate, type VoiceInterruptCandidate } from './voiceInterruptCandidates';
 import type { VoiceInterruptEvidence } from './voiceInterruptEvidence';
@@ -48,12 +48,14 @@ async function requestResponse(
 ): Promise<void> {
   if (session.upstream.kind !== 'relay') return;
   const latest = userFinal.trim();
+  const control = judgeVoiceControl(latest);
+  rememberVoiceControl(session, isSessionLive, candidateId, control);
   const bindOrigin = (outstanding: boolean) => session.responseOrigins?.requested(latest, candidateId, outstanding);
   const ambiguity = detectVoiceReceptionAmbiguity(latest);
   const openTurn = candidateId && session.voiceToolsAvailable && isSpeakerReadySync(
     session, candidateId, session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
   ) ? candidateId : undefined;
-  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest, openTurn);
+  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest, openTurn, control);
   if (route && session.voiceToolsAvailable) {
     logger.info('voice action tool accepted', { provider: session.upstream.provider, origin: 'host_routed', toolName: route.toolName });
     const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed', candidateId);
@@ -61,8 +63,8 @@ async function requestResponse(
     session.upstream.respond(`Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：${latest}\n工具结果：${output}`, 'auto', bindOrigin); return;
   }
   session.upstream.respond(
-    buildVoiceTurnPrompt(latest),
-    !ambiguity && requiresVoiceActionTool(latest) ? 'required' : 'auto',
+    buildVoiceTurnPrompt(latest, control),
+    !ambiguity && requiresVoiceActionTool(latest, control) ? 'required' : 'auto',
     bindOrigin,
   );
 }

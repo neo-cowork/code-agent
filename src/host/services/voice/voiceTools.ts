@@ -15,6 +15,7 @@
 import type { VoiceToolCallOrigin, VoiceToolDefinition } from '../../../shared/contract/voice';
 import { normalizeSpokenFileName } from '../../../shared/utils/normalizeSpokenFileName';
 import { createLogger } from '../infra/logger';
+import { voiceControlReply, voiceControlForTurn } from './voiceRouting';
 import { dispatchVoiceIntent } from './voiceAgentCoordinator';
 import type { VoiceIntent } from './voiceDispatchTypes';
 
@@ -175,7 +176,8 @@ export async function executeVoiceTool(
   origin: VoiceToolCallOrigin = 'function_call',
   utteranceId?: string,
 ): Promise<string> {
-  const output = await runVoiceTool(name, rawArguments, origin, utteranceId);
+  const output = controlRefusal(name, rawArguments, origin, utteranceId)
+    ?? await runVoiceTool(name, rawArguments, origin, utteranceId);
   // 三条出口（参数解析失败 / 正常派发 / 抛异常）共用这一个记录点：分散到各出口去记，
   // 迟早会漏掉一条，而漏掉的那条恰恰是出问题时最想看的。
   logger.info('voice tool output', {
@@ -185,6 +187,21 @@ export async function executeVoiceTool(
     truncated: output.length > VOICE_TOOL_OUTPUT_LOG_LIMIT,
   });
   return output;
+}
+
+function controlRefusal(
+  name: string, rawArguments: string, origin: VoiceToolCallOrigin, utteranceId?: string,
+): string | undefined {
+  const policy = voiceControlForTurn(utteranceId);
+  if (policy && (name === 'cancel_task' || name === 'steer_task' || name === 'delegate_task')) {
+    const stops = name === 'cancel_task' || (name === 'delegate_task' && parseArgs(rawArguments)?.replace_current === true);
+    if (policy.reply || (policy.stopBlocked && stops)) {
+      const verdict = policy.reply ?? 'denied';
+      logger.info('voice control refused', { name, origin, verdict });
+      return '本次工具调用没有停止、改动或新建任务。' + voiceControlReply(verdict);
+    }
+  }
+  return undefined;
 }
 
 async function runVoiceTool(
