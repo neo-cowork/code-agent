@@ -708,3 +708,220 @@ test('live 3-page weekly-report background task + scheduled task: populated boun
     await rm(workspaceDir, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+async function measureFinalFolderNameLayout(page: Page, expectedLeaf: string) {
+  return page.evaluate((leaf) => {
+    const folderEl = document.querySelector('[data-testid="sidepanel-env-folder"]');
+    const sectionEl = document.querySelector('[data-testid="sidepanel-section-environment"]');
+    if (!folderEl || !sectionEl) {
+      return { ok: false as const, reason: 'missing folder or environment section' };
+    }
+    const rowEl = folderEl.parentElement;
+    if (!rowEl) {
+      return { ok: false as const, reason: 'missing folder row element' };
+    }
+    const iconEl = rowEl.querySelector('svg');
+    const folderRect = folderEl.getBoundingClientRect();
+    const rowRect = rowEl.getBoundingClientRect();
+    const sectionRect = sectionEl.getBoundingClientRect();
+    const iconRect = iconEl ? iconEl.getBoundingClientRect() : null;
+
+    const walker = document.createTreeWalker(folderEl, NodeFilter.SHOW_TEXT);
+    let leafNode: Text | null = null;
+    let leafStart = -1;
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const text = node.textContent ?? '';
+      const idx = text.lastIndexOf(leaf);
+      if (idx >= 0) {
+        leafNode = node as Text;
+        leafStart = idx;
+      }
+    }
+    if (!leafNode || leafStart < 0) {
+      return { ok: false as const, reason: `final folder name "${leaf}" not found in folder element` };
+    }
+
+    const range = document.createRange();
+    range.setStart(leafNode, leafStart);
+    range.setEnd(leafNode, leafStart + leaf.length);
+    const leafRect = range.getBoundingClientRect();
+    const leafParent = leafNode.parentElement;
+    const leafClippedByOwnBox = leafParent ? leafParent.scrollWidth > leafParent.clientWidth + 1 : true;
+    const insideFolderBounds = leafRect.width > 0
+      && leafRect.left >= folderRect.left - 1
+      && leafRect.right <= folderRect.right + 1
+      && leafRect.top >= folderRect.top - 1
+      && leafRect.bottom <= folderRect.bottom + 1;
+    const insideRowBounds = leafRect.left >= rowRect.left - 1 && leafRect.right <= rowRect.right + 1;
+    const insideSectionBounds = folderRect.right <= sectionRect.right + 1 && leafRect.right <= sectionRect.right + 1;
+    const overlapsIcon = iconRect
+      ? !(leafRect.right <= iconRect.left + 1
+        || leafRect.left >= iconRect.right - 1
+        || leafRect.bottom <= iconRect.top + 1
+        || leafRect.top >= iconRect.bottom - 1)
+      : false;
+    const controls = Array.from(sectionEl.querySelectorAll('button, a, input, [role="button"]'));
+    const overlapsControl = controls.some((ctrl) => {
+      const r = ctrl.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      return !(leafRect.right <= r.left + 1
+        || leafRect.left >= r.right - 1
+        || leafRect.bottom <= r.top + 1
+        || leafRect.top >= r.bottom - 1);
+    });
+
+    return {
+      ok: true as const,
+      title: folderEl.getAttribute('title'),
+      text: folderEl.textContent,
+      leafRect: {
+        left: Math.round(leafRect.left),
+        right: Math.round(leafRect.right),
+        width: Math.round(leafRect.width),
+      },
+      folderRect: {
+        left: Math.round(folderRect.left),
+        right: Math.round(folderRect.right),
+        width: Math.round(folderRect.width),
+      },
+      rowRect: {
+        left: Math.round(rowRect.left),
+        right: Math.round(rowRect.right),
+        width: Math.round(rowRect.width),
+      },
+      leafClippedByOwnBox,
+      insideFolderBounds,
+      insideRowBounds,
+      insideSectionBounds,
+      overlapsIcon,
+      overlapsControl,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  }, expectedLeaf);
+}
+
+test('environment folder row keeps the final folder name visible without clipping or overlap at 1200px and 390px for long and short paths (zh/en)', async ({
+  page,
+  request,
+}) => {
+  const shotPhase = process.env.SIDEPANEL_FOLDER_SHOT_PHASE;
+  if (shotPhase) {
+    await mkdir(SCREENSHOT_DIR, { recursive: true });
+  }
+  const baseTmp = path.join(os.tmpdir(), 'neo-sidepanel-folder-vis');
+  const longParent = 'neo-sidepanel-long-parent-workspace-archive-2026-q4-deliverables';
+  const shortParent = 'weekly-demo';
+  const cases = [
+    { key: 'long-zh', lang: 'zh' as const, leaf: '周报资料', dir: path.join(baseTmp, longParent, '周报资料'), expectedTitle: `${longParent}/周报资料`, title: '长路径中文周报' },
+    { key: 'short-zh', lang: 'zh' as const, leaf: '周报资料', dir: path.join(baseTmp, shortParent, '周报资料'), expectedTitle: `${shortParent}/周报资料`, title: '短路径中文周报' },
+    { key: 'long-en', lang: 'en' as const, leaf: 'Reports', dir: path.join(baseTmp, longParent, 'Reports'), expectedTitle: `${longParent}/Reports`, title: 'Long path EN reports' },
+    { key: 'short-en', lang: 'en' as const, leaf: 'Reports', dir: path.join(baseTmp, shortParent, 'Reports'), expectedTitle: `${shortParent}/Reports`, title: 'Short path EN reports' },
+  ];
+
+  await Promise.all(cases.map((c) => mkdir(c.dir, { recursive: true })));
+  const token = await acquireToken(request);
+  const headers = { Authorization: `Bearer ${token}` };
+  const createdSessionIds: string[] = [];
+  const failures: string[] = [];
+
+  try {
+    const sessionByKey = new Map<string, string>();
+    for (const c of cases) {
+      const resp = await request.post('/api/sessions', {
+        headers,
+        data: { title: c.title, workingDirectory: c.dir },
+      });
+      expect(resp.ok(), `POST /api/sessions failed for ${c.key}: ${await resp.text()}`).toBe(true);
+      const id = ((await resp.json()) as { data?: { id?: string } }).data?.id;
+      expect(id).toBeTruthy();
+      sessionByKey.set(c.key, id!);
+      createdSessionIds.push(id!);
+    }
+
+    const initSettingsResp = await request.get('/api/settings', { headers });
+    expect(initSettingsResp.ok()).toBe(true);
+    const initSettings = (await initSettingsResp.json()) as { ui?: Record<string, unknown> };
+    const putZhResp = await request.put('/api/settings', {
+      headers,
+      data: { ...initSettings, ui: { ...(initSettings.ui ?? {}), language: 'zh' } },
+    });
+    expect(putZhResp.ok(), 'PUT /api/settings failed for zh').toBe(true);
+
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await waitForAppReady(page);
+
+    for (const lang of ['zh', 'en'] as const) {
+      if (lang === 'en') {
+        await page.evaluate(async () => {
+          const api = (window as unknown as {
+            domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<unknown> };
+          }).domainAPI;
+          await api?.invoke('settings', 'set', { ui: { language: 'en' } });
+        });
+        await expect(page.getByTestId('sidepanel-section-environment')).toContainText('Environment', { timeout: 10_000 });
+      }
+
+      for (const c of cases.filter((item) => item.lang === lang)) {
+        const sessionId = sessionByKey.get(c.key)!;
+        await page.setViewportSize({ width: 1200, height: 800 });
+        const sessionItem = page.locator(`[data-session-id="${sessionId}"]`).first();
+        await expect(sessionItem).toBeVisible({ timeout: 15_000 });
+        await sessionItem.click();
+        await expect(sessionItem).toHaveAttribute('aria-current', 'true', { timeout: 10_000 });
+        await openOverviewPanel(page);
+        await expect(page.getByTestId('sidepanel-env-folder')).toContainText(c.leaf, { timeout: 10_000 });
+
+        for (const viewport of [
+          { width: 1200, height: 800, label: '1200' },
+          { width: 390, height: 844, label: '390' },
+        ]) {
+          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          await expect(page.getByTestId('sidepanel-env-folder')).toBeVisible({ timeout: 10_000 });
+          if (shotPhase) {
+            await page.screenshot({
+              path: path.join(SCREENSHOT_DIR, `folder-path-${shotPhase}-${c.key.replace(`-${lang}`, '')}-${viewport.label}-${lang}.png`),
+            });
+          }
+          const layout = await measureFinalFolderNameLayout(page, c.leaf);
+          if (!layout.ok) {
+            failures.push(`${c.key}@${viewport.label}: ${layout.reason}`);
+            continue;
+          }
+          if (layout.title !== c.expectedTitle) {
+            failures.push(`${c.key}@${viewport.label}: tooltip mismatch got=${layout.title} expected=${c.expectedTitle}`);
+          }
+          if (layout.leafClippedByOwnBox || !layout.insideFolderBounds || !layout.insideRowBounds || !layout.insideSectionBounds) {
+            failures.push(
+              `${c.key}@${viewport.label}: final folder "${c.leaf}" clipped outside visible row bounds `
+              + `(leaf=${JSON.stringify(layout.leafRect)}, folder=${JSON.stringify(layout.folderRect)}, `
+              + `row=${JSON.stringify(layout.rowRect)}, clipped=${layout.leafClippedByOwnBox})`,
+            );
+          }
+          if (layout.overlapsIcon || layout.overlapsControl) {
+            failures.push(`${c.key}@${viewport.label}: final folder "${c.leaf}" overlaps icon/control`);
+          }
+          if (layout.scrollWidth > layout.innerWidth) {
+            failures.push(`${c.key}@${viewport.label}: horizontal overflow ${layout.scrollWidth} > ${layout.innerWidth}`);
+          }
+        }
+      }
+    }
+
+    expect(failures, failures.join('\n')).toEqual([]);
+  } finally {
+    const restoreResp = await request.get('/api/settings', { headers }).catch(() => null);
+    if (restoreResp?.ok()) {
+      const restoreBody = (await restoreResp.json()) as { ui?: Record<string, unknown> };
+      await request.put('/api/settings', {
+        headers,
+        data: { ...restoreBody, ui: { ...(restoreBody.ui ?? {}), language: 'zh' } },
+      }).catch(() => {});
+    }
+    for (const id of createdSessionIds) {
+      await request.delete(`/api/sessions/${id}`, { headers }).catch(() => {});
+    }
+    await rm(baseTmp, { recursive: true, force: true }).catch(() => {});
+  }
+});

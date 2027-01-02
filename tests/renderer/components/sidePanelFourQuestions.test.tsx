@@ -759,4 +759,58 @@ describe('SidePanelFourQuestions', () => {
     expect(listeners.has(IPC_CHANNELS.CRON_JOBS_CHANGED)).toBe(false);
     expect(cronMock.refresh).not.toHaveBeenCalled();
   });
+
+  it('keeps the final folder name separate from truncatable parents for long and short paths while preserving sanitized tooltip', () => {
+    // Long home-directory path in Chinese
+    const longZhPath = '/Users/demo/Documents/Company-2026/Q4-Deliverables/Weekly-Summary-Archive/周报资料';
+    useAppStore.setState({ language: 'zh', workingDirectory: longZhPath });
+    render(<SidePanelFourQuestions />);
+    const longZhRow = screen.getByTestId('sidepanel-env-folder');
+    expect(longZhRow.getAttribute('title')).toBe('~/Documents/Company-2026/Q4-Deliverables/Weekly-Summary-Archive/周报资料');
+    expect(longZhRow.getAttribute('title')).not.toContain('/Users/demo');
+    const longZhParent = screen.getByTestId('sidepanel-env-folder-parent');
+    const longZhName = screen.getByTestId('sidepanel-env-folder-name');
+    expect(longZhParent.textContent).toBe('~/Documents/Company-2026/Q4-Deliverables/Weekly-Summary-Archive');
+    expect(longZhParent.className).toContain('truncate');
+    expect(longZhParent.className).toContain('min-w-0');
+    expect(longZhName.textContent).toBe('周报资料');
+    expect(longZhName.className).toContain('shrink-0');
+
+    // Long non-home path in English
+    cleanup();
+    const longEnPath = '/tmp/neo-sidepanel-long-parent-workspace-archive-2026-q4-deliverables/Reports';
+    useAppStore.setState({ language: 'en', workingDirectory: longEnPath });
+    render(<SidePanelFourQuestions />);
+    const longEnRow = screen.getByTestId('sidepanel-env-folder');
+    expect(longEnRow.getAttribute('title')).toBe('neo-sidepanel-long-parent-workspace-archive-2026-q4-deliverables/Reports');
+    expect(screen.getByTestId('sidepanel-env-folder-parent').textContent)
+      .toBe('neo-sidepanel-long-parent-workspace-archive-2026-q4-deliverables');
+    expect(screen.getByTestId('sidepanel-env-folder-name').textContent).toBe('Reports');
+    expect(screen.getByTestId('sidepanel-env-folder-name').className).toContain('shrink-0');
+
+    // Short two-segment path
+    cleanup();
+    useAppStore.setState({ language: 'zh', workingDirectory: '/workspace/周报资料' });
+    render(<SidePanelFourQuestions />);
+    const shortRow = screen.getByTestId('sidepanel-env-folder');
+    expect(shortRow.getAttribute('title')).toBe('/workspace/周报资料');
+    expect(screen.getByTestId('sidepanel-env-folder-parent').textContent).toBe('/workspace');
+    expect(screen.getByTestId('sidepanel-env-folder-name').textContent).toBe('周报资料');
+
+    // Single-segment root/home path (~) has no parent prefix
+    cleanup();
+    useAppStore.setState({ language: 'en', workingDirectory: '/Users/demo' });
+    render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-env-folder').getAttribute('title')).toBe('~');
+    expect(screen.queryByTestId('sidepanel-env-folder-parent')).toBeNull();
+    expect(screen.getByTestId('sidepanel-env-folder-name').textContent).toBe('~');
+
+    // Unbound folder shows localized placeholder with no split segments
+    cleanup();
+    useAppStore.setState({ language: 'zh', workingDirectory: null });
+    render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-env-folder').textContent).toBe('暂未绑定文件夹');
+    expect(screen.queryByTestId('sidepanel-env-folder-parent')).toBeNull();
+    expect(screen.queryByTestId('sidepanel-env-folder-name')).toBeNull();
+  });
 });
