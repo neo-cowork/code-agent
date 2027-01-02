@@ -22,6 +22,7 @@ import { createCodeIndexServer } from './servers/codeIndexServer';
 import { loadMcpConfigFiles } from './mcpConfigFile';
 import type { MCPClient } from './mcpClient';
 import { pickEnabledComputerUseServers } from './computerUseServerSelection';
+import { WindowsCuaRuntime } from '../services/desktop/windowsCuaRuntime';
 
 const logger = createLogger('MCPDefaultServers', { lane: 'mcp' });
 
@@ -36,9 +37,14 @@ const CUA_BUNDLED_BIN_RELS = CUA_APP_BIN_SUFFIXES.flatMap((suffix) => [
   path.join('scripts', suffix),
   path.join('.tauri-resources.noindex', 'scripts', suffix),
 ]);
+const CUA_WIN_BUNDLED_BIN_RELS = [
+  path.join('scripts', 'cua-driver-win', 'cua-driver.exe'),
+  path.join('.tauri-resources.noindex', 'scripts', 'cua-driver-win', 'cua-driver.exe'),
+  path.join('scripts', 'cua-driver.exe'),
+];
 const CUA_MCP_LAUNCHER_NAME = 'agent-neo-computer-use-mcp.sh';
 
-function resolveCuaMcpLaunch(command: string): Pick<MCPStdioServerConfig, 'command' | 'args'> {
+function resolveCuaMcpLaunch(command: string): Pick<MCPStdioServerConfig, 'command' | 'args' | 'env'> {
   const normalizedCommand = path.normalize(command);
   const isSignedHelperApp = CUA_APP_BIN_SUFFIXES.some((suffix) => normalizedCommand.endsWith(suffix));
   if (process.platform === 'darwin' && isSignedHelperApp) {
@@ -63,14 +69,24 @@ function resolveCuaMcpLaunch(command: string): Pick<MCPStdioServerConfig, 'comma
     };
   }
 
+  if (process.platform === 'win32') {
+    const winLaunch = WindowsCuaRuntime.buildMcpLaunchConfig(command, process.env);
+    return {
+      command: winLaunch.command,
+      args: winLaunch.args,
+      env: winLaunch.env,
+    };
+  }
+
   return { command, args: ['mcp'] };
 }
 
 /**
  * 解析 cua-driver 二进制路径。优先级：
  *   1. CODE_AGENT_CUA_DRIVER_PATH 显式覆盖
- *   2. bundle 内重签后的 Agent Neo Computer Use.app（打包: Resources/…/scripts/）
- *   3. 开发态 noindex staging 下的 Agent Neo Computer Use.app
+ *   2. macOS: bundle 内重签后的 Agent Neo Computer Use.app（打包: Resources/…/scripts/）；
+ *      Windows: bundle/staging 下的 scripts/cua-driver-win/cua-driver.exe
+ *   3. 开发态 noindex staging 下的产物
  *   4. 回退 PATH 上的 `cua-driver`（dev 未跑 fetch 脚本时）
  * 探针顺序跟 rtkRewriter.findRtkBinary 同模式。
  */
@@ -84,7 +100,8 @@ export function resolveCuaDriverPath(): string {
     path.join(__dirname, '..'),
     __dirname,
   ];
-  const candidates = roots.flatMap((root) => CUA_BUNDLED_BIN_RELS.map((rel) => path.join(root, rel)));
+  const rels = process.platform === 'win32' ? CUA_WIN_BUNDLED_BIN_RELS : CUA_BUNDLED_BIN_RELS;
+  const candidates = roots.flatMap((root) => rels.map((rel) => path.join(root, rel)));
   for (const candidate of candidates) {
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
@@ -134,6 +151,7 @@ export function getDefaultMCPServers(): MCPServerConfig[] {
       command: cuaMcpLaunch.command,
       args: cuaMcpLaunch.args,
       env: {
+        ...(cuaMcpLaunch.env ?? {}),
         CUA_DRIVER_RS_UPDATE_CHECK: '0',
         // 上游默认启用产品遥测；Neo 的桌面能力保持显式 opt-in，不向上游发事件。
         CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false',

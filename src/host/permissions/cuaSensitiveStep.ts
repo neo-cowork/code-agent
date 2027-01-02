@@ -17,7 +17,13 @@
 import type { ComputerTargetApp } from './computerAppTarget';
 import type { PermissionRequestData } from '../tools/types';
 import { PermissionRequestReason } from '../../shared/contract/permission';
-import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
+import {
+  isCuaSecureElement,
+  readCuaClickTargets,
+  readCuaFocusedElement,
+  readCuaInputFields,
+  readCuaWindowSecureField,
+} from '../mcp/cuaNarration';
 import { CUA_TEXT_INPUT_TOOLS, CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
 import { parseCuaToolName } from './cuaAppTarget';
 import { createLogger } from '../services/infra/logger';
@@ -167,8 +173,10 @@ export function classifyCuaSensitiveStep(
   if (tool !== null && SENSITIVE_CLICK_CUA_TOOLS.has(tool)) return classifyClick(executionToolName, params ?? {});
   if (tool === null || !isSensitiveCandidateCuaCall(tool, params)) return null;
   const p = params ?? {};
-  const labelled = classifyInputTarget(p);
-  if (labelled) return labelled;
+  const explicitTarget = classifyInputTarget(p);
+  if (explicitTarget) return explicitTarget;
+  const focusedTarget = classifyFocusedInputTarget(p);
+  if (focusedTarget) return focusedTarget;
   const signal = readCuaWindowSecureField(p);
   if (signal?.secure) return { kind: 'password', ...(signal.label ? { elementLabel: signal.label } : {}) };
   const unresolved = classifyUnresolvedInputTarget(p);
@@ -185,23 +193,47 @@ export function classifyCuaSensitiveStep(
 }
 
 /**
- * 二期输入类（规格 §2 二期表）：带 element_index 的输入 / 字符按键 / 粘贴先 join 目标元素
- * label，命中词表即按词表归属交回。驱动 0.14.2 把原生密码框报成无 subrole 的 AXTextField，
- * 窗口级 AXSecureTextField 信号接不住，只能靠 label（realrun146「密码」框）。
+ * 二期输入类（规格 §2 二期表）：带 element_index 的输入 / 字符按键 / 粘贴先 join 目标元素：
+ * 1) 0.92.2+ 结构性密码信号（role=AXSecureTextField / subrole=AXSecureTextField / UIA is_password）
+ *    直接命中，覆盖 SecurityAgent 无 label 密码框与原生 AppKit NSSecureTextField；
+ * 2) 否则检查目标 label 词表（兼容 0.14.2 无 subrole 快照与 2FA 验证码普通文本框）。
  */
 function classifyInputTarget(params: Record<string, unknown>): CuaSensitiveStep | null {
   if (typeof params.element_index !== 'number') return null;
-  const label = readCuaClickTargets(params)?.target?.label;
-  if (!label) return null; // 无快照 / 索引未命中 / 无 label：落回窗口级规则
-  const kind = matchSensitiveButtonKind(label);
-  return kind ? { kind, elementLabel: label } : null;
+  const target = readCuaClickTargets(params)?.target;
+  if (!target) return null; // 无快照 / 索引未命中：落回焦点与窗口级规则
+  if (isCuaSecureElement(target)) {
+    return { kind: 'password', ...(target.label ? { elementLabel: target.label } : {}) };
+  }
+  if (!target.label) return null;
+  const kind = matchSensitiveButtonKind(target.label);
+  return kind ? { kind, elementLabel: target.label } : null;
+}
+
+/**
+ * 焦点信号增强（cua-driver 0.92.2+ `focused: true`）：对于目标不可知（无 element_index 或未 join 到）
+ * 的输入/按键/粘贴调用，若快照显式报告当前焦点在结构性密码框或敏感词表元素上，优先按该焦点元素
+ * 精准归因交回（例如同一窗同时含密码框与已聚焦验证码框时准确标出 verification_code）。
+ * 注意：焦点落在非敏感元素上时**绝不**跳过后续窗口级密码框护栏（避免点击切换焦点后尚未重读快照的竞态）。
+ */
+function classifyFocusedInputTarget(params: Record<string, unknown>): CuaSensitiveStep | null {
+  if (typeof params.element_index === 'number' && readCuaClickTargets(params)?.target) return null;
+  const focused = readCuaFocusedElement(params);
+  if (!focused) return null;
+  if (isCuaSecureElement(focused)) {
+    return { kind: 'password', ...(focused.label ? { elementLabel: focused.label } : {}) };
+  }
+  if (focused.label) {
+    const kind = matchSensitiveButtonKind(focused.label);
+    if (kind) return { kind, elementLabel: focused.label };
+  }
+  return null;
 }
 
 /**
  * 目标不可知的输入类（规格 §2 二期「隐式目标」）：没带 element_index（落在 pid 当前焦点、只带
- * element_token 或 x/y 先点再输），或 element_index 在缓存里 join 不到。驱动 0.14.2 既不报焦点
- * 也不报 subrole——真机复现原话下模型粘贴密码发的是不带 element_index 的 hotkey cmd+v（hotkey
- * 在 0.14.2 没有 element_index 参数）。目标窗口最新快照里有 label 命中词表的文本输入框即交回，
+ * element_token 或 x/y 先点再输），或 element_index 在缓存里 join 不到。兼容 0.14.2（不报焦点
+ * 与 subrole）与 0.92.2（焦点未报告时兜底）。目标窗口最新快照里有 label 命中词表的文本输入框即交回，
  * 与像素点击的窗口级兜底同口径；element_index 已 join 到未命中词表的框（如「用户名」）照常放行。
  */
 function classifyUnresolvedInputTarget(params: Record<string, unknown>): CuaSensitiveStep | null {
@@ -213,8 +245,14 @@ function classifyUnresolvedInputTarget(params: Record<string, unknown>): CuaSens
   return null;
 }
 
-/** 点击类：element_index 先 join 目标 label；像素点击退到窗口里是否有命中词表的可点击元素。 */
+/** 点击类：element_index 先查结构性密码信号再 join 目标 label；像素点击退到窗口里是否有命中词表的可点击元素。 */
 function classifyClick(executionToolName: string, params: Record<string, unknown>): CuaSensitiveStep | null {
+  if (typeof params.element_index === 'number') {
+    const target = readCuaClickTargets(params)?.target;
+    if (target && isCuaSecureElement(target)) {
+      return { kind: 'password', ...(target.label ? { elementLabel: target.label } : {}) };
+    }
+  }
   for (const label of clickLabels(executionToolName, params)) {
     const kind = matchSensitiveButtonKind(label);
     if (kind) return { kind, elementLabel: label };

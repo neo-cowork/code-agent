@@ -28,6 +28,9 @@ const MAX_APPS = 64;
 interface AxElement {
   role: string;
   label?: string;
+  subrole?: string;
+  focused?: boolean;
+  isPassword?: boolean;
 }
 
 /** (pid:window_id) → element_index → 元素语义。索引跨快照即失效，故每次快照整体替换。 */
@@ -35,29 +38,154 @@ const windowElements = new Map<string, Map<number, AxElement>>();
 /** pid → app 身份（名字 + bundleId），驱动文案与 app 图标。 */
 const appByPid = new Map<number, { name?: string; bundleId?: string }>();
 /**
- * (pid:window_id) → 该窗口最新一次**完整**快照是否含 AXSecureTextField（ADR-088 一期
- * 窗口级信号）。true 一旦成立，只有「无 query 过滤、未截断」的快照才能翻回 false；
+ * (pid:window_id) → 该窗口最新一次**完整**快照是否含结构性密码框（ADR-088 一期
+ * 窗口级信号：AXSecureTextField role、0.92.2+ subrole=AXSecureTextField 或 Windows UIA
+ * is_password）。true 一旦成立，只有「无 query 过滤、未截断」的快照才能翻回 false；
  * query 过滤 / 截断的快照缺字段不构成反证（可能只是被滤掉/切掉）。
  */
 const windowSecureField = new Map<string, SecureFieldSignal>();
 /**
- * AX 树里唯一确定性的密码信号（先例 jevCuaStepCandidates CU_SECURE_ROLE 注释原文）。
- * 窗口级规则按**原始快照文本**扫任意行（含无 [N] 的未索引行——0.14.2 format_node_line
- * 只给带 AX action 的节点编号，未索引的 `- AXSecureTextField "Password"` 不在元素缓存里）。
+ * AX 树里确定性的密码结构信号（先例 jevCuaStepCandidates CU_SECURE_ROLE 注释原文）。
+ * 0.14.2 只有 role=AXSecureTextField；0.92.2+ 补齐了 AppKit NSSecureTextField /
+ * SecurityAgent 的 subrole=AXSecureTextField 与 Windows UIA 的 is_password=true / [password]。
+ * 窗口级规则同时扫 structuredContent.elements 与原始快照文本任意行（含无 [N] 的未索引行）。
  */
 const SECURE_FIELD_ROLE = /^axsecuretextfield$/i;
+const SECURE_FIELD_SUBROLE = /^axsecuretextfield$/i;
+
 /**
- * 0.14.2 format_node_line 在 role 之后依次可能出现：引号 title、`= "value"`、括号 label。字段有值时
- * value 夹在 role 与括号 label 之间（真机：`[2] AXTextField = "…" (密码)`，原生密码框有内容时 value
- * 是一串掩码字符）。label 取 title，没有再取括号 label；value 不取（可能是用户键入的内容）。
+ * 判断单个元素是否携带确定性密码框结构信号（role / subrole / Windows UIA is_password）。
  */
-const ROW_TAIL = String.raw`(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"(?:[^"\\]|\\.)*")?(?:\s+\(([^)]*)\))?`;
-const INDEXED_ROW = new RegExp(String.raw`\[(\d+)\]\s+(AX\w+)` + ROW_TAIL);
-const ANY_ROW = new RegExp(String.raw`^\s*-\s*(?:\[\d+\]\s+)?(AX\w+)` + ROW_TAIL);
+export function isCuaSecureElement(
+  el: { role?: string; subrole?: string; isPassword?: boolean } | null | undefined,
+): boolean {
+  if (!el) return false;
+  return (
+    (typeof el.role === 'string' && SECURE_FIELD_ROLE.test(el.role))
+    || (typeof el.subrole === 'string' && SECURE_FIELD_SUBROLE.test(el.subrole))
+    || el.isPassword === true
+  );
+}
+
+/**
+ * 兼容 0.14.2 与 0.92.2 (`tree_escaping: 1`) 的行尾解析：
+ * role 之后依次可能出现：引号 title、`= "value"`、括号 label（0.14.2 形如 `(密码)`，
+ * 0.92.2 形如 `(description "密码")`）、以及可选属性块 `[id=... subrole=... focused=... password ...]`。
+ * label 取 title，没有再取括号 description/label；value 绝不取（可能是用户键入的秘密）。
+ */
+const ROW_TAIL = String.raw`(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"(?:[^"\\]|\\.)*")?(?:\s+\((?:description\s+"((?:[^"\\]|\\.)*)"|([^)]*))\))?(?:\s+\[([^\n]*)\])?`;
+const INDEXED_ROW = new RegExp(String.raw`\[(\d+)\]\s+([A-Za-z][A-Za-z0-9_-]*)` + ROW_TAIL);
+const ANY_ROW = new RegExp(String.raw`^\s*-\s*(?:\[\d+\]\s+)?([A-Za-z][A-Za-z0-9_-]*)` + ROW_TAIL);
 /** MCP 输出被 truncateMcpOutput 截断时追加的尾标（mcpToolRegistry TRUNCATION_NOTICE）。 */
 const OUTPUT_TRUNCATED_MARKER = '[Output truncated:';
 
 type SecureFieldSignal = { secure: true; label?: string } | { secure: false };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** 还原 0.92.2 `tree_escaping: 1` 的 JSON 风格转义（\" / \\ / \n / \r / \t / \uXXXX）。 */
+function unescapeQuoted(text: string): string {
+  if (!text.includes('\\')) return text;
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch !== '\\' || i + 1 >= text.length) {
+      out += ch;
+      continue;
+    }
+    const next = text[i + 1];
+    i += 1;
+    switch (next) {
+      case 'n':
+        out += '\n';
+        break;
+      case 'r':
+        out += '\r';
+        break;
+      case 't':
+        out += '\t';
+        break;
+      case 'u': {
+        const hex = text.slice(i + 1, i + 5);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 4;
+        } else {
+          out += '\\u';
+        }
+        break;
+      }
+      default:
+        out += next;
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * 解析 markdown 行尾方括号属性（如 `[id="_NS:105" subrole="AXSecureTextField" focused=true password actions=["confirm"]]`）。
+ * 解析裸标志位（`focused` / `password`）前先剥离带引号的值与 `key=[...]` 列表，
+ * 避免 `id="password_btn"` 或 `help="focused"` 等应用文本误触发标志位。
+ */
+function parseBracketAttributes(
+  rawAttrs: string | undefined,
+): { subrole?: string; focused?: boolean; isPassword?: boolean } {
+  if (!rawAttrs) return {};
+  const attrs: { subrole?: string; focused?: boolean; isPassword?: boolean } = {};
+
+  const subroleMatch = /(?:^|\s)subrole=(?:"((?:[^"\\]|\\.)*)"|([^\s\]]+))/i.exec(rawAttrs);
+  if (subroleMatch) {
+    const rawSubrole = subroleMatch[1] !== undefined ? unescapeQuoted(subroleMatch[1]) : subroleMatch[2];
+    const subrole = rawSubrole?.trim();
+    if (subrole) attrs.subrole = subrole;
+  }
+
+  // Strip quoted values and bracketed lists (actions=[...], custom_actions=[...])
+  // before inspecting boolean attributes / bare flags so app-controlled strings cannot spoof flags.
+  const stripped = rawAttrs
+    .replace(/\b(?:actions|custom_actions)=\[[^\]]*\]/gi, ' ')
+    .replace(/\b[A-Za-z_][A-Za-z0-9_]*="(?:[^"\\]|\\.)*"/g, ' ')
+    .replace(/"(?:[^"\\]|\\.)*"/g, ' ');
+
+  const focusedExplicit = /(?:^|\s)focused=(true|false)(?=\s|\]|$)/i.exec(stripped);
+  if (focusedExplicit) {
+    attrs.focused = focusedExplicit[1].toLowerCase() === 'true';
+  } else if (/(?:^|\s)focused(?=\s|\]|$)/i.test(stripped)) {
+    attrs.focused = true;
+  }
+
+  const passwordExplicit = /(?:^|\s)(?:is_password|password)=(true|false)(?=\s|\]|$)/i.exec(stripped);
+  if (passwordExplicit) {
+    if (passwordExplicit[1].toLowerCase() === 'true') attrs.isPassword = true;
+  } else if (/(?:^|\s)password(?=\s|\]|$)/i.test(stripped)) {
+    attrs.isPassword = true;
+  }
+
+  return attrs;
+}
+
+function extractRowLabel(
+  quotedTitle: string | undefined,
+  quotedDesc: string | undefined,
+  legacyParen: string | undefined,
+): string | undefined {
+  const raw = quotedTitle !== undefined
+    ? unescapeQuoted(quotedTitle)
+    : quotedDesc !== undefined
+      ? unescapeQuoted(quotedDesc)
+      : legacyParen;
+  const trimmed = raw?.trim();
+  return trimmed || undefined;
+}
 
 function evict<K, V>(map: Map<K, V>, max: number): void {
   while (map.size > max) {
@@ -95,12 +223,14 @@ function rememberApp(pid: unknown, name?: unknown, bundleId?: unknown): void {
 // ----------------------------------------------------------------------------
 
 /**
- * 从 get_window_state 的 tree_markdown 解析 element_index → {role,label}。
+ * 从 get_window_state 的 tree_markdown 解析 element_index → {role,label,subrole,focused,isPassword}。
  * 行形如：
- *   - [5] AXButton (7) [id=Seven actions=[press]]      ← 括号 label
- *   - [30] AXMenuItem "About This Mac" [id=...]         ← 引号 label
- *   - [217] AXButton [actions=[press]]                  ← 无 label
- *   - [2] AXTextField = "…" (密码) [actions=[...]]      ← 有值时 value 在前，label 仍取括号
+ *   - [5] AXButton (7) [id=Seven actions=[press]]                           ← 0.14.2 括号 label
+ *   - [30] AXMenuItem "About This Mac" [id=...]                             ← 引号 label
+ *   - [2] AXTextField = "…" (密码) [actions=[...]]                          ← 有值时 value 在前，label 仍取括号
+ *   - [2] AXTextField = "…" (description "密码") [id="pwd" actions=[...]]  ← 0.92.2 tree_escaping: 1
+ *   - [1] AXTextField [id="_NS:105" subrole="AXSecureTextField" focused]    ← 0.92.2 subrole + focused
+ *   - [2] Edit "Password" [password actions=["set_value"]]                  ← 0.92.2 Windows UIA
  * 非 actionable 节点（无 [N]）跳过。
  */
 function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
@@ -111,25 +241,81 @@ function parseTreeMarkdown(markdown: string): Map<number, AxElement> {
     const index = Number(m[1]);
     if (!Number.isInteger(index)) continue;
     const role = m[2];
-    const label = (m[3] ?? m[4] ?? '').trim();
-    map.set(index, { role, ...(label ? { label } : {}) });
+    const label = extractRowLabel(m[3], m[4], m[5]);
+    const attrs = parseBracketAttributes(m[6]);
+    map.set(index, {
+      role,
+      ...(label ? { label } : {}),
+      ...(attrs.subrole ? { subrole: attrs.subrole } : {}),
+      ...(attrs.focused !== undefined ? { focused: attrs.focused } : {}),
+      ...(attrs.isPassword ? { isPassword: true } : {}),
+    });
   }
   return map;
 }
 
 /**
- * 扫原始快照文本里是否有 AXSecureTextField 行（索引行与未索引行都算），命中时顺带取
- * 第一个 secure 行的 label 供交回卡展示。行形如 `- [3] AXSecureTextField "Password"` /
- * `  - AXSecureTextField "密码"`（括号 label 同 parseTreeMarkdown 口径）。
+ * 将 structuredContent.elements 合并进元素表：0.92.2 起 `subrole`、`focused`、`is_password`
+ * 在 structured rows 里稳定暴露（即便 tree_markdown 未逐项打印）。
  */
-function scanSecureField(markdown: string): { secure: true; label?: string } | { secure: false } | null {
+function mergeStructuredElements(
+  elements: Map<number, AxElement>,
+  rawElements: unknown,
+): void {
+  if (!Array.isArray(rawElements)) return;
+  for (const raw of rawElements) {
+    if (!isRecord(raw)) continue;
+    const index = typeof raw.element_index === 'number' && Number.isInteger(raw.element_index)
+      ? raw.element_index
+      : undefined;
+    const role = nonEmptyString(raw.role);
+    if (index === undefined || !role) continue;
+    const existing = elements.get(index);
+    const label = existing?.label
+      ?? nonEmptyString(raw.label)
+      ?? nonEmptyString(raw.title)
+      ?? nonEmptyString(raw.description);
+    const subrole = nonEmptyString(raw.subrole) ?? existing?.subrole;
+    const focused = typeof raw.focused === 'boolean' ? raw.focused : existing?.focused;
+    const isPassword = typeof raw.is_password === 'boolean'
+      ? (raw.is_password || undefined)
+      : existing?.isPassword;
+    elements.set(index, {
+      role,
+      ...(label ? { label } : {}),
+      ...(subrole ? { subrole } : {}),
+      ...(focused !== undefined ? { focused } : {}),
+      ...(isPassword ? { isPassword: true } : {}),
+    });
+  }
+}
+
+/**
+ * 扫元素表与原始快照文本里是否有结构性密码框（role=AXSecureTextField / subrole=AXSecureTextField /
+ * Windows UIA is_password / [password]），索引行与未索引行都算。命中时优先取带 label 的那个
+ * 供交回卡展示，无 label 时（如 SecurityAgent 钥匙串框）仍返回 `{ secure: true }`。
+ */
+function scanSecureField(
+  markdown: string,
+  elements: Map<number, AxElement>,
+): { secure: true; label?: string } | null {
+  let fallback: { secure: true } | null = null;
+  for (const el of elements.values()) {
+    if (!isCuaSecureElement(el)) continue;
+    if (el.label) return { secure: true, label: el.label };
+    fallback = { secure: true };
+  }
   for (const rawLine of markdown.split('\n')) {
     const m = rawLine.match(ANY_ROW);
-    if (!m || !SECURE_FIELD_ROLE.test(m[1])) continue;
-    const label = (m[2] ?? m[3] ?? '').trim();
-    return { secure: true, ...(label ? { label } : {}) };
+    if (!m) continue;
+    const role = m[1];
+    const attrs = parseBracketAttributes(m[5]);
+    if (!isCuaSecureElement({ role, subrole: attrs.subrole, isPassword: attrs.isPassword })) continue;
+    const label = extractRowLabel(m[2], m[3], m[4]);
+    if (label) return { secure: true, label };
+    fallback = { secure: true };
   }
-  return null;
+  return fallback;
 }
 
 /** 把工具输出尽量解析成对象（CLI/部分 MCP 返回 JSON），失败返回 null。 */
@@ -154,27 +340,33 @@ export function recordCuaResult(
   output: string,
   structured?: unknown,
 ): void {
-  if (!output && toolName !== 'launch_app') return;
+  if (!output && !structured && toolName !== 'launch_app') return;
   try {
     switch (toolName) {
       case 'get_window_state':
       case 'get_accessibility_tree': {
         const key = windowKey(args.pid, args.window_id);
         if (!key) return;
-        // 优先取 JSON 里的 tree_markdown（已转义还原）；否则把整段输出当 markdown 扫。
-        const obj = tryParseObject(output);
+        const structuredObj = isRecord(structured) ? structured : tryParseObject(output);
+        // 优先取 structured / JSON 里的 tree_markdown（已转义还原）；否则把整段输出当 markdown 扫。
         const markdown =
-          obj && typeof obj.tree_markdown === 'string' ? obj.tree_markdown : output;
+          structuredObj && typeof structuredObj.tree_markdown === 'string'
+            ? structuredObj.tree_markdown
+            : output;
+        const elements = parseTreeMarkdown(markdown);
+        if (structuredObj) {
+          mergeStructuredElements(elements, structuredObj.elements);
+        }
         // 窗口级敏感信号先记（未索引的 secure 行不在元素缓存里，元素缓存空不代表无 secure 行）
-        const secure = scanSecureField(markdown);
+        const secure = scanSecureField(markdown, elements);
+        const isTruncated = markdown.includes(OUTPUT_TRUNCATED_MARKER) || structuredObj?.truncated === true;
         if (secure) {
           windowSecureField.set(key, secure);
         } else if (typeof args.query !== 'string' || !args.query.trim()) {
           // 只有完整快照（无 query 过滤）且未截断的「无 secure 行」才能翻掉既有 true
-          if (!markdown.includes(OUTPUT_TRUNCATED_MARKER)) windowSecureField.set(key, { secure: false });
+          if (!isTruncated) windowSecureField.set(key, { secure: false });
         }
         evict(windowSecureField, MAX_WINDOWS);
-        const elements = parseTreeMarkdown(markdown);
         if (elements.size === 0) return;
         windowElements.delete(key); // 快照整体替换：旧索引作废
         windowElements.set(key, elements);
@@ -182,8 +374,11 @@ export function recordCuaResult(
         return;
       }
       case 'list_apps': {
-        const obj = tryParseObject(output);
-        const apps = obj && Array.isArray(obj.apps) ? obj.apps : Array.isArray(obj) ? obj : null;
+        const structuredApps = isRecord(structured) && Array.isArray(structured.apps)
+          ? structured.apps
+          : undefined;
+        const obj = structuredApps ? null : tryParseObject(output);
+        const apps = structuredApps ?? (obj && Array.isArray(obj.apps) ? obj.apps : Array.isArray(obj) ? obj : null);
         if (!apps) return;
         for (const app of apps as Array<Record<string, unknown>>) {
           rememberApp(app.pid, app.name, app.bundle_id);
@@ -221,8 +416,9 @@ export function recordCuaResult(
 
 /**
  * 窗口级敏感输入信号（ADR-088 一期，消费方 cuaSensitiveStep）：目标窗口的最新快照是否
- * 含 AXSecureTextField。pid+window_id 都在时只看该窗口（目标窗口为界）；只带 pid 时检查
- * 该 pid 的所有缓存窗口（type_text 允许省 window_id）；只带 window_id 时按窗口号反扫。
+ * 含结构性密码框（AXSecureTextField role / subrole=AXSecureTextField / UIA is_password）。
+ * pid+window_id 都在时只看该窗口（目标窗口为界）；只带 pid 时检查该 pid 的所有缓存窗口
+ * （type_text 允许省 window_id）；只带 window_id 时按窗口号反扫。
  * 返回 null = 目标窗口**从未有过快照**（无信号，不得升格交回，见规格 §9 故障态表）；
  * 返回 { secure: false } = 有快照、无 secure 字段（正常窗口，照旧按应用授权链走）。
  */
@@ -256,11 +452,11 @@ export function readCuaWindowSecureField(
   return seen ? { secure: false } : null;
 }
 
-/** 可被点击的角色（索引行 = 带 AX action；这里再剔除输入框/静态文本等不会被「点下去就办事」的角色）。 */
-const CLICKABLE_ROLE = /^ax(button|link|menuitem|menubutton|popupbutton|checkbox|radiobutton|cell|row|toolbarbutton)$/i;
+/** 可被点击的角色（索引行 = 带 AX/UIA action；剔除输入框/静态文本等不会被「点下去就办事」的角色）。 */
+const CLICKABLE_ROLE = /^(?:ax(?:button|link|menuitem|menubutton|popupbutton|checkbox|radiobutton|cell|row|toolbarbutton)|button|hyperlink|menuitem|checkbox|radiobutton|listitem|splitbutton|tabitem)$/i;
 
-/** 文本输入框角色（驱动 0.14.2 把原生密码框 NSSecureTextField 也报成 AXTextField）。 */
-const TEXT_INPUT_ROLE = /^ax(textfield|securetextfield|textarea|combobox)$/i;
+/** 文本输入框角色（兼容 macOS AX 与 Windows UIA Edit/Document/ComboBox）。 */
+const TEXT_INPUT_ROLE = /^(?:ax(?:textfield|securetextfield|textarea|combobox)|edit|document|combobox)$/i;
 
 /** 目标窗口的元素缓存：pid+window_id 都在时只看该窗口；只带 pid 时并集该 pid 的所有缓存窗口。 */
 function cachedWindowElements(args: { pid?: unknown; window_id?: unknown }): Array<Map<number, AxElement>> {
@@ -277,14 +473,17 @@ function cachedWindowElements(args: { pid?: unknown; window_id?: unknown }): Arr
 }
 
 /**
- * 点击类敏感判定的只读查找（ADR-088 二期）：目标元素的 role/label（需 element_index），
+ * 点击类敏感判定的只读查找（ADR-088 二期）：目标元素的 role/label/subrole/focused（需 element_index），
  * 以及目标窗口最新快照里带 label 的可点击行（像素点击的窗口级兜底用）。
  * pid+window_id 都在时只看该窗口；只带 pid 时并集该 pid 的所有缓存窗口。
  * 返回 null = 没有任何缓存快照（无信号，调用方留痕后放行）。
  */
 export function readCuaClickTargets(
   args: { pid?: unknown; window_id?: unknown; element_index?: unknown },
-): { target?: { role: string; label?: string }; clickables: Array<{ role: string; label: string }> } | null {
+): {
+  target?: { role: string; label?: string; subrole?: string; focused?: boolean; isPassword?: boolean };
+  clickables: Array<{ role: string; label: string }>;
+} | null {
   const windows = cachedWindowElements(args);
   if (windows.length === 0) return null;
   const idx = args.element_index;
@@ -300,21 +499,57 @@ export function readCuaClickTargets(
 
 /**
  * 隐式目标输入的窗口级只读查找（ADR-088 二期输入类）：目标窗口最新快照里带 label 的文本输入框。
- * 不带 element_index 的按键 / 粘贴 / 输入落在 pid 当前焦点，驱动 0.14.2 既不报焦点也不报 subrole，
- * 落点框不可知，只能看窗口里有哪些输入框。返回 null = 没有任何缓存快照（无信号）。
+ * 兼容 0.14.2（不报焦点/subrole）与 0.92.2（附带 subrole / focused / isPassword）。
+ * 返回 null = 没有任何缓存快照（无信号）。
  */
 export function readCuaInputFields(
   args: { pid?: unknown; window_id?: unknown },
-): Array<{ role: string; label: string }> | null {
+): Array<{ role: string; label: string; subrole?: string; focused?: boolean; isPassword?: boolean }> | null {
   const windows = cachedWindowElements(args);
   if (windows.length === 0) return null;
-  const inputs: Array<{ role: string; label: string }> = [];
+  const inputs: Array<{ role: string; label: string; subrole?: string; focused?: boolean; isPassword?: boolean }> = [];
   for (const elements of windows) {
     for (const el of elements.values()) {
-      if (el.label && TEXT_INPUT_ROLE.test(el.role)) inputs.push({ role: el.role, label: el.label });
+      if (el.label && TEXT_INPUT_ROLE.test(el.role)) {
+        inputs.push({
+          role: el.role,
+          label: el.label,
+          ...(el.subrole ? { subrole: el.subrole } : {}),
+          ...(el.focused !== undefined ? { focused: el.focused } : {}),
+          ...(el.isPassword ? { isPassword: true } : {}),
+        });
+      }
     }
   }
   return inputs;
+}
+
+/**
+ * 读取目标窗口最新快照里处于键盘焦点的元素（cua-driver 0.92.2+ `focused: true`）。
+ * 若同一 pid 下缓存了多个窗口，优先返回聚焦且具结构性密码信号的元素。
+ * 返回 null = 当前快照未报告焦点（如 0.14.2 或无焦点元素）。
+ */
+export function readCuaFocusedElement(
+  args: { pid?: unknown; window_id?: unknown },
+): { role: string; label?: string; subrole?: string; focused: true; isPassword?: boolean } | null {
+  const windows = cachedWindowElements(args);
+  if (windows.length === 0) return null;
+  let firstFocused: { role: string; label?: string; subrole?: string; focused: true; isPassword?: boolean } | null = null;
+  for (const elements of windows) {
+    for (const el of elements.values()) {
+      if (el.focused !== true) continue;
+      const focusedItem = {
+        role: el.role,
+        ...(el.label ? { label: el.label } : {}),
+        ...(el.subrole ? { subrole: el.subrole } : {}),
+        focused: true as const,
+        ...(el.isPassword ? { isPassword: true } : {}),
+      };
+      if (isCuaSecureElement(el)) return focusedItem;
+      firstFocused = firstFocused ?? focusedItem;
+    }
+  }
+  return firstFocused;
 }
 
 function lookupElement(args: Record<string, unknown>): AxElement | undefined {

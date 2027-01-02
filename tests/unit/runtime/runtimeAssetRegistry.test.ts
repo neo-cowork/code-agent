@@ -49,14 +49,14 @@ describe('runtimeAssetRegistry', () => {
     });
     expect(RUNTIME_ASSET_DEFINITIONS.find((asset) => asset.id === 'computer-use-app')).toMatchObject({
       kind: 'app-bundle',
-      version: '0.14.2',
+      version: '0.92.2',
       pinnedHashes: expect.objectContaining({
         'darwin-arm64': expect.objectContaining({
-          hash: 'efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c',
+          hash: '15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e',
           hashKind: 'pinnedArchiveSha256',
         }),
         'darwin-x64': expect.objectContaining({
-          hash: 'efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c',
+          hash: '15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e',
           hashKind: 'pinnedArchiveSha256',
         }),
       }),

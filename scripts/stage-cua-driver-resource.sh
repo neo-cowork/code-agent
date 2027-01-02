@@ -13,7 +13,64 @@ STAGED_APP="${STAGING_ROOT}/scripts/${CUA_APP_NAME}.app"
 LEGACY_APP="${SCRIPT_DIR}/${CUA_APP_NAME}.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
+UNAME_S="$(uname -s)"
+PLATFORM="${FETCH_PLATFORM_OVERRIDE:-}"
+if [[ -z "${PLATFORM}" ]]; then
+  case "${UNAME_S}" in
+    Darwin) PLATFORM="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) PLATFORM="windows" ;;
+    *) PLATFORM="other" ;;
+  esac
+fi
+
+if [[ "${PLATFORM}" == "windows" ]]; then
+  STAGED_WIN_DIR="${STAGING_ROOT}/scripts/${CUA_WIN_STAGED_DIR_NAME}"
+  CACHED_WIN_DIR="${CUA_CACHE_DIR}/${CUA_WIN_STAGED_DIR_NAME}"
+
+  win_ready() {
+    local dir="$1"
+    [[ -f "${dir}/${CUA_WIN_BIN_NAME}" ]] || return 1
+    [[ -f "${dir}/${CUA_WIN_UIA_BIN_NAME}" ]] || return 1
+    [[ -f "${dir}/.version" ]] || return 1
+    local ver
+    ver="$(tr -d '\r\n' < "${dir}/.version" 2>/dev/null || true)"
+    [[ "${ver}" == "${CUA_DRIVER_VERSION}" ]]
+  }
+
+  mkdir -p "${STAGING_ROOT}/scripts"
+  touch "${STAGING_ROOT}/.metadata_never_index" 2>/dev/null || true
+
+  if win_ready "${STAGED_WIN_DIR}"; then
+    if ! win_ready "${CACHED_WIN_DIR}"; then
+      mkdir -p "${CUA_CACHE_DIR}" 2>/dev/null || true
+      rm -rf "${CACHED_WIN_DIR}.tmp" 2>/dev/null || true
+      if cp -R "${STAGED_WIN_DIR}" "${CACHED_WIN_DIR}.tmp" 2>/dev/null; then
+        rm -rf "${CACHED_WIN_DIR}"
+        mv "${CACHED_WIN_DIR}.tmp" "${CACHED_WIN_DIR}"
+      fi
+    fi
+    echo "[stage-cua-driver-resource] staged Windows driver ready: ${STAGED_WIN_DIR}"
+    exit 0
+  fi
+
+  if win_ready "${CACHED_WIN_DIR}"; then
+    rm -rf "${STAGED_WIN_DIR}"
+    if cp -R "${CACHED_WIN_DIR}" "${STAGED_WIN_DIR}" 2>/dev/null && win_ready "${STAGED_WIN_DIR}"; then
+      echo "[stage-cua-driver-resource] restored Windows driver from machine cache: ${CACHED_WIN_DIR}"
+      exit 0
+    fi
+    rm -rf "${STAGED_WIN_DIR}"
+  fi
+
+  cat >&2 <<EOF
+[stage-cua-driver-resource] missing staged Windows cua-driver (${CUA_DRIVER_VERSION}) at ${STAGED_WIN_DIR}
+Run:
+  bash scripts/fetch-cua-driver.sh
+EOF
+  exit 1
+fi
+
+if [[ "${PLATFORM}" != "darwin" ]]; then
   echo "[stage-cua-driver-resource] skipped: cua-driver app bundle is macOS-only"
   exit 0
 fi

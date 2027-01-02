@@ -159,15 +159,15 @@ function createRuntimeAssetDefinitions(
       delivery: 'bundled',
       resourceName: 'Agent Neo Computer Use.app',
       resourceKind: 'directory',
-      version: '0.14.2',
+      version: '0.92.2',
       platforms: DARWIN_PLATFORMS,
       pinnedHashes: {
         'darwin-arm64': {
-          hash: 'efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c',
+          hash: '15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e',
           hashKind: 'pinnedArchiveSha256',
         },
         'darwin-x64': {
-          hash: 'efc8f88a2f6e7424ab68d080331fd6aa94ef699153f2631d7a9214515151098c',
+          hash: '15108b26dd2e3477f742e0b5b4225999afe3013a010e8206509a508bf6ecb31e',
           hashKind: 'pinnedArchiveSha256',
         },
       },

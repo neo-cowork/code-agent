@@ -70,6 +70,8 @@ export type CuaStatefulComputerUseRequest =
       stateId: string;
       mutation: ComputerUseMutationV1;
       expect?: ComputerUseExpectationV1;
+      /** Allow background AX element actions on occluded/off-Space windows with valid backing. */
+      allowOffSpaceBackground?: boolean;
       /** Host-only execute_goal intent. The public request parser never reads this field. */
       appendLine?: string;
     };
@@ -291,9 +293,36 @@ function ownerKey(
   ]);
 }
 
+interface RootBackingMeta {
+  minimized?: boolean;
+  kind?: string;
+}
+
+interface CuaStateAdapterOptions {
+  /**
+   * Allow background AX element-backed actions on occluded or off-Space windows
+   * when the driver reports valid window and AX backing. Screen annotations,
+   * foreground delivery, coordinate/point mutations, drag, minimized windows,
+   * and degraded observations remain strictly rejected.
+   */
+  allowOffSpaceBackground?: boolean;
+}
+
+function parseRootMeta(value: unknown): RootBackingMeta | null {
+  if (!isRecord(value)) return null;
+  const minimized = typeof value.minimized === 'boolean' ? value.minimized : undefined;
+  const kind = nonEmptyString(value.kind);
+  if (minimized === undefined && !kind) return null;
+  return {
+    ...(minimized !== undefined ? { minimized } : {}),
+    ...(kind ? { kind } : {}),
+  };
+}
+
 export class CuaStateAdapter {
   private readonly statesByOwner = new Map<string, Map<string, StoredState>>();
   private readonly rootsByOwner = new Map<string, Map<string, ComputerUseRootRefV1>>();
+  private readonly rootMetaByOwner = new Map<string, Map<string, RootBackingMeta>>();
   private readonly startedOwners = new Set<string>();
   private readonly hostRevisions = new Map<string, number>();
 
@@ -301,6 +330,7 @@ export class CuaStateAdapter {
     private readonly driver: CuaDriverPort,
     private readonly now: () => number = Date.now,
     private readonly createId: () => string = randomUUID,
+    private readonly options: CuaStateAdapterOptions = {},
   ) {}
 
   async execute(
@@ -368,6 +398,7 @@ export class CuaStateAdapter {
     const key = ownerKey(context);
     this.statesByOwner.delete(key);
     this.rootsByOwner.delete(key);
+    this.rootMetaByOwner.delete(key);
   }
 
   async readAnnotationTarget(
@@ -433,8 +464,20 @@ export class CuaStateAdapter {
     }
     const structured = result.structured ?? parseJsonObject(result.output);
     const windows = structured && Array.isArray(structured.windows) ? structured.windows : [];
-    const roots = windows.map(parseRoot).filter((root): root is ComputerUseRootRefV1 => Boolean(root));
-    if (cacheRoots) this.rootsByOwner.set(ownerKey(context), new Map(roots.map((root) => [rootKey(root), root])));
+    const roots: ComputerUseRootRefV1[] = [];
+    const metaByRoot = new Map<string, RootBackingMeta>();
+    for (const rawWindow of windows) {
+      const root = parseRoot(rawWindow);
+      if (!root) continue;
+      roots.push(root);
+      const meta = parseRootMeta(rawWindow);
+      if (meta) metaByRoot.set(rootKey(root), meta);
+    }
+    if (cacheRoots) {
+      const owner = ownerKey(context);
+      this.rootsByOwner.set(owner, new Map(roots.map((root) => [rootKey(root), root])));
+      this.rootMetaByOwner.set(owner, metaByRoot);
+    }
     return roots;
   }
 
@@ -573,7 +616,10 @@ export class CuaStateAdapter {
     }
     const invalid = this.validateStateForAction(state);
     if (invalid) return this.actionResponse(stateError(request.stateId, invalid.kind, invalid.message, evidenceRef));
-    const targetInvalid = await this.validateCurrentRoot(state, context);
+    const targetInvalid = await this.validateCurrentRoot(state, context, 'action', {
+      mutation: request.mutation,
+      allowOffSpaceBackground: request.allowOffSpaceBackground,
+    });
     if (targetInvalid) {
       return this.actionResponse(stateError(
         request.stateId,
@@ -820,6 +866,10 @@ export class CuaStateAdapter {
     state: StoredState,
     context: CuaDriverCallContext,
     purpose: 'action' | 'annotation' = 'action',
+    actionOptions?: {
+      mutation?: ComputerUseMutationV1;
+      allowOffSpaceBackground?: boolean;
+    },
   ): Promise<{ kind: ComputerUseStateErrorKindV1; message: string } | null> {
     let roots: ComputerUseRootRefV1[];
     try {
@@ -830,7 +880,8 @@ export class CuaStateAdapter {
         message: `window identity preflight failed: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    const current = roots.find((root) => rootKey(root) === rootKey(state.view.root));
+    const key = rootKey(state.view.root);
+    const current = roots.find((root) => rootKey(root) === key);
     if (!current) {
       return { kind: 'target_missing', message: 'the observed app/window no longer exists' };
     }
@@ -838,7 +889,17 @@ export class CuaStateAdapter {
       return { kind: 'state_conflict', message: 'the window id now belongs to a different application' };
     }
     if (current.isOnScreen === false || current.onCurrentSpace === false) {
-      return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
+      const rootMeta = this.rootMetaByOwner.get(ownerKey(context))?.get(key);
+      const allowOffSpace = purpose === 'action' && this.canActOnOffSpaceRoot(
+        state,
+        current,
+        rootMeta,
+        actionOptions?.mutation,
+        actionOptions?.allowOffSpaceBackground,
+      );
+      if (!allowOffSpace) {
+        return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
+      }
     }
     if (purpose === 'annotation') {
       // AX coordinates are absolute. Never translate a cached frame after a move or resize.
@@ -847,13 +908,44 @@ export class CuaStateAdapter {
       if (!before || before.x !== now?.x || before.y !== now.y
         || before.width !== now.width || before.height !== now.height) {
         const cache = this.rootsByOwner.get(ownerKey(state));
-        const key = rootKey(state.view.root);
         if (cache?.get(key) === state.view.root) cache.delete(key);
         state.annotationStale = true;
         return { kind: 'stale_state', message: 'window bounds changed or unavailable' };
       }
     }
     return null;
+  }
+
+  /**
+   * Determines whether an occluded or off-Space window can safely receive a
+   * background AX action without touching the user's active Space or foreground.
+   * All stale-ref, TTL, generation, revision, and app-identity fences have
+   * already been verified before reaching this check.
+   */
+  private canActOnOffSpaceRoot(
+    state: StoredState,
+    current: ComputerUseRootRefV1,
+    meta: RootBackingMeta | undefined,
+    mutation: ComputerUseMutationV1 | undefined,
+    requestAllowOffSpace: boolean | undefined,
+  ): boolean {
+    const enabled = requestAllowOffSpace ?? this.options.allowOffSpaceBackground ?? false;
+    if (!enabled || !mutation) return false;
+    // Never deliver foreground input, coordinate clicks, or drags to a non-visible window.
+    if (mutation.deliveryMode === 'foreground' || mutation.point || mutation.kind === 'drag') {
+      return false;
+    }
+    // Require an AX element-backed target present in the verified observation state.
+    if (!mutation.elementRef || !state.elements.has(mutation.elementRef)) return false;
+    if (state.view.degraded === true || state.elements.size === 0 || !state.providerSnapshotId) {
+      return false;
+    }
+    // Reject minimized windows and non-actionable helper/indicator windows.
+    if (meta?.minimized === true) return false;
+    if (meta?.kind === 'window_sharing_indicator' || meta?.kind === 'passive_popup') return false;
+    // Reject degenerate window bounds if the driver explicitly reported them.
+    if (current.bounds && !usableAnnotationFrame(current.bounds)) return false;
+    return true;
   }
 
   private buildActionArgs(

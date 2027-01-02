@@ -265,7 +265,7 @@ export async function tryAcquireCuaLock(sessionId: string): Promise<CuaAcquireRe
 
 /**
  * 不动鼠标键盘、不改桌面状态的工具，无需互斥。未列出的一律按操控类处理。
- * 清单对照 cua-driver 0.14.2 tools/list；未列出的一律按写操作处理。
+ * 清单对照 cua-driver 0.14.2 → 0.92.2 tools/list；未列出的一律按写操作处理。
  * start_session/end_session 只声明 run 身份/清理 agent cursor，不碰桌面：
  * end_session 尤其必须放行，否则被锁挡住的 run 无法善后自己的 cursor。
  */
@@ -287,6 +287,8 @@ export const CUA_READONLY_TOOLS = new Set([
   'check_for_update',
   'start_session',
   'end_session',
+  'get_session',
+  'list_sessions',
 ]);
 
 /**
