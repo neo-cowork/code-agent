@@ -27,6 +27,7 @@ export function buildManagedBrowserSessionState(args: {
   running: boolean;
   tabCount: number;
   activeTab: BrowserTab | null;
+  tabs?: BrowserTab[];
   mode: ManagedBrowserMode;
   providerDiagnostics: BrowserProviderDiagnostics;
   profileDir: string;
@@ -35,6 +36,17 @@ export function buildManagedBrowserSessionState(args: {
   blockedHosts: string[];
   lastTrace: WorkbenchActionTrace | null;
 }): ManagedBrowserSessionState {
+  const toTabSnapshot = (tab: BrowserTab) => ({
+    id: tab.id,
+    url: tab.url,
+    title: tab.title,
+    canGoBack: Boolean(tab.canGoBack),
+    canGoForward: Boolean(tab.canGoForward),
+    faviconUrl: tab.faviconUrl || null,
+    active: args.activeTab?.id === tab.id,
+    agentControlled: Boolean(tab.agentControlled),
+  });
+  const sourceTabs = args.tabs ?? (args.activeTab ? [args.activeTab] : []);
   return {
     sessionId: args.sessionId,
     profileId: args.profileId,
@@ -50,16 +62,8 @@ export function buildManagedBrowserSessionState(args: {
     accountState: args.accountState,
     running: args.running,
     tabCount: args.tabCount,
-    activeTab: args.activeTab
-      ? {
-        id: args.activeTab.id,
-        url: args.activeTab.url,
-        title: args.activeTab.title,
-        canGoBack: Boolean(args.activeTab.canGoBack),
-        canGoForward: Boolean(args.activeTab.canGoForward),
-        faviconUrl: args.activeTab.faviconUrl || null,
-      }
-      : null,
+    activeTab: args.activeTab ? toTabSnapshot(args.activeTab) : null,
+    tabs: sourceTabs.map(toTabSnapshot),
     mode: args.mode,
     provider: args.providerDiagnostics.provider,
     requestedProvider: args.providerDiagnostics.requestedProvider,

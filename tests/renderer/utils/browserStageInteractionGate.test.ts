@@ -57,4 +57,40 @@ describe('browserStageInteractionGate', () => {
       ready: false,
     })).toBe('not-ready');
   });
+
+  it('agent 忙时允许非阻塞 wheel 滚动与 inspect 透传（不弹抢占确认）', () => {
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      agentSurfaceBusy: true,
+      inputKind: 'wheel',
+    })).toBe('allowed');
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      agentSurfaceBusy: true,
+      inputKind: 'inspect',
+    })).toBe('allowed');
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      agentSurfaceBusy: true,
+      annotateMode: true,
+      inputKind: 'inspect',
+    })).toBe('allowed');
+    // 写入型输入（click/key/drag）仍需抢占确认
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      agentSurfaceBusy: true,
+      inputKind: 'click',
+    })).toBe('needs-preempt-confirm');
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      agentSurfaceBusy: true,
+      inputKind: 'drag',
+    })).toBe('needs-preempt-confirm');
+    // 外会话仍严格禁止 wheel/inspect
+    expect(resolveBrowserStageInteractionGate({
+      ...base,
+      ownedByCurrentSession: false,
+      inputKind: 'wheel',
+    })).toBe('foreign-session');
+  });
 });

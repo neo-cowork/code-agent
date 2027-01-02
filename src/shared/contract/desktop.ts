@@ -51,6 +51,72 @@ export interface ManagedBrowserTabSnapshot {
   canGoForward?: boolean;
   /** 当前页 favicon；缺失时 renderer 回落 Globe 图标。 */
   faviconUrl?: string | null;
+  /** Whether this tab is currently active in the managed browser. */
+  active?: boolean;
+  /** Whether Neo (agent surface) is currently controlling this tab. */
+  agentControlled?: boolean;
+}
+
+export interface BrowserInspectedElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface BrowserInspectedElementStyles {
+  color: string;
+  backgroundColor: string;
+  fontFamily: string;
+  fontSize: string;
+  fontWeight: string;
+  lineHeight: string;
+  padding: string;
+  margin: string;
+  borderRadius: string;
+}
+
+export interface BrowserInspectedElement {
+  tagName: string;
+  selector: string;
+  accessibleName: string | null;
+  role: string | null;
+  textSnippet: string;
+  rect: BrowserInspectedElementRect;
+  computedStyles: BrowserInspectedElementStyles;
+  /** React component name when `__reactFiber$` is detected on localhost. */
+  reactComponentName?: string | null;
+  /** Innermost-to-outer React component stack (capped, localhost only). */
+  reactComponentStack?: string[];
+  /** True when the inspected page is served on localhost / loopback. */
+  isLocalhost?: boolean;
+}
+
+export interface BrowserAreaInspectionResult {
+  rect: BrowserInspectedElementRect;
+  elements: BrowserInspectedElement[];
+}
+
+export interface BrowserStylePreviewPatch {
+  textContent?: string;
+  color?: string;
+  backgroundColor?: string;
+  fontSize?: string;
+  padding?: string;
+  margin?: string;
+}
+
+export interface BrowserStylePreviewEntry {
+  selector: string;
+  property: keyof BrowserStylePreviewPatch;
+  before: string;
+  after: string;
+}
+
+export interface BrowserStylePreviewResult {
+  applied: boolean;
+  selector: string;
+  diffs: BrowserStylePreviewEntry[];
 }
 
 export interface ManagedBrowserAccountStateSummary {
@@ -380,6 +446,8 @@ export interface ManagedBrowserSessionState {
   running: boolean;
   tabCount: number;
   activeTab?: ManagedBrowserTabSnapshot | null;
+  /** Full list of open tabs in this managed browser session. */
+  tabs?: ManagedBrowserTabSnapshot[];
   mode?: ManagedBrowserMode;
   provider?: ManagedBrowserProvider | null;
   requestedProvider?: ManagedBrowserProviderPreference | null;

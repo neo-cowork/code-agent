@@ -20,6 +20,8 @@ export interface BrowserTab {
   canGoForward?: boolean;
   /** 当前页 favicon URL（http(s)/data）；拿不到为 null/undefined，页签回落 Globe。 */
   faviconUrl?: string | null;
+  /** Whether Neo (agent) is driving this tab rather than a user-opened tab. */
+  agentControlled?: boolean;
 }
 
 export interface ScreenshotResult {

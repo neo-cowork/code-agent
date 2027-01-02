@@ -12,10 +12,12 @@ import { channelSchema } from './core';
 const WorkspaceDomainRequestSchema = z.object({
   action: z.enum([
     'adoptKeptResultPage',
+    'applyBrowserStylePreview',
     'artifactUserState',
     'classifyPreviewFile',
     'closeLinkInRail',
     'controlUserBrowserHistory',
+    'controlUserBrowserTab',
     'createFile',
     'createFolder',
     'createShareLink',
@@ -86,6 +88,7 @@ const WorkspaceDomainRequestSchema = z.object({
     'importDesignImage',
     'importDesignImageFromPath',
     'inspectArchive',
+    'inspectBrowserElementAtPoint',
     'inspectPresentation',
     'listBrands',
     'listCustomImageModels',

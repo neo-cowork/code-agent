@@ -30,15 +30,39 @@ export const BROWSER_ANNOTATION_COPY: Record<
   {
     noComment: string;
     header: string;
+    elementHeader: string;
+    areaHeader: string;
+    styleDiffHeading: string;
+    containedElementsHeading: string;
+    selectorLabel: string;
+    componentLabel: string;
+    rectLabel: string;
+    noteLabel: string;
   }
 > = {
   zh: {
     noComment: '(无评论)',
     header: '浏览器批注',
+    elementHeader: '浏览器元素引用',
+    areaHeader: '浏览器区域引用',
+    styleDiffHeading: '样式预览调整',
+    containedElementsHeading: '区域内元素',
+    selectorLabel: '选择器',
+    componentLabel: '组件',
+    rectLabel: '区域坐标',
+    noteLabel: '修改说明',
   },
   en: {
     noComment: '(no comment)',
     header: 'Browser annotation',
+    elementHeader: 'Browser element quote',
+    areaHeader: 'Browser area quote',
+    styleDiffHeading: 'Style preview diff',
+    containedElementsHeading: 'Elements in region',
+    selectorLabel: 'Selector',
+    componentLabel: 'Component',
+    rectLabel: 'Region',
+    noteLabel: 'Note',
   },
 };
 

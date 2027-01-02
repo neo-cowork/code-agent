@@ -173,6 +173,7 @@ export function useBrowserStageUserInput(
       ready,
       agentSurfaceBusy,
       interactionPreempted,
+      inputKind: payload.kind,
     });
     if (reason === 'needs-preempt-confirm') {
       pendingInputsRef.current.push(payload);

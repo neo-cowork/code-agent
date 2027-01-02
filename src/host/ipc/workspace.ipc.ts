@@ -762,14 +762,19 @@ async function handleExtractBrandFromImage(payload: { dataUrl?: string; imagePat
 // Public Registration
 // ----------------------------------------------------------------------------
 
+type WorkspaceUserBrowserLinks = Pick<
+  UserBrowserLinkService,
+  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
+> & Partial<Pick<
+  UserBrowserLinkService,
+  'controlTab' | 'inspectElement' | 'applyStylePreview'
+>>;
+
 interface WorkspaceRouteCtx {
   getMainWindow: () => AppWindow | null;
   getAppService: () => AgentApplicationService | null;
   getConfigService: () => ConfigService | null;
-  getUserBrowserLinks: () => Pick<
-    UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
-  >;
+  getUserBrowserLinks: () => WorkspaceUserBrowserLinks;
 }
 
 /**
@@ -999,6 +1004,101 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
       height: viewportPayload.height,
     });
   },
+  controlUserBrowserTab: async ({ getUserBrowserLinks }, payload) => {
+    const tabPayload = payload as {
+      conversationId: string;
+      workspace?: string;
+      action: 'new' | 'switch' | 'close';
+      tabId?: string;
+      url?: string;
+    };
+    const links = getUserBrowserLinks();
+    if (!links.controlTab) {
+      throw new Error('User browser tab control is unavailable.');
+    }
+    return await links.controlTab({
+      conversationId: tabPayload.conversationId,
+      workspace: await resolveUserBrowserWorkspace(
+        tabPayload.conversationId,
+        tabPayload.workspace,
+      ),
+      action: tabPayload.action,
+      tabId: tabPayload.tabId,
+      url: tabPayload.url,
+    });
+  },
+  inspectBrowserElementAtPoint: async ({ getUserBrowserLinks }, payload) => {
+    const inspectPayload = payload as
+      | { conversationId: string; workspace?: string; mode?: 'point'; x: number; y: number }
+      | {
+        conversationId: string;
+        workspace?: string;
+        mode: 'rect';
+        rect: { x: number; y: number; width: number; height: number };
+      };
+    const links = getUserBrowserLinks();
+    if (!links.inspectElement) {
+      throw new Error('Browser element inspection is unavailable.');
+    }
+    const workspace = await resolveUserBrowserWorkspace(
+      inspectPayload.conversationId,
+      inspectPayload.workspace,
+    );
+    if (inspectPayload.mode === 'rect') {
+      return await links.inspectElement({
+        conversationId: inspectPayload.conversationId,
+        workspace,
+        mode: 'rect',
+        rect: inspectPayload.rect,
+      });
+    }
+    return await links.inspectElement({
+      conversationId: inspectPayload.conversationId,
+      workspace,
+      mode: 'point',
+      x: inspectPayload.x,
+      y: inspectPayload.y,
+    });
+  },
+  applyBrowserStylePreview: async ({ getUserBrowserLinks }, payload) => {
+    const stylePayload = payload as
+      | {
+        conversationId: string;
+        workspace?: string;
+        action: 'apply';
+        selector: string;
+        patch: Record<string, string | undefined>;
+      }
+      | {
+        conversationId: string;
+        workspace?: string;
+        action: 'clear';
+        selector?: string;
+      };
+    const links = getUserBrowserLinks();
+    if (!links.applyStylePreview) {
+      throw new Error('Browser style preview is unavailable.');
+    }
+    const workspace = await resolveUserBrowserWorkspace(
+      stylePayload.conversationId,
+      stylePayload.workspace,
+    );
+    if (stylePayload.action === 'clear') {
+      return await links.applyStylePreview({
+        conversationId: stylePayload.conversationId,
+        workspace,
+        action: 'clear',
+        selector: stylePayload.selector,
+      });
+    }
+    return await links.applyStylePreview({
+      conversationId: stylePayload.conversationId,
+      workspace,
+      action: 'apply',
+      selector: stylePayload.selector,
+      patch: stylePayload.patch,
+    });
+  },
   closeLinkInRail: async ({ getUserBrowserLinks }, payload) => {
     const closePayload = payload as { conversationId: string; reason?: 'user' | 'session-switch' };
     return await getUserBrowserLinks().end(
@@ -1125,10 +1225,7 @@ export function registerWorkspaceHandlers(
   getMainWindow: () => AppWindow | null,
   getAppService: () => AgentApplicationService | null,
   getConfigService: () => ConfigService | null,
-  getUserBrowserLinks: () => Pick<
-    UserBrowserLinkService,
-    'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
-  > = getUserBrowserLinkService,
+  getUserBrowserLinks: () => WorkspaceUserBrowserLinks = getUserBrowserLinkService,
 ): void {
   installDomainRoutes(ipcMain, workspaceRoutes, { getMainWindow, getAppService, getConfigService, getUserBrowserLinks });
 }

@@ -7,6 +7,14 @@ import { DemoObservations } from './demoObservation';
 import { randomUUID } from 'node:crypto';
 import type { SurfaceConversationSnapshotV1 } from '../../../shared/contract/surfaceExecution';
 import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../shared/contract/surfaceExecution';
+import type {
+  BrowserAreaInspectionResult,
+  BrowserInspectedElement,
+  BrowserInspectedElementRect,
+  BrowserStylePreviewPatch,
+  BrowserStylePreviewResult,
+  ManagedBrowserSessionState,
+} from '../../../shared/contract/desktop';
 import {
   validateUserBrowserInputPayload,
   type UserBrowserInputPayload,
@@ -84,6 +92,59 @@ export interface AdoptKeptResultPageInput {
   conversationId: string;
   workspace: string;
 }
+
+type UserBrowserTabAction = 'new' | 'switch' | 'close';
+
+interface ControlUserBrowserTabInput {
+  conversationId: string;
+  workspace: string;
+  action: UserBrowserTabAction;
+  tabId?: string;
+  url?: string;
+}
+
+interface ControlUserBrowserTabResult {
+  snapshot: SurfaceConversationSnapshotV1;
+  managedSession: ManagedBrowserSessionState;
+}
+
+type InspectBrowserElementInput =
+  | {
+    conversationId: string;
+    workspace: string;
+    mode: 'point';
+    x: number;
+    y: number;
+  }
+  | {
+    conversationId: string;
+    workspace: string;
+    mode: 'rect';
+    rect: BrowserInspectedElementRect;
+  };
+
+type InspectBrowserElementResult =
+  | { mode: 'point'; element: BrowserInspectedElement | null }
+  | { mode: 'rect'; area: BrowserAreaInspectionResult };
+
+type ApplyBrowserStylePreviewInput =
+  | {
+    conversationId: string;
+    workspace: string;
+    action: 'apply';
+    selector: string;
+    patch: BrowserStylePreviewPatch;
+  }
+  | {
+    conversationId: string;
+    workspace: string;
+    action: 'clear';
+    selector?: string;
+  };
+
+type ApplyBrowserStylePreviewResult =
+  | { action: 'apply'; result: BrowserStylePreviewResult }
+  | { action: 'clear'; cleared: boolean };
 
 type UserBrowserRuntime = Pick<SurfaceExecutionRuntime, 'endRun' | 'snapshotConversation'>;
 type UserBrowserAdapter = Pick<ManagedBrowserProviderAdapter, 'execute'>;
@@ -393,6 +454,144 @@ export class UserBrowserLinkService {
       throw new Error(result.error || 'User browser setViewport failed.');
     }
     return this.runtime.snapshotConversation(conversationId);
+  }
+
+  /**
+   * Browser Workbench 2.0: multi-tab management (new / switch / close user tab).
+   */
+  async controlTab(input: ControlUserBrowserTabInput): Promise<ControlUserBrowserTabResult> {
+    const conversationId = input.conversationId.trim();
+    const workspace = input.workspace.trim();
+    if (!conversationId || !workspace) {
+      throw new Error('User browser tab control requires conversationId and workspace.');
+    }
+    const action = input.action;
+    if (action !== 'new' && action !== 'switch' && action !== 'close') {
+      throw new Error(`Unsupported browser tab action: ${String(action)}`);
+    }
+    const tabId = input.tabId?.trim();
+    if ((action === 'switch' || action === 'close') && !tabId) {
+      throw new Error(`User browser tab ${action} requires tabId.`);
+    }
+    const url = input.url?.trim() ? requireHttpUrl(input.url.trim()) : undefined;
+    const run = this.ensureRun(conversationId, workspace);
+    const providerAction = action === 'new' ? 'new_tab' : action === 'switch' ? 'switch_tab' : 'close_tab';
+    let managedSession: ManagedBrowserSessionState | null = null;
+
+    const result = await this.adapter.execute({
+      identity: run.identity,
+      operationId: `user-browser-link:${providerAction}:${randomUUID()}`,
+      action: providerAction,
+      params: { action: providerAction, ...(tabId ? { tabId } : {}), ...(url ? { url } : {}) },
+      async executeProvider(_signal, browserService) {
+        run.browser = browserService;
+        if (action === 'new') {
+          await browserService.newTab(url, { agentControlled: false });
+        } else if (action === 'switch') {
+          await browserService.switchTab(tabId!);
+        } else {
+          await browserService.closeTab(tabId!);
+        }
+        noteUserActivity(browserService);
+        managedSession = browserService.getSessionState();
+        return { success: true, output: `Browser ${providerAction}` };
+      },
+    });
+
+    if (!result.success || !managedSession) {
+      throw new Error(result.error || `User browser ${providerAction} failed.`);
+    }
+    return {
+      snapshot: this.runtime.snapshotConversation(conversationId),
+      managedSession,
+    };
+  }
+
+  /**
+   * Browser Workbench 2.0: whitelisted DOM element / area inspection.
+   * Reuses the already-bound managed browser directly for low-latency hover inspection.
+   */
+  async inspectElement(input: InspectBrowserElementInput): Promise<InspectBrowserElementResult> {
+    const conversationId = input.conversationId.trim();
+    const workspace = input.workspace.trim();
+    if (!conversationId || !workspace) {
+      throw new Error('Browser element inspection requires conversationId and workspace.');
+    }
+    const run = this.ensureRun(conversationId, workspace);
+
+    const runOnBrowser = async (browserService: BrowserService): Promise<InspectBrowserElementResult> => {
+      if (input.mode === 'point') {
+        const element = await browserService.inspectElementAtPoint(input.x, input.y);
+        return { mode: 'point', element };
+      }
+      const area = await browserService.inspectElementsInRect(input.rect);
+      return { mode: 'rect', area };
+    };
+
+    if (run.browser?.isRunning() && run.browser.getActiveTab()) {
+      return runOnBrowser(run.browser);
+    }
+
+    let inspected: InspectBrowserElementResult | null = null;
+    const result = await this.adapter.execute({
+      identity: run.identity,
+      operationId: `user-browser-link:inspect:${randomUUID()}`,
+      action: 'get_elements',
+      params: { action: 'get_elements', mode: input.mode },
+      async executeProvider(_signal, browserService) {
+        run.browser = browserService;
+        inspected = await runOnBrowser(browserService);
+        return { success: true, output: `Inspected browser ${input.mode}` };
+      },
+    });
+    if (!result.success || !inspected) {
+      throw new Error(result.error || 'Browser element inspection failed.');
+    }
+    return inspected;
+  }
+
+  /**
+   * Browser Workbench 2.0: reversible live CSS style preview (Design Mode).
+   */
+  async applyStylePreview(input: ApplyBrowserStylePreviewInput): Promise<ApplyBrowserStylePreviewResult> {
+    const conversationId = input.conversationId.trim();
+    const workspace = input.workspace.trim();
+    if (!conversationId || !workspace) {
+      throw new Error('Browser style preview requires conversationId and workspace.');
+    }
+    const run = this.ensureRun(conversationId, workspace);
+
+    const runOnBrowser = async (browserService: BrowserService): Promise<ApplyBrowserStylePreviewResult> => {
+      if (input.action === 'clear') {
+        const { cleared } = await browserService.clearStylePreview(input.selector);
+        noteUserActivity(browserService);
+        return { action: 'clear', cleared };
+      }
+      const previewResult = await browserService.applyStylePreview(input.selector, input.patch);
+      noteUserActivity(browserService);
+      return { action: 'apply', result: previewResult };
+    };
+
+    if (run.browser?.isRunning() && run.browser.getActiveTab()) {
+      return runOnBrowser(run.browser);
+    }
+
+    let previewOutput: ApplyBrowserStylePreviewResult | null = null;
+    const result = await this.adapter.execute({
+      identity: run.identity,
+      operationId: `user-browser-link:style_preview:${randomUUID()}`,
+      action: 'get_elements',
+      params: { action: 'get_elements', previewAction: input.action },
+      async executeProvider(_signal, browserService) {
+        run.browser = browserService;
+        previewOutput = await runOnBrowser(browserService);
+        return { success: true, output: `Style preview ${input.action}` };
+      },
+    });
+    if (!result.success || !previewOutput) {
+      throw new Error(result.error || 'Browser style preview failed.');
+    }
+    return previewOutput;
   }
 
   /**

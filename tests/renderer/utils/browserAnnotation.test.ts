@@ -3,6 +3,10 @@ import {
   buildBrowserAnnotationCapture,
   buildBrowserAnnotationMessageText,
   buildBrowserAnnotationPinListText,
+  buildBrowserAreaAnnotationMessageText,
+  buildBrowserElementAnnotationMessageText,
+  buildBrowserStructuredAnnotationCapture,
+  buildBrowserStyleDiffText,
 } from '../../../src/renderer/utils/browserAnnotation';
 
 describe('browserAnnotation 附件构造（N3）', () => {
@@ -47,5 +51,99 @@ describe('browserAnnotation 附件构造（N3）', () => {
     expect(capture.axText).toContain('pin2: 改这里');
     expect(capture.textSource).toBe('ax');
     expect(capture.textReady).toBe(true);
+  });
+
+  it('构造 Pick Element + React Fiber + Style Adjuster diff 消息与附件', () => {
+    const element = {
+      tagName: 'button',
+      selector: '[data-testid="cta-btn"]',
+      accessibleName: 'Start now',
+      role: 'button',
+      textSnippet: 'Start now',
+      rect: { x: 40, y: 80, width: 140, height: 40 },
+      computedStyles: {
+        color: 'rgb(255, 255, 255)',
+        backgroundColor: 'rgb(14, 165, 233)',
+        fontFamily: 'Inter',
+        fontSize: '14px',
+        fontWeight: '600',
+        lineHeight: '20px',
+        padding: '8px 16px',
+        margin: '0px',
+        borderRadius: '8px',
+      },
+      reactComponentName: 'HeroCtaButton',
+      reactComponentStack: ['HeroCtaButton', 'HeroSection'],
+      isLocalhost: true,
+    };
+    const styleDiffs = [
+      { selector: '[data-testid="cta-btn"]', property: 'backgroundColor' as const, before: 'rgb(14, 165, 233)', after: '#10b981' },
+      { selector: '[data-testid="cta-btn"]', property: 'textContent' as const, before: 'Start now', after: 'Get started' },
+    ];
+    expect(buildBrowserStyleDiffText(styleDiffs, 'en')).toContain('backgroundColor: "rgb(14, 165, 233)" -> "#10b981"');
+
+    const msg = buildBrowserElementAnnotationMessageText({
+      element,
+      styleDiffs,
+      comment: 'Apply this green CTA style in source code',
+      pageUrl: 'http://localhost:5173/',
+      pageTitle: 'Local App',
+      language: 'en',
+    });
+    expect(msg).toContain('Browser element quote');
+    expect(msg).toContain('[data-testid="cta-btn"]');
+    expect(msg).toContain('<HeroCtaButton />');
+    expect(msg).toContain('HeroCtaButton < HeroSection');
+    expect(msg).toContain('textContent: "Start now" -> "Get started"');
+    expect(msg).toContain('Apply this green CTA style in source code');
+
+    const capture = buildBrowserStructuredAnnotationCapture({
+      summaryText: msg,
+      screenshotDataUrl: 'data:image/png;base64,xyz',
+      pageUrl: 'http://localhost:5173/',
+      pageTitle: 'Local App',
+      windowFrame: element.rect,
+      requestId: 'inspect-1',
+    });
+    expect(capture.appName).toBe('localhost');
+    expect(capture.windowFrame).toEqual(element.rect);
+    expect(capture.axText).toContain('<HeroCtaButton />');
+  });
+
+  it('构造 Select Area 区域与包含元素引用消息', () => {
+    const text = buildBrowserAreaAnnotationMessageText({
+      area: {
+        rect: { x: 10, y: 20, width: 300, height: 150 },
+        elements: [
+          {
+            tagName: 'h2',
+            selector: 'h2.card-title',
+            accessibleName: 'Pricing',
+            role: 'heading',
+            textSnippet: 'Pricing',
+            rect: { x: 20, y: 30, width: 100, height: 28 },
+            computedStyles: {
+              color: '#fff',
+              backgroundColor: 'transparent',
+              fontFamily: 'Inter',
+              fontSize: '20px',
+              fontWeight: '700',
+              lineHeight: '28px',
+              padding: '0px',
+              margin: '0px',
+              borderRadius: '0px',
+            },
+          },
+        ],
+      },
+      comment: 'Tighten card spacing here',
+      pageUrl: 'http://localhost:3000/pricing',
+      pageTitle: 'Pricing',
+      language: 'zh',
+    });
+    expect(text).toContain('浏览器区域引用');
+    expect(text).toContain('x=10, y=20, 300x150');
+    expect(text).toContain('`h2.card-title` (<h2>): "Pricing"');
+    expect(text).toContain('Tighten card spacing here');
   });
 });

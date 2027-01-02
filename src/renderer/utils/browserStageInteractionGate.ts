@@ -15,6 +15,14 @@ export function isBrowserStageOverlayTarget(target: EventTarget | null): boolean
     && target.closest(`[${BROWSER_STAGE_OVERLAY_ATTRIBUTE}]`) !== null;
 }
 
+type BrowserStageInputKind =
+  | 'click'
+  | 'wheel'
+  | 'key'
+  | 'insertText'
+  | 'drag'
+  | 'inspect';
+
 export type BrowserStageInteractionGateReason =
   | 'allowed'
   | 'foreign-session'
@@ -32,15 +40,24 @@ export interface BrowserStageInteractionGateInput {
   agentSurfaceBusy: boolean;
   /** 用户已对当前 agent 会话确认过抢占 */
   interactionPreempted: boolean;
+  /** Optional input kind; non-destructive wheel/inspect bypass the blocking preempt modal. */
+  inputKind?: BrowserStageInputKind;
+}
+
+function isNonBlockingBrowserStageInput(kind?: BrowserStageInputKind): boolean {
+  return kind === 'wheel' || kind === 'inspect';
 }
 
 export function resolveBrowserStageInteractionGate(
   input: BrowserStageInteractionGateInput,
 ): BrowserStageInteractionGateReason {
   if (!input.ownedByCurrentSession) return 'foreign-session';
-  if (input.annotateMode) return 'annotate-mode';
+  if (input.annotateMode && input.inputKind !== 'inspect') return 'annotate-mode';
   if (!input.ready) return 'not-ready';
-  if (input.agentSurfaceBusy && !input.interactionPreempted) return 'needs-preempt-confirm';
+  if (input.agentSurfaceBusy && !input.interactionPreempted) {
+    if (isNonBlockingBrowserStageInput(input.inputKind)) return 'allowed';
+    return 'needs-preempt-confirm';
+  }
   if (input.agentSurfaceBusy && input.interactionPreempted) return 'preempt-confirmed';
   return 'allowed';
 }
