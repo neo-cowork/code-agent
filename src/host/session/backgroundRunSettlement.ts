@@ -15,6 +15,7 @@ export interface BackgroundRunSettlementInput {
   errorMessage?: string;
   /** run 级 error 事件的稳定 code（max-step 撞顶等，renderer 据此翻译）。 */
   errorCode?: string;
+  unresolvedDelete?: boolean;
   leftoverPaths?: readonly string[];
   browserTakeoverServiceKey?: string;
 }
@@ -45,11 +46,11 @@ export function resolveBackgroundRunSettlement(input: BackgroundRunSettlementInp
   if (input.status === 'interrupted') {
     return { action: 'markCompleted', message: BACKGROUND_TASK_CANCELLED };
   }
-  if (input.leftoverPaths?.length) {
+  if (input.unresolvedDelete || input.leftoverPaths?.length) {
     return {
       action: 'markFailed',
       message: BACKGROUND_TASK_DELETE_INCOMPLETE,
-      leftoverPaths: input.leftoverPaths.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS),
+      leftoverPaths: (input.leftoverPaths ?? []).slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS),
     };
   }
   return input.browserTakeoverServiceKey

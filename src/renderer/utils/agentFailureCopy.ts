@@ -94,6 +94,22 @@ export function deleteIncompleteFileNames(paths?: readonly string[]): string | u
   return paths?.length ? paths.map((path) => path.split(/[\\/]/).at(-1)).join(', ') : undefined;
 }
 
+/**
+ * What a delete retry asks for: a file inside the session folder by its path from that folder
+ * (`reports/cache.json`), so a same-named file elsewhere in the folder is never pulled in; any other
+ * file by its name, as before.
+ */
+export function deleteIncompleteRetryTargets(paths?: readonly string[], folder?: string | null): string | undefined {
+  if (!paths?.length) return undefined;
+  // macOS reports some folders through /private (`/var` → `/private/var`); either spelling is the same folder.
+  const comparable = (value: string) => value.replace(/^\/private(?=\/)/, '').replace(/[\\/]+$/, '');
+  const root = folder ? comparable(folder) : '';
+  return paths.map((path) => {
+    const target = comparable(path);
+    return root && target.startsWith(`${root}/`) ? target.slice(root.length + 1) : path.split(/[\\/]/).at(-1);
+  }).join(', ');
+}
+
 export function isShellBackgroundTask(task: Pick<Task, 'source'>): boolean {
   return task.source === 'shell' || task.source === 'pty';
 }

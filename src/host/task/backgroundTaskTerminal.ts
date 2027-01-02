@@ -276,7 +276,7 @@ export async function closeBackgroundRunAtTerminal(
   const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
     || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
     || approvedRmOnError
-    || Boolean(settlementInput.leftoverPaths?.length);
+    || Boolean(leftovers.unresolvedDelete || settlementInput.leftoverPaths?.length);
   if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !blocksBrowserTakeover) {
     const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
     if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };

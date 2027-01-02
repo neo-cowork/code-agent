@@ -277,6 +277,54 @@ describe('incomplete delete retry in the task panel', () => {
     );
   });
 
+  it.each(LANGUAGES)('in %s names a file inside the session folder by its path from that folder', (language) => {
+    const { sessions } = useSessionStore.getState();
+    type StoredSession = (typeof sessions)[number];
+    useSessionStore.setState({ sessions: [{ id: 'session-1', workingDirectory: '/work/cache-project' } as StoredSession] });
+    try {
+      const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+      const nested = failedTask('Files remain', language, {
+        failure: { message: 'Files remain', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+        leftoverPaths: ['/work/cache-project/reports/cache.json', '/tmp/b.csv'],
+        completedAt: 300,
+      });
+      const copy = languages[language].delegationFailedActions;
+      fireEvent.click(within(renderRow(nested, language)).getByRole('button', { name: copy.retry }));
+      expect(send).toHaveBeenCalledWith(
+        copy.deleteRetryDraft.replace('{files}', 'reports/cache.json, b.csv'),
+        { clientMessageId: expect.stringMatching(/^delete-incomplete-retry-agent:quotes-.+/) },
+      );
+    } finally {
+      useSessionStore.setState({ sessions });
+    }
+  });
+
+  it.each(LANGUAGES)('retries the literal bracket file or leaves an uncertain directory unnamed in %s', (language) => {
+    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    const copy = languages[language].delegationFailedActions;
+    for (const leftoverPaths of [['/tmp/report[1].csv'], ['/tmp/-report[1].csv'], []]) {
+      cleanup();
+      const row = within(renderRow({ ...task, leftoverPaths }, language));
+      fireEvent.click(row.getByRole('button', { name: copy.retry }));
+      expect(send).toHaveBeenLastCalledWith(
+        copy.deleteRetryDraft.replace('{files}', leftoverPaths[0]?.slice('/tmp/'.length) ?? copy.remainingFiles),
+        { clientMessageId: expect.stringMatching(/^delete-incomplete-retry-agent:quotes-.+/) },
+      );
+    }
+  });
+
+  it.each([
+    ['zh', '重试', /上次没删掉的.*别动其他文件.*先问我/],
+    ['zh', '换个方式', /上次没删掉的.*别动其他文件.*先问我/],
+    ['en', 'Retry', /last attempt.*leave every other file alone.*ask me first/],
+    ['en', 'Try another way', /last attempt.*leave every other file alone.*ask me first/],
+  ] as const)('in %s, %s without a named file keeps to the last attempt and asks when unsure', (language, button, limits) => {
+    const send = vi.spyOn(useMessageActionStore.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    fireEvent.click(within(renderRow({ ...task, leftoverPaths: [] }, language)).getByRole('button', { name: button }));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatch(limits);
+  });
+
   it('disables both buttons when the session contains a retry after completion', () => {
     useSessionStore.setState({ messages: [
       { role: 'user', id: prefix + 'previous', timestamp: 201, content: 'Retry' },

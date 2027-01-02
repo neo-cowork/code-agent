@@ -2,7 +2,8 @@ import React from 'react';
 import { Button } from '../../primitives/Button';
 import { useDelegationRetry } from '../../../hooks/useDelegationRetry';
 import { useI18n } from '../../../hooks/useI18n';
-import { deleteIncompleteFileNames } from '../../../utils/agentFailureCopy';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { deleteIncompleteRetryTargets } from '../../../utils/agentFailureCopy';
 
 interface DeleteIncompleteActionsProps {
   sessionId?: string;
@@ -21,7 +22,8 @@ export function DeleteIncompleteActions({
 }: DeleteIncompleteActionsProps) {
   const { t } = useI18n();
   const copy = t.delegationFailedActions;
-  const files = deleteIncompleteFileNames(leftoverPaths) || copy.remainingFiles;
+  const folder = useSessionStore((state) => state.sessions?.find((session) => session.id === sessionId)?.workingDirectory);
+  const files = deleteIncompleteRetryTargets(leftoverPaths, folder) || copy.remainingFiles;
   const retry = useDelegationRetry(sessionId, `delete-incomplete-retry-${attemptId}-`, endedAt, openSession);
   const actions = [
     { label: copy.retry, draft: copy.deleteRetryDraft },

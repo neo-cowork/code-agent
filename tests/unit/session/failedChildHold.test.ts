@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import type { AgentEvent } from '../../../src/shared/contract';
@@ -11,11 +11,13 @@ import { SessionCommandCenter } from '../../../src/host/services/commandCenter/s
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
-import { withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
+import { parallelWakeOutcome, withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
 import { withBackgroundCompletionWake } from '../../../src/host/task/backgroundCompletionWakeScope';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { closeBackgroundRunAtTerminal } from '../../../src/host/task/backgroundTaskTerminal';
 import type { Message } from '../../../src/shared/contract';
+import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 
 const rows = getBackgroundTaskManager();
 const wake = vi.fn(async () => {});
@@ -252,4 +254,85 @@ it.each([false, true])('clears running when a stop note replaces the final wake 
   await rows.whenNoticesSettled(sessionId);
   expect(notices()).toEqual(['task_failed']);
   expectFailureBody(a);
+});
+
+// A child whose delete failed in one of two folders cannot name its file: it settles with `leftoverPaths: []`.
+// Its parent must close exactly like the parent of a child that names the file.
+describe.each(['named', 'unnamed'] as const)('a child whose refused delete left its file %s', kind => {
+  let cache: string;
+
+  /** The child's own delete was refused; both candidate files stay on disk. */
+  async function refuseDelete(taskId: string) {
+    cache = join(workspace, 'cache.json');
+    const namesake = join(workspace, 'sub', 'cache.json');
+    await mkdir(join(workspace, 'sub'));
+    await writeFile(cache, 'old');
+    await writeFile(namesake, 'other');
+    recordApprovedRmSettlementTargets(sessionId, taskId, kind === 'named' ? [cache] : [], 'delete_failure',
+      kind === 'named' ? undefined : { uncertain: [{ files: [cache, namesake] }] });
+  }
+
+  function expectParentIncomplete() {
+    expect(row()).toMatchObject({
+      status: 'failed',
+      completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      leftoverPaths: kind === 'named' ? [cache] : [],
+    });
+  }
+
+  it('fails the held parent with DELETE_INCOMPLETE and one notice', async () => {
+    const [taskId] = await move();
+    await refuseDelete(taskId);
+    finish(taskId, 'The cache is still there.');
+    await vi.waitFor(() => expect(row()?.status).not.toBe('running'));
+    await rows.whenNoticesSettled(sessionId);
+    expect(center.list(sessionId)).toMatchObject([{ status: 'failed', leftoverPaths: kind === 'named' ? [cache] : [] }]);
+    expectParentIncomplete();
+    expect(wake).not.toHaveBeenCalled();
+    expect(notices()).toEqual(['task_failed']);
+  });
+
+  it('fails the parent that ends after the child', async () => {
+    const parentRunId = randomUUID();
+    await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
+      expect(await rows.moveToBackground(sessionId)).toBe(true);
+      const result = await center.spawn({
+        sessionId, parentRunId, title: 'Budget', shortName: 'Budget', prompt: 'Clean the old cache.',
+        laneKey: randomUUID(), submissionKey: randomUUID(),
+        workspaceScope: createWorkspaceScope('budget', [{ sourceId: 'budget', path: workspace, role: 'primary', access: 'read_write' }]),
+      });
+      if (result.outcome !== 'started') throw new Error(result.outcome);
+      await refuseDelete(result.task.id);
+      finish(result.task.id, 'The cache is still there.');
+      await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0));
+      expect(row()?.status).toBe('running');
+      await closeBackgroundRunAtTerminal(sessionId, 'agent_complete', new Map(), parentRunId);
+    });
+    await rows.whenNoticesSettled(sessionId);
+    expectParentIncomplete();
+  });
+
+  it('keeps DELETE_INCOMPLETE over the ordinary failure of a sibling and does not wait for its wake', async () => {
+    const [failed, taskId] = await move(2);
+    finish(failed);
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+    await refuseDelete(taskId);
+    finish(taskId, 'The cache is still there.');
+    await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(0));
+    await rows.whenNoticesSettled(sessionId);
+    expectParentIncomplete();
+  });
+
+  it('releases the parallel group in the foreground so the sibling report sends no second failure', async () => {
+    vi.spyOn(getSessionManager(), 'updateSession').mockResolvedValue(undefined);
+    const [taskId, sibling] = await finishParent(2);
+    await refuseDelete(taskId);
+    finish(taskId, 'The cache is still there.');
+    await vi.waitFor(() => expect(notices()).toEqual(['task_failed']));
+    expect(wake).not.toHaveBeenCalled();
+    expect(parallelWakeOutcome(sessionId, taskId)?.deferNotice).toBe(true);
+    await reportChild(sibling, false, 1);
+    expect(parallelWakeOutcome(sessionId, sibling)).toMatchObject({ failed: true, deferNotice: true, noticeMark: undefined });
+    expect(notices()).toEqual(['task_failed']);
+  });
 });
