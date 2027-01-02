@@ -234,6 +234,8 @@ export interface PermissionRequest {
     pluginName?: string;
     /** Host-only snapshot field names: prefilled context, not proposed update arguments. */
     calendarApprovalSnapshotFields?: string[];
+    /** Host-only values the update target holds before approval. Empty location = it had none. */
+    calendarApprovalOriginal?: { title?: string; start_ms?: number; end_ms?: number; location?: string };
     /**
      * Host-owned exact native calendar read scopes presented together on one batch confirmation card.
      * Renderer displays this list; it must never be trusted from tool/model arguments.
