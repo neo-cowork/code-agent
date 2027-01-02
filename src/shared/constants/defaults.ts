@@ -197,6 +197,7 @@ export const MODEL_MAX_OUTPUT_TOKENS: Record<string, number> = {
   'moonshot-v1-32k': 32_768,
   'moonshot-v1-128k': 128_000,
   'neohorse-1.5-flash-preview': 131_072,
+  'neohorse-1.6-flash': 131_072,
   'mimo-v2.5-pro': 131_072,
 };
 
@@ -241,6 +242,7 @@ export const CONTEXT_WINDOWS: Record<string, number> = {
   'moonshot-v1-32k': 32_768,
   'moonshot-v1-128k': 128_000,
   'neohorse-1.5-flash-preview': 1_048_576,
+  'neohorse-1.6-flash': 1_048_576,
   'mimo-v2.5-pro': 1_048_576,
 };
 

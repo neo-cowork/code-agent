@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { en, zh } from '../../../src/renderer/i18n';
-import { formatReceiptSummary } from '../../../src/renderer/utils/receiptPresentation';
+import { buildReceiptPresentation, formatReceiptSummary } from '../../../src/renderer/utils/receiptPresentation';
 
 describe('formatReceiptSummary', () => {
   it('多人收件人摘要按当前语言组装', () => {
@@ -20,4 +20,13 @@ describe('formatReceiptSummary', () => {
     expect(formatReceiptSummary('Weekly report sent', undefined, en.receiptPresentation))
       .toBe('Weekly report sent');
   });
+});
+
+it('③ derives hand-off from either recorded metadata source, with failure taking precedence', () => {
+  const delivery = { deliveryState: 'handed_off' };
+  const artifact = { kind: 'text', label: 'Report' };
+  expect(buildReceiptPresentation(artifact, delivery, true, 'mail_send').status).toBe('handed_off');
+  expect(buildReceiptPresentation({ ...artifact, metadata: delivery }, undefined, true, 'mail_send').status).toBe('handed_off');
+  expect(buildReceiptPresentation(artifact, delivery, false, 'mail_send').status).toBe('failed');
+  expect(buildReceiptPresentation(artifact, { sent: true }, true, 'mail_send').status).toBe('succeeded');
 });

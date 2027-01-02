@@ -391,6 +391,7 @@ export async function readNativeAnnotationTarget(
       return visible(other) && finite(other.z_index) && other.z_index > z
         && !!otherBounds && contains(otherBounds, centerX, centerY);
     })) return { ok: false, reason: 'covered' };
+    if (!isCurrent()) return stale;
     // Consume the look before drawing. A new look or action while the bridge
     // waits for its acknowledgement also invalidates any verbal directions.
     const consumed = { target: { pid, windowId } };
