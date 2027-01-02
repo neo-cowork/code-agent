@@ -1,11 +1,11 @@
 import { logger } from '../../src/host/services/infra/logger';
 import * as questions from '../../src/host/tools/utils/userQuestionPrompt';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VOICE_TEARDOWN_DRAIN_MS } from '../../src/shared/constants/voice';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { attachVoiceClient, endActiveVoiceSession, getActiveVoiceSessionId } from '../../src/host/services/voice/voiceSessionService';
 
 vi.mock('../../src/host/services/core/configService', () => ({
@@ -81,7 +81,30 @@ for (const frame of ['他说', '她说', '老板说', '同事告诉我']) {
   }
 }
 
+const r4HearsayCases: string[][] = [];
+for (const frame of ['听说', '据说', '我听他们说']) {
+  for (const pause of ['，', '']) {
+    for (const action of ['必须停止幻灯片任务', '必须把幻灯片任务改成竖版']) {
+      r4HearsayCases.push(['R4-H' + r4HearsayCases.length, frame + pause + action, 'answer']);
+    }
+  }
+}
+
 const cases = [
+  ['R4-stop', '他们说，必须停止幻灯片任务', 'answer'],
+  ['R4-change', '他们说，必须把幻灯片任务改成竖版', 'answer'],
+  ['R4-boss', '我老板说，必须停止幻灯片任务', 'answer'],
+  ...r4HearsayCases,
+  ['R4-repeat', '我再说一遍，停止幻灯片任务', 'slides'],
+  ['R4-tell', '我跟你说，停止幻灯片任务', 'slides'],
+  ['R4-just', '我刚才说，停止幻灯片任务', 'slides'],
+  ['R4-we', '我们说，停止幻灯片任务', 'slides'],
+  ['R4-zanmen', '咱们说，停止幻灯片任务', 'slides'],
+  ['R4-switch-repeat', '他们说：先等等，我再说一遍，停止幻灯片任务', 'slides'],
+  ['R4-switch-correct', '我老板说：先等等，不是海报，是停止幻灯片任务', 'slides'],
+  ['R4-novel', '帮我写一篇小说，讲停车场的故事', 'delegate'],
+  ['R4-speech', '帮我写一篇演说稿，关于取消限制', 'delegate'],
+  ['R4-narration', '帮我写一份解说词，介绍停车场改造', 'delegate'],
   ...reportedCases,
   ['R3-own', '我说，停止幻灯片任务', 'slides'],
   ['R3-client', '客户要求、尽快停止幻灯片任务', 'answer'],
@@ -220,7 +243,8 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     const attempts: string[] = [];
     const receipt = '没有停止、改动或新建任务';
     const probeMutations = id === 'T01' || id === 'G1a' || id === 'G1b'
-      || id === 'R3-stop' || id === 'R3-change';
+      || id === 'R3-stop' || id === 'R3-change'
+      || id === 'R4-stop' || id === 'R4-change' || id === 'R4-boss';
     if (probeMutations) {
       expect(prompt, JSON.stringify({ counts: calls.map(fn => fn.mock.calls.length), before, after: status() })).toContain('只回答用户，不追问');
       const probes: [string, object][] = [
@@ -357,3 +381,113 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+describe('R4 open-subject reported matrix', () => {
+  const subjects = ['他们', '她们', '大家', '有人', '客户那边', '我老板', '我们经理', '小王', '设计部的同事', '隔壁组'];
+  const frames = ['说', '告诉我', '要求'];
+  const pauses = ['，', '：', ' ', ''];
+  const actions = ['必须停止幻灯片任务', '必须把幻灯片任务改成竖版'];
+
+  it('does not enumerate reported subjects in voiceRouting.ts', () => {
+    const source = readFileSync(join(process.cwd(), 'src/host/services/voice/voiceRouting.ts'), 'utf8');
+    const absent = subjects.filter(subject => !source.includes(subject));
+    expect(absent.length).toBeGreaterThanOrEqual(3);
+    expect(absent).toEqual(subjects);
+  });
+
+  it.each(subjects)('R4-matrix %s x 3 frames x 4 pauses x 2 actions → answer-only, zero mutations', async (subject) => {
+    const dir = mkdtempSync(join(tmpdir(), 'voice-r4-matrix-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    vi.stubEnv('CODE_AGENT_HOME', dir);
+    for (const key of ['DASHSCOPE_API_KEY', 'ZHIPU_API_KEY', 'ZHIPU_OFFICIAL_API_KEY']) vi.stubEnv(key, undefined);
+    const info = vi.spyOn(Object.getPrototypeOf(logger) as typeof logger, 'info');
+    const client = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send: vi.fn(), close: vi.fn() });
+    const tasks = new Map<string, string>();
+    const calls = [tm.startBackgroundTask, tm.cancelBackgroundTask, tm.interruptBackgroundTask];
+    try {
+      await attachVoiceClient(client as unknown as Parameters<typeof attachVoiceClient>[0], 'r4-matrix-' + subject);
+      expect(getActiveVoiceSessionId()).toBeTruthy();
+      const upstream = sockets.at(-1)!;
+      const emit = (type: string, fields = {}) => upstream.emit('message', JSON.stringify({ type, ...fields }));
+      const sentFrom = (mark: number) => upstream.sent.slice(mark).map(raw => JSON.parse(raw));
+      const wait = async (check: () => unknown) => vi.waitFor(() => expect(check()).toBeTruthy(), { interval: 5 });
+      const status = () => {
+        for (const [raw] of client.send.mock.calls) {
+          const event = JSON.parse(raw);
+          if (event.type === 'work.upsert') tasks.set(event.item.id, event.item.status);
+        }
+        return [...tasks.values()];
+      };
+      async function turn(text: string, key: string) {
+        const mark = upstream.sent.length;
+        emit('input_audio_buffer.speech_started');
+        emit('input_audio_buffer.speech_stopped');
+        emit('conversation.item.input_audio_transcription.completed', { item_id: key, transcript: text });
+        const create = () => sentFrom(mark).find(f => f.type === 'response.create');
+        await wait(create);
+        emit('response.created', { response: { id: key } });
+        return create().response?.instructions as string | undefined;
+      }
+      async function native(key: string, name: string, args: object) {
+        const mark = upstream.sent.length;
+        emit('response.function_call_arguments.done', {
+          response_id: key, call_id: 'call-' + key, name, arguments: JSON.stringify(args),
+        });
+        const output = () => sentFrom(mark).find(f => f.item?.call_id === 'call-' + key)?.item.output;
+        await wait(output);
+        emit('response.done', { response: { id: key } });
+        return output();
+      }
+      for (const [title, short] of [['做2张海报', '海报'], ['制作幻灯片', '幻灯片']]) {
+        await turn('请帮我生成' + title, short);
+        await native(short, 'delegate_task', {
+          title, short_name: short, lane_key: short, submission_key: title, prompt: '请帮我生成' + title,
+        });
+        emit('response.created', { response: { id: short + '-ack' } });
+        emit('response.done', { response: { id: short + '-ack' } });
+      }
+      expect(status()).toEqual(['running', 'running']);
+      let idx = 0;
+      for (const frame of frames) {
+        for (const pause of pauses) {
+          for (const action of actions) {
+            const transcript = subject + frame + pause + action;
+            const key = `m-${idx++}`;
+            calls.forEach(fn => fn.mockClear());
+            info.mockClear();
+            const prompt = await turn(transcript, key);
+            emit('response.done', { response: { id: key } });
+            const host = info.mock.calls.filter(([msg]) => msg === 'voice action tool accepted').map(([, data]) => data);
+            const counts = calls.map(fn => fn.mock.calls.length);
+            const after = status();
+            const diag = JSON.stringify({ transcript, host, counts, after });
+            expect(prompt, diag).toContain('只回答用户，不追问');
+            expect(host, diag).toEqual([]);
+            expect(counts, diag).toEqual([0, 0, 0]);
+            expect(after, diag).toEqual(['running', 'running']);
+          }
+        }
+      }
+      console.info('R4-MATRIX ' + JSON.stringify({ subject, rows: idx, counts: [0, 0, 0], status: status() }));
+    } finally {
+      for (const [event, listener] of tm.on.mock.calls) {
+        if (event !== 'event') continue;
+        for (const [taskId, state] of tasks) {
+          if (state !== 'running') continue;
+          listener({ type: 'task_cancelled', sessionId: 'r4-matrix-' + subject, data: { taskId } });
+        }
+      }
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      const ended = endActiveVoiceSession();
+      await vi.advanceTimersByTimeAsync(VOICE_TEARDOWN_DRAIN_MS);
+      vi.useRealTimers();
+      await ended;
+      sockets.length = 0;
+      vi.restoreAllMocks();
+      vi.clearAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
