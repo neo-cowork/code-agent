@@ -2,15 +2,40 @@
   "manifest_version": 3,
   "name": "Agent Neo Browser Relay",
   "version": "0.2.0",
-  "description": "Grant Agent Neo time-bound, origin-scoped leases for explicitly approved Chrome tabs.",
-  "permissions": ["debugger", "tabs", "activeTab", "storage", "alarms"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "description": "Connect Chrome with Agent Neo: Side Panel chat, page clipping, and time-bound, origin-scoped browser relay leases with active tab takeover border.",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "activeTab",
+    "storage",
+    "alarms",
+    "sidePanel",
+    "contextMenus",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Agent Neo Browser Relay"
+    "default_title": "Agent Neo Browser Relay",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
-  "options_page": "options.html"
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "options_page": "options.html",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
 }
