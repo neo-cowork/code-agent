@@ -912,3 +912,81 @@ compare:1 表明两个文件与 main 相同，未在 main 本地测时。复查 
 ## 任务书缺什么、我假设了什么
 
 收到的任务在 renderer 的 MemberConversationView 渲染，故在稳定性目录外修改该组件和对应测试，回归范围见上方六个原文件。组件 784 → 785 行，测试 154 → 172 行。只将查找提前，未改工具定义、模型输入、提示、回执、存储、门禁或基线。未改范围外性能实现。
+
+## Public verification after #5569 · 2027-01-02
+
+2fed1706b7335591 [①] measure · PR #5544。原文见 737–739、15、26–34 行。日志 ID 为 /tmp/member-5569 下的文件名，冒号后为原始行号。先核对远端 be76aa21e677949162e113c277432886bf5420d7 和本地 b0e02032fcc75dc6a13134d87ffb260f725bcb30（B）。git fetch origin main 后确认 [#5569](https://github.com/neo-cowork/code-agent/pull/5569) 正是 d91ba61a245b10f4ed2c06c66cbcfbf306d70230。git merge --no-edit origin/main 得到 M = 74c17320bf5eea9a19d53f2faa86a875b2c412f3。两父提交即 B 和上述 main。M 的解析器和对应测试与该 main 相同，本单四个源码及测试文件与 B 相同。
+
+## 验收条件对照
+
+### 失败 · 合并前
+
+B 的代码版本 1ea80cf5fd1d88422b6a4df979b2fbe5d8fe6238，原始日志见 832、892、900 行。firstWakeSuggestionsFence.test.ts:134 预期 1 MiB 输入耗时低于 100 ms。保留之前三次失败，未复跑旧环境。
+
+```text
+focus:11 AssertionError: expected 110.92672500000003 to be less than 100
+rerun:11 AssertionError: expected 293.34637900000007 to be less than 100
+serial:11 AssertionError: expected 202.16283299999998 to be less than 100
+```
+
+### 通过 · 合并后
+
+M，01:13:45 UTC 起 67.35 秒，原双 worker 命令通过 78 文件 1056/1056，之前为 1053/1054。该范围仅上游测试文件增加两例（12 → 14）。完整 234 行，150 行仍为 100 ms 上限，未输出单例耗时。
+- [x] ④⑤ M，完整目标文件 55 + 52 = 107，已计入目录总数。沿用 761–763 行输入和预期，双语均正确选择销售目标，未显示查找 ID。原六文件回归单独运行。组件 785 行，提取器 121 行，单测 133 行，组件测试 172 行。
+- [x] ⑥ 见下方历史负控和本轮恢复态复核。
+
+## 反向变异
+
+旧渲染及提取器见 66–108 行。F 的注入详见 765–800 行，injected:25 为 `[rule=call_id] sample="{plainTask?.toolCallId}"`，mutant:200 为 `Tests  18 failed | 89 passed (107)`。M 未重新注入，使用相同修复代码复核下方完整动态门和目标测试。
+
+## 真实运行
+
+### 未运行 · G1
+
+未启动实机模型，无运行 ID、审批卡、原始记录或截图。实机前后可比页面为 0，改善率不可计算。仓库根目录只执行一次指定探针，probe:1 为 MISSING。
+
+- [ ] NOT_RUN ① G1 (0/2) [MINI PENDING]. Build unmodified main d91ba61a245b10f4ed2c06c66cbcfbf306d70230 after the original fix. Use the mini runner, recipes, configured dogfood model, 季度销售.xlsx and 项目周报.md with both original ② prompts. Compare tool-bearing spawn_agent.task and visible Received task to establish reproduction.
+- [ ] NOT_RUN ② G1 (0/2) [MINI PENDING]. Repeat on delivered HEAD. Click View details. Pair the SSE task with the section and screenshot. Expect the helper name and one regional sales goal without tool names, absolute paths or lists.
+- [ ] NOT_RUN ③ G1 (0/2) [MINI PENDING]. Use both files and ③ zh/en on delivered HEAD. Match two dispatched_task rows to both pages per run (risks and sales, 0/4 inspected). Restart each data directory and verify identical text on one reopened page (0/2).
+- [ ] NOT_RUN ①–③ [MINI PENDING]. Separate zh/en outputs, verify locale first, apply original routing and retry limits. Record model, commands, build IDs, approvals, raw traces, screenshot self-check and UI naming defects including workbench. Mini focus covering both directories and target files must pass.
+- [ ] NOT_RUN gates:fast / private-inputs / mini [MINI PENDING]. Probe MISSING. Verify the full gate on delivered HEAD. Prompt gate and receipt remain with the queue.
+
+## Acceptance self-check
+
+M 本地命令均要求退出 0，摘要如下。CI 仅证明对应任务，后续 CI 状态单列在 PR。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+focus:6       Tests  1056 passed (1056)  focus:14 exit=0
+npm run gate:internal-text-leak
+gate:24 [internal-text-leak-gate] ✓ scanned 1798 renderer files + 150 host-copy files; added roots: src/shared/i18n, src/shared/constants/backgroundTaskPreannounce.ts, src/host/services/sessionAutomation/sessionAutomationService.ts, src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts (63 allowlisted hit(s), 0 new leaks) + 4 legacy dynamic surfaces + 7 exits × zh/en passed.  gate:25 exit=0
+node scripts/tsc-tests-ratchet.mjs
+ratchet:1 [tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0  ratchet:3 exit=0
+npm run typecheck
+type:3 > node node_modules/typescript7/bin/tsc --noEmit  type:5 exit=0
+npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+target:6       Tests  107 passed (107)  target:10 exit=0
+npx vitest run --maxWorkers=2 tests/renderer/components/memberConversationView.test.tsx tests/renderer/components/memberConversationView.duration.test.tsx tests/renderer/components/memberConversationView.standby.test.tsx tests/renderer/components/internalTextExitMatrix.test.tsx tests/renderer/components/teamRecordPanel.test.tsx tests/unit/services/commandCenter/relayedInputArchive.test.ts
+regression:6       Tests  195 passed (195)  regression:14 exit=0
+npx eslint src/renderer/components/features/expert/MemberConversationView.tsx tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx src/shared/utils/plainTaskGoal.ts tests/unit/shared/plainTaskGoal.test.ts
+lint:1 exit=0
+node scripts/check-design-system.mjs
+design:65 ✓ 设计系统门通过  design:66 exit=0
+node scripts/check-copy.mjs
+copy:7 [check-copy] ✓ 文案门通过  copy:8 exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json  receipt:2 exit=0
+npm run build:web && npm run build:renderer
+build:9   ✓ Web Server → dist/web/webServer.bundle.cjs (16657ms)  build:376 ✓ built in 25.09s  build:377 exit=0
+export E2E_SKIP_BUILD=1 PLAYWRIGHT_BROWSERS_PATH=/tmp/member-r2/pw FONTCONFIG_FILE=/tmp/member-r2/fonts.conf E2E_DISABLE_VIDEO=1; npm run verify:browser-runtime && npm run test:swarm:e2e
+browser:3175–3176 Expected: false / Received: true  browser:3180 > 275 | expect(dispatch.skeletonVisible).toBe(skeletonVisible);
+browser:3231  1 failed  browser:3233  33 passed (17.4m)  browser:3248 exit=1
+browser2:1656  skeletonVisible: false,  browser2:1664 gap=1201
+browser2:2773  34 passed (15.7m)  browser2:2777 Scans: 39; rules with violations: 5; violating nodes: 507.  browser2:2788 exit=0
+```
+
+M 预先构建 Web 和 renderer。首次 browser 端口 31596，chat-long-session-entry-wheel.spec.ts:275 两次均错过骨架屏前窗口。原命令完整复跑 browser2 端口 33283，滚轮间距 1201 ≥ 600，34/34 无跳过。两次均用原临时 Chromium 148 和字体，诊断提示缓存不完整。未改计时或阈值，已恢复两张工作台截图。axe 报告仍有五类问题。
+
+## 任务书缺什么、我假设了什么
+
+沿用上文组件渲染与共享提取器跨目录原因，六文件回归范围见命令。仅合入上游并补证，无本单新增模型可见变更。未改版本或回执。G1、截图自检及工作台 UI naming defects 仍待 mini。Cloud 不写最终绑定行。
