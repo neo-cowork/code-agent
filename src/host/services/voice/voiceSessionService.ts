@@ -657,13 +657,14 @@ async function connectAndBind(
           ? transcriptBuf.assistantByResponse.get(event.responseId ?? 'legacy') ?? ''
           : '';
         if (active?.id === id && event.type === 'response.created') {
+          // A host narration answers the host's own request. Only a caller's reply takes a queued origin.
           if (event.narrationId) recordNarrationResponse(narrationResponses, event.responseId, event.narrationId, active.narration.inFlight?.narration);
+          else responseOrigins.created(event.responseId);
           const talking = active.interruption.currentCandidateId;
           if (event.narrationId?.endsWith(':early-stop') && talking && !active.interruption.candidates.get(talking)?.speechStopped) {
             active.narration.userSpeaking = true;
             holdExactLine(talking);
           }
-          else responseOrigins.created(event.responseId);
         }
         // R6：整条只有工具标签的助手字幕不上屏。流式期间按「累计到此刻」判，
         // 半截标签（`<end_c`）也压住；后面真接上正文就恢复下发，正文一个字不动。
