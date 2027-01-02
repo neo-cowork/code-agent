@@ -1,3 +1,4 @@
+import { isGoalRecoverySnapshot, type GoalRecoverySnapshot } from '../agent/goalModeController';
 import { isWakeApprovalRun } from '../agent/wakeRejoin';
 import { getDatabase } from '../services/core/databaseService';
 import { clearEnvResumeWaiter } from '../runtime/envResumeWaiter';
@@ -138,6 +139,15 @@ export async function continueParkedDurableRun(input: {
       && !partial.metadata?.automation && !partial.metadata?.envAssist
       ? partial.content.match(/^([\s\S]+)\[cancelled\]\s*$/i)?.[1].trim()
       : undefined;
+    let goalRecoverySnapshot: GoalRecoverySnapshot | undefined;
+    if (parkedCause !== 'env_blocked' && (('isGoalRun' in checkpointState && checkpointState.isGoalRun)
+      || ('goalState' in checkpointState && checkpointState.goalState !== undefined))) {
+      if (!isNativeRecoveryDescriptor(checkpointState) || !isGoalRecoverySnapshot(checkpointState.goalState)) {
+        throw new Error('goal_run_state_rebuild_failed');
+      }
+      if (checkpointState.goalState.status !== 'pending') throw new Error('goal_run_state_not_resumable');
+      goalRecoverySnapshot = checkpointState.goalState;
+    }
     const quotaDueAt = parkedCause === 'quota_wait' ? parked?.quotaWaitDueAt : undefined;
     const calendarFallbackEligible = Boolean(
       input.autoRecovery?.calendarFallback
@@ -227,7 +237,11 @@ export async function continueParkedDurableRun(input: {
         sessionId,
         recovered.runId,
         messages,
-        { mode: 'normal', disableAutoAgent: true, ...(stoppedListPrefix && { stoppedListPrefix }) },
+        {
+          mode: 'normal', disableAutoAgent: true,
+          ...(stoppedListPrefix && { stoppedListPrefix }),
+          ...(goalRecoverySnapshot ? { goalRecoverySnapshot } : {}),
+        },
         source.metadata,
         source.id,
       );
