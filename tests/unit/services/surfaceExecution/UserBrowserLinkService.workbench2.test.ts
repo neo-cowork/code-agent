@@ -19,9 +19,12 @@ function makeSnapshot(conversationId: string): SurfaceConversationSnapshotV1 {
 function makeManagedSession(tabId = 'tab-1'): ManagedBrowserSessionState {
   return {
     running: true,
-    tabCount: 1,
+    tabCount: 2,
     activeTab: { id: tabId, url: 'https://example.test/', title: 'Example', active: true, agentControlled: false },
-    tabs: [{ id: tabId, url: 'https://example.test/', title: 'Example', active: true, agentControlled: false }],
+    tabs: [
+      { id: tabId, url: 'https://example.test/', title: 'Example', active: true, agentControlled: false },
+      { id: 'tab-agent', url: 'https://neo.example.test/', title: 'Neo Tab', active: false, agentControlled: true },
+    ],
   };
 }
 
@@ -127,7 +130,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
       url: 'https://example.test/docs',
     });
     expect(h.newTab).toHaveBeenCalledWith('https://example.test/docs', { agentControlled: false });
-    expect(created.managedSession.tabs).toHaveLength(1);
+    expect(created.managedSession.tabs).toHaveLength(2);
 
     await h.service.controlTab({
       conversationId: 'conv-1',
@@ -145,6 +148,15 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
     });
     expect(h.closeTab).toHaveBeenCalledWith('tab-2');
 
+    h.closeTab.mockClear();
+    await expect(h.service.controlTab({
+      conversationId: 'conv-1',
+      workspace: '/tmp/ws',
+      action: 'close',
+      tabId: 'tab-agent',
+    })).rejects.toThrow('controlled by Neo');
+    expect(h.closeTab).not.toHaveBeenCalled();
+
     await expect(h.service.controlTab({
       conversationId: 'conv-1',
       workspace: '/tmp/ws',
@@ -159,7 +171,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
     })).rejects.toThrow('http(s)');
   });
 
-  it('inspects elements by point and rect and applies/clears style previews', async () => {
+  it('inspects elements by point and rect and routes apply/clear style previews strictly through adapter.execute', async () => {
     const h = createServiceHarness();
 
     const pointRes = await h.service.inspectElement({
@@ -174,7 +186,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
       element: { selector: 'h1.hero', reactComponentName: 'HeroHeading' },
     });
 
-    // Second inspection reuses the already-bound running browser directly (fast hover path)
+    // Second read-only inspection reuses the already-bound running browser directly (fast hover path)
     const executeCallsBefore = h.adapter.execute.mock.calls.length;
     const areaRes = await h.service.inspectElement({
       conversationId: 'conv-1',
@@ -185,6 +197,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
     expect(areaRes).toMatchObject({ mode: 'rect', area: { rect: { x: 10, y: 20, width: 100, height: 60 } } });
     expect(h.adapter.execute.mock.calls.length).toBe(executeCallsBefore);
 
+    // Mutating style previews MUST still route through adapter.execute (ownership/lease/disposal fences)
     const preview = await h.service.applyStylePreview({
       conversationId: 'conv-1',
       workspace: '/tmp/ws',
@@ -196,6 +209,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
       action: 'apply',
       result: { applied: true, selector: 'h1.hero' },
     });
+    expect(h.adapter.execute.mock.calls.length).toBe(executeCallsBefore + 1);
 
     const cleared = await h.service.applyStylePreview({
       conversationId: 'conv-1',
@@ -204,6 +218,7 @@ describe('UserBrowserLinkService Workbench 2.0 (tabs, DOM inspector, style previ
       selector: 'h1.hero',
     });
     expect(cleared).toEqual({ action: 'clear', cleared: true });
+    expect(h.adapter.execute.mock.calls.length).toBe(executeCallsBefore + 2);
   });
 
   it('wires controlUserBrowserTab, inspectBrowserElementAtPoint, and applyBrowserStylePreview in workspace IPC with empty workspace fallback', async () => {

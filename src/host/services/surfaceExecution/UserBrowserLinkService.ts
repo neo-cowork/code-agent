@@ -490,6 +490,10 @@ export class UserBrowserLinkService {
         } else if (action === 'switch') {
           await browserService.switchTab(tabId!);
         } else {
+          const targetTab = browserService.getSessionState().tabs?.find((tab) => tab.id === tabId);
+          if (targetTab?.agentControlled) {
+            throw new Error('Cannot close a tab currently controlled by Neo.');
+          }
           await browserService.closeTab(tabId!);
         }
         noteUserActivity(browserService);
@@ -552,6 +556,7 @@ export class UserBrowserLinkService {
 
   /**
    * Browser Workbench 2.0: reversible live CSS style preview (Design Mode).
+   * Always routes through adapter.execute so ownership, lease, and disposal fences apply.
    */
   async applyStylePreview(input: ApplyBrowserStylePreviewInput): Promise<ApplyBrowserStylePreviewResult> {
     const conversationId = input.conversationId.trim();
@@ -561,21 +566,6 @@ export class UserBrowserLinkService {
     }
     const run = this.ensureRun(conversationId, workspace);
 
-    const runOnBrowser = async (browserService: BrowserService): Promise<ApplyBrowserStylePreviewResult> => {
-      if (input.action === 'clear') {
-        const { cleared } = await browserService.clearStylePreview(input.selector);
-        noteUserActivity(browserService);
-        return { action: 'clear', cleared };
-      }
-      const previewResult = await browserService.applyStylePreview(input.selector, input.patch);
-      noteUserActivity(browserService);
-      return { action: 'apply', result: previewResult };
-    };
-
-    if (run.browser?.isRunning() && run.browser.getActiveTab()) {
-      return runOnBrowser(run.browser);
-    }
-
     let previewOutput: ApplyBrowserStylePreviewResult | null = null;
     const result = await this.adapter.execute({
       identity: run.identity,
@@ -584,7 +574,15 @@ export class UserBrowserLinkService {
       params: { action: 'get_elements', previewAction: input.action },
       async executeProvider(_signal, browserService) {
         run.browser = browserService;
-        previewOutput = await runOnBrowser(browserService);
+        if (input.action === 'clear') {
+          const { cleared } = await browserService.clearStylePreview(input.selector);
+          noteUserActivity(browserService);
+          previewOutput = { action: 'clear', cleared };
+        } else {
+          const previewResult = await browserService.applyStylePreview(input.selector, input.patch);
+          noteUserActivity(browserService);
+          previewOutput = { action: 'apply', result: previewResult };
+        }
         return { success: true, output: `Style preview ${input.action}` };
       },
     });
