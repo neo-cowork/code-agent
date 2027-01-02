@@ -187,6 +187,22 @@ export interface SurfaceExecutionTranslationsV1 {
     checklist: Record<'delivery' | 'verification' | 'redaction', string>;
     checklistRetry: string;
   };
+  pip: {
+    browserTitle: string;
+    computerTitle: string;
+    waiting: string;
+    hideTitle: string;
+    zoomInTitle: string;
+    zoomOutTitle: string;
+    focusApp: string;
+    focusAppTitle: string;
+    pause: string;
+    resume: string;
+    takeover: string;
+    stop: string;
+    applying: string;
+    controlFailed: string;
+  };
 }
 
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
@@ -436,6 +452,22 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     checklist: { delivery: '动作送达', verification: '预期结果', redaction: '敏感内容检查' },
     checklistRetry: '重试前请重新查看目标，再检查一遍。',
   },
+  pip: {
+    browserTitle: 'Agent Neo · 浏览器',
+    computerTitle: 'Agent Neo · 电脑',
+    waiting: '等待操作画面…',
+    hideTitle: '隐藏小窗（后台任务继续运行）',
+    zoomInTitle: '放大到 2×',
+    zoomOutTitle: '缩小到 1×',
+    focusApp: '切到应用',
+    focusAppTitle: '切换到目标应用',
+    pause: '暂停',
+    resume: '继续',
+    takeover: '接管',
+    stop: '停止',
+    applying: '正在处理…',
+    controlFailed: '控制未生效',
+  },
 };
 
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
@@ -684,6 +716,22 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     },
     checklist: { delivery: 'Action reached the target', verification: 'Expected outcome', redaction: 'Sensitive content check' },
     checklistRetry: 'Look at the target again and rerun this check before retrying.',
+  },
+  pip: {
+    browserTitle: 'Agent Neo · Browser',
+    computerTitle: 'Agent Neo · Computer',
+    waiting: 'Waiting for live view…',
+    hideTitle: 'Hide window (keeps task running)',
+    zoomInTitle: 'Expand to 2×',
+    zoomOutTitle: 'Shrink to 1×',
+    focusApp: 'Focus app',
+    focusAppTitle: 'Focus target app',
+    pause: 'Pause',
+    resume: 'Resume',
+    takeover: 'Take over',
+    stop: 'Stop',
+    applying: 'Applying…',
+    controlFailed: 'Control failed',
   },
 };
 

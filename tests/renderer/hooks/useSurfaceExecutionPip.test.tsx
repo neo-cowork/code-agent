@@ -24,6 +24,25 @@ const surfaceControl = vi.hoisted(() => ({
 
 const surfaceFrame = vi.hoisted(() => ({
   get: vi.fn(),
+  startLive: vi.fn(async (_request?: unknown) => ({ version: 1, surfaceSessionId: 's', streaming: true })),
+  stopLive: vi.fn(async (_request?: unknown) => ({ version: 1, surfaceSessionId: 's', streaming: false })),
+}));
+
+const ipcListeners = vi.hoisted(() => ({
+  handlers: new Map<string, (payload: unknown) => void>(),
+}));
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: {
+    on: (channel: string, handler: (payload: unknown) => void) => {
+      ipcListeners.handlers.set(channel, handler);
+      return () => {
+        if (ipcListeners.handlers.get(channel) === handler) {
+          ipcListeners.handlers.delete(channel);
+        }
+      };
+    },
+  },
 }));
 
 vi.mock('../../../src/renderer/services/nativeCommandFacade', () => ({
@@ -44,6 +63,8 @@ vi.mock('../../../src/renderer/services/surfaceExecutionController', () => ({
 
 vi.mock('../../../src/renderer/services/surfaceExecutionClient', () => ({
   getSurfaceExecutionFrame: (...args: unknown[]) => surfaceFrame.get(...args),
+  startSurfaceLiveStream: (request: unknown) => surfaceFrame.startLive(request),
+  stopSurfaceLiveStream: (request: unknown) => surfaceFrame.stopLive(request),
 }));
 
 import {
@@ -516,5 +537,200 @@ describe('useSurfaceExecutionPip', () => {
       dataUrl: 'data:image/png;base64,stale',
     });
     view.unmount();
+  });
+
+  it('activates PiP on default raw cua-driver state events even with no V2 session and updates with live JPEG frames', async () => {
+    useSessionStore.setState({ currentSessionId: 'conv-raw' });
+    const view = renderHook(() => useSurfaceExecutionPip());
+    await waitFor(() => expect(ipcListeners.handlers.has('surface:live-frame')).toBe(true));
+
+    const push = ipcListeners.handlers.get('surface:live-frame')!;
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-1',
+      runId: 'run-1',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'running',
+      pid: 412,
+      windowId: 9001,
+      appName: 'Notes',
+      stepSummary: '输入内容',
+      startedAt: 1000,
+      updatedAt: 1010,
+    }));
+
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('showPip'));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('setPipControls', {
+      controls: expect.objectContaining({
+        surface: 'computer',
+        state: 'running',
+        appName: 'Notes',
+        stepSummary: '输入内容',
+        targetPid: 412,
+        windowId: 9001,
+        startedAt: 1000,
+        availableControls: [],
+      }),
+    }));
+
+    act(() => push({
+      version: 1,
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-1',
+      mimeType: 'image/jpeg',
+      dataUrl: 'data:image/jpeg;base64,bGl2ZS1mcmFtZQ==',
+      width: 640,
+      height: 440,
+      capturedAtMs: 2000,
+    }));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('framePip', {
+      dataUrl: 'data:image/jpeg;base64,bGl2ZS1mcmFtZQ==',
+    }));
+
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-2',
+      runId: 'run-2',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'running',
+      pid: 412,
+      windowId: 9002,
+      appName: 'Calculator',
+      startedAt: 2500,
+      updatedAt: 2510,
+    }));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('setPipControls', {
+      controls: expect.objectContaining({
+        appName: 'Calculator',
+        scope: expect.objectContaining({ surfaceSessionId: 'cua_live_conv-raw_run-2' }),
+      }),
+    }));
+
+    // Delayed terminal event from run-1 must NOT dismiss active run-2.
+    native.invoke.mockClear();
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-1',
+      runId: 'run-1',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'completed',
+      startedAt: 1000,
+      updatedAt: 3000,
+    }));
+    await Promise.resolve();
+    expect(native.invoke).not.toHaveBeenCalledWith('hidePip');
+
+    // Matching terminal event for run-2 closes PiP cleanly.
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-2',
+      runId: 'run-2',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'completed',
+      startedAt: 2500,
+      updatedAt: 3500,
+    }));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('hidePip'));
+    view.unmount();
+  });
+
+  it('enforce hide != stop invariant: hide_pip dismisses PiP without stopping the background task and suppresses re-opening for the same scope', async () => {
+    const computer = session({
+      id: 'hide-not-stop',
+      conversationId: 'conversation-a',
+      updatedAt: 10,
+      assetRef: 'data:image/png;base64,comp-frame',
+      surface: 'computer',
+      availableControls: ['pause', 'takeover', 'stop'],
+    });
+    useSurfaceExecutionStore.setState({ sessionsByScope: sessionMap(computer) });
+    useSessionStore.setState({ currentSessionId: 'conversation-a' });
+    const view = renderHook(() => useSurfaceExecutionPip());
+
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('showPip'));
+    await waitFor(() => expect(nativeEvents.handler).not.toBeNull());
+    native.invoke.mockClear();
+
+    // User clicks × Hide button on PiP window.
+    act(() => nativeEvents.handler?.({
+      payload: {
+        version: 1,
+        scope: computer.scope,
+        action: 'hide_pip',
+      },
+    }));
+
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('hidePip'));
+    expect(surfaceControl.execute).not.toHaveBeenCalled();
+
+    // focus_app and toggle_zoom also never stop the background task.
+    act(() => nativeEvents.handler?.({
+      payload: { version: 1, scope: computer.scope, action: 'focus_app' },
+    }));
+    act(() => nativeEvents.handler?.({
+      payload: { version: 1, scope: computer.scope, action: 'toggle_zoom' },
+    }));
+    expect(surfaceControl.execute).not.toHaveBeenCalled();
+
+    // Subsequent frames for the dismissed scope must NOT re-open PiP.
+    native.invoke.mockClear();
+    const push = ipcListeners.handlers.get('surface:live-frame');
+    act(() => push?.({
+      version: 1,
+      conversationId: 'conversation-a',
+      surfaceSessionId: computer.scope.surfaceSessionId,
+      mimeType: 'image/jpeg',
+      dataUrl: 'data:image/jpeg;base64,bmV3LWZyYW1l',
+      width: 640,
+      height: 440,
+      capturedAtMs: 5000,
+    }));
+    await Promise.resolve();
+    expect(native.invoke).not.toHaveBeenCalledWith('showPip');
+    view.unmount();
+  });
+
+  it('auto-starts and stops SurfaceLiveStream for an active V2 computer session with a windowRef', async () => {
+    const computer = session({
+      id: 'v2-comp',
+      conversationId: 'conversation-a',
+      updatedAt: 10,
+      surface: 'computer',
+    });
+    computer.session.activeTarget = {
+      kind: 'computer',
+      deviceId: 'local',
+      appName: 'Calculator',
+      pid: 99,
+      windowRef: 'window:555',
+      windowRevision: 'rev-1',
+    };
+    useSurfaceExecutionStore.setState({ sessionsByScope: sessionMap(computer) });
+    useSessionStore.setState({ currentSessionId: 'conversation-a' });
+    const view = renderHook(() => useSurfaceExecutionPip());
+
+    await waitFor(() => expect(surfaceFrame.startLive).toHaveBeenCalledWith({
+      version: 1,
+      conversationId: 'conversation-a',
+      surfaceSessionId: computer.scope.surfaceSessionId,
+    }));
+    view.unmount();
+    await waitFor(() => expect(surfaceFrame.stopLive).toHaveBeenCalledWith({
+      version: 1,
+      conversationId: 'conversation-a',
+      surfaceSessionId: computer.scope.surfaceSessionId,
+    }));
   });
 });

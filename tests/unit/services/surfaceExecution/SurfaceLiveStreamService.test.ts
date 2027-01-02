@@ -512,3 +512,152 @@ describe('SurfaceLiveStreamService（B1-R·R1 帧流归属与生命周期）', (
       .toMatchObject({ streaming: false, reason: 'unsupported' });
   });
 });
+
+describe('SurfaceLiveStreamService (computer window-scoped stream)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('streams window-scoped JPEG frames for a V2 computer session and drops frames after stop or cross-conversation mismatch', async () => {
+    const published: SurfaceLiveFrameV1[] = [];
+    let emitComputerFrame: ((frame: { base64: string; width: number; height: number; capturedAtMs: number }) => void) | undefined;
+    const stopComputer = vi.fn(async () => undefined);
+    const startComputer = vi.fn(async (_target, _options, onFrame) => {
+      emitComputerFrame = onFrame;
+      return { stop: stopComputer };
+    });
+
+    const computerSession = {
+      sessionId: 'comp-1',
+      conversationId: 'conv-1',
+      surface: 'computer',
+      state: 'running',
+      startedAt: 1000,
+      activeTarget: {
+        kind: 'computer',
+        deviceId: 'local',
+        appName: 'Notes',
+        pid: 412,
+        windowRef: 'window:9001',
+        windowRevision: 'rev-1',
+      },
+    };
+    const service = new SurfaceLiveStreamService(
+      buildRuntime(computerSession),
+      buildAdapter(),
+      (frame) => published.push(frame),
+      { start: startComputer },
+    );
+
+    // Cross-conversation access must be refused.
+    expect(await service.start({
+      version: 1,
+      conversationId: 'foreign-conv',
+      surfaceSessionId: 'comp-1',
+    })).toMatchObject({ streaming: false, reason: 'unsupported' });
+    expect(startComputer).not.toHaveBeenCalled();
+
+    // Valid owner starts stream.
+    expect(await service.start({
+      version: 1,
+      conversationId: 'conv-1',
+      surfaceSessionId: 'comp-1',
+    })).toEqual({ version: 1, surfaceSessionId: 'comp-1', streaming: true });
+    expect(startComputer).toHaveBeenCalledWith(
+      { windowId: 9001, pid: 412, appName: 'Notes' },
+      expect.objectContaining({ intervalMs: 200 }),
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+
+    emitComputerFrame?.({ base64: 'QUJD', width: 640, height: 440, capturedAtMs: 2000 });
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      version: 1,
+      conversationId: 'conv-1',
+      surfaceSessionId: 'comp-1',
+      mimeType: 'image/jpeg',
+      dataUrl: 'data:image/jpeg;base64,QUJD',
+      width: 640,
+      height: 440,
+      capturedAtMs: 2000,
+      surface: 'computer',
+      windowId: 9001,
+      pid: 412,
+      appName: 'Notes',
+    });
+
+    await service.stop('comp-1');
+    expect(stopComputer).toHaveBeenCalledTimes(1);
+    emitComputerFrame?.({ base64: 'U1RBTEU=', width: 640, height: 440, capturedAtMs: 3000 });
+    expect(published).toHaveLength(1);
+  });
+
+  it('streams default-path raw cua-driver session via computerSessionLookup when absent from runtime', async () => {
+    const published: SurfaceLiveFrameV1[] = [];
+    const stopComputer = vi.fn(async () => undefined);
+    const startComputer = vi.fn(async (_target, _options, onFrame) => {
+      onFrame({ base64: 'UkFX', width: 320, height: 220, capturedAtMs: 5000 });
+      return { stop: stopComputer };
+    });
+
+    const service = new SurfaceLiveStreamService(
+      buildRuntime(null),
+      buildAdapter(),
+      (frame) => published.push(frame),
+      { start: startComputer },
+      (id) => (id === 'cua_live_conv-raw_run-1' ? {
+        surfaceSessionId: id,
+        conversationId: 'conv-raw',
+        surface: 'computer',
+        state: 'running',
+        pid: 800,
+        windowId: 1234,
+        appName: 'Calculator',
+        stepSummary: '点击「7」',
+        startedAt: 4000,
+      } : undefined),
+    );
+
+    const state = await service.start({
+      version: 1,
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-1',
+    });
+    expect(state).toEqual({ version: 1, surfaceSessionId: 'cua_live_conv-raw_run-1', streaming: true });
+    expect(startComputer).toHaveBeenCalledWith(
+      { windowId: 1234, pid: 800, appName: 'Calculator' },
+      expect.any(Object),
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+    await service.stop('cua_live_conv-raw_run-1');
+    expect(stopComputer).toHaveBeenCalledTimes(1);
+  });
+
+  it('default computer stream adapter refuses cleanly on unsupported non-darwin platforms', async () => {
+    if (process.platform === 'darwin') return;
+    const published: SurfaceLiveFrameV1[] = [];
+    const service = new SurfaceLiveStreamService(
+      buildRuntime(null),
+      buildAdapter(),
+      (frame) => published.push(frame),
+      undefined,
+      (id) => (id === 'cua_live_linux_run-1' ? {
+        surfaceSessionId: id,
+        conversationId: 'conv-linux',
+        surface: 'computer',
+        state: 'running',
+        pid: 10,
+        windowId: 100,
+        appName: 'Notes',
+      } : undefined),
+    );
+    await expect(service.start({
+      version: 1,
+      conversationId: 'conv-linux',
+      surfaceSessionId: 'cua_live_linux_run-1',
+    })).resolves.toMatchObject({ streaming: false, reason: 'unsupported' });
+    expect(published).toHaveLength(0);
+  });
+});
