@@ -24,8 +24,8 @@ const surfaceControl = vi.hoisted(() => ({
 
 const surfaceFrame = vi.hoisted(() => ({
   get: vi.fn(),
-  startLive: vi.fn(async () => ({ version: 1, surfaceSessionId: 's', streaming: true })),
-  stopLive: vi.fn(async () => ({ version: 1, surfaceSessionId: 's', streaming: false })),
+  startLive: vi.fn(async (_request?: unknown) => ({ version: 1, surfaceSessionId: 's', streaming: true })),
+  stopLive: vi.fn(async (_request?: unknown) => ({ version: 1, surfaceSessionId: 's', streaming: false })),
 }));
 
 const ipcListeners = vi.hoisted(() => ({
@@ -63,8 +63,8 @@ vi.mock('../../../src/renderer/services/surfaceExecutionController', () => ({
 
 vi.mock('../../../src/renderer/services/surfaceExecutionClient', () => ({
   getSurfaceExecutionFrame: (...args: unknown[]) => surfaceFrame.get(...args),
-  startSurfaceLiveStream: (...args: unknown[]) => surfaceFrame.startLive(...args),
-  stopSurfaceLiveStream: (...args: unknown[]) => surfaceFrame.stopLive(...args),
+  startSurfaceLiveStream: (request: unknown) => surfaceFrame.startLive(request),
+  stopSurfaceLiveStream: (request: unknown) => surfaceFrame.stopLive(request),
 }));
 
 import {
