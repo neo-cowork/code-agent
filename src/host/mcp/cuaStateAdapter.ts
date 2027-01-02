@@ -16,6 +16,14 @@ import {
 } from './cuaScrollOutcome';
 import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { compareCuaPatches, cuaTargetPatch } from './cuaTargetPatch';
+import {
+  canActOnOffSpaceRoot,
+  parseRoot,
+  parseRootMeta,
+  usableAnnotationFrame,
+  type CuaStateAdapterOptions,
+  type RootBackingMeta,
+} from './cuaOffSpacePolicy';
 
 const MAX_STATES_PER_SESSION = 32;
 
@@ -145,16 +153,6 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-function usableAnnotationFrame(
-  frame: { x: number; y: number; width: number; height: number } | null | undefined,
-): { x: number; y: number; width: number; height: number } | undefined {
-  if (!frame) return undefined;
-  const { x, y, width, height } = frame;
-  if (![x, y, width, height].every((value) => Number.isFinite(value))) return undefined;
-  if (width <= 0 || height <= 0) return undefined;
-  return { x, y, width, height };
-}
-
 function parseJsonObject(output: string | undefined): JsonRecord | undefined {
   if (!output) return undefined;
   try {
@@ -190,33 +188,6 @@ function stateError(
     evidenceRef,
     ...(successorState ? { successorState } : {}),
     error: { kind, message },
-  };
-}
-
-function parseRoot(value: unknown): ComputerUseRootRefV1 | null {
-  if (!isRecord(value)) return null;
-  const pid = integer(value.pid);
-  const windowId = integer(value.window_id ?? value.windowId);
-  if (pid === undefined || windowId === undefined) return null;
-  const rawBounds = isRecord(value.bounds) ? value.bounds : undefined;
-  const x = finiteNumber(rawBounds?.x);
-  const y = finiteNumber(rawBounds?.y);
-  const width = finiteNumber(rawBounds?.width);
-  const height = finiteNumber(rawBounds?.height);
-  const bounds = x !== undefined && y !== undefined && width !== undefined && height !== undefined
-    ? { x, y, width, height }
-    : undefined;
-  return {
-    provider: 'cua-driver',
-    pid,
-    windowId,
-    ...(typeof value.app_name === 'string' ? { appName: value.app_name } : {}),
-    ...(typeof value.title === 'string' ? { title: value.title } : {}),
-    ...(bounds ? { bounds } : {}),
-    ...(typeof value.is_on_screen === 'boolean' ? { isOnScreen: value.is_on_screen } : {}),
-    ...(typeof value.on_current_space === 'boolean'
-      ? { onCurrentSpace: value.on_current_space }
-      : {}),
   };
 }
 
@@ -291,32 +262,6 @@ function ownerKey(
     context.runId?.trim() || `legacy:${context.sessionId}`,
     context.agentId?.trim() || 'main',
   ]);
-}
-
-interface RootBackingMeta {
-  minimized?: boolean;
-  kind?: string;
-}
-
-interface CuaStateAdapterOptions {
-  /**
-   * Allow background AX element-backed actions on occluded or off-Space windows
-   * when the driver reports valid window and AX backing. Screen annotations,
-   * foreground delivery, coordinate/point mutations, drag, minimized windows,
-   * and degraded observations remain strictly rejected.
-   */
-  allowOffSpaceBackground?: boolean;
-}
-
-function parseRootMeta(value: unknown): RootBackingMeta | null {
-  if (!isRecord(value)) return null;
-  const minimized = typeof value.minimized === 'boolean' ? value.minimized : undefined;
-  const kind = nonEmptyString(value.kind);
-  if (minimized === undefined && !kind) return null;
-  return {
-    ...(minimized !== undefined ? { minimized } : {}),
-    ...(kind ? { kind } : {}),
-  };
 }
 
 export class CuaStateAdapter {
@@ -890,13 +835,17 @@ export class CuaStateAdapter {
     }
     if (current.isOnScreen === false || current.onCurrentSpace === false) {
       const rootMeta = this.rootMetaByOwner.get(ownerKey(context))?.get(key);
-      const allowOffSpace = purpose === 'action' && this.canActOnOffSpaceRoot(
-        state,
+      const allowOffSpace = purpose === 'action' && canActOnOffSpaceRoot({
+        degraded: state.view.degraded,
+        elementCount: state.elements.size,
+        hasElementRef: (ref) => state.elements.has(ref),
+        providerSnapshotId: state.providerSnapshotId,
         current,
-        rootMeta,
-        actionOptions?.mutation,
-        actionOptions?.allowOffSpaceBackground,
-      );
+        meta: rootMeta,
+        mutation: actionOptions?.mutation,
+        requestAllowOffSpace: actionOptions?.allowOffSpaceBackground,
+        adapterAllowOffSpace: this.options.allowOffSpaceBackground,
+      });
       if (!allowOffSpace) {
         return { kind: 'state_conflict', message: 'the observed window is no longer on the active visible surface' };
       }
@@ -914,38 +863,6 @@ export class CuaStateAdapter {
       }
     }
     return null;
-  }
-
-  /**
-   * Determines whether an occluded or off-Space window can safely receive a
-   * background AX action without touching the user's active Space or foreground.
-   * All stale-ref, TTL, generation, revision, and app-identity fences have
-   * already been verified before reaching this check.
-   */
-  private canActOnOffSpaceRoot(
-    state: StoredState,
-    current: ComputerUseRootRefV1,
-    meta: RootBackingMeta | undefined,
-    mutation: ComputerUseMutationV1 | undefined,
-    requestAllowOffSpace: boolean | undefined,
-  ): boolean {
-    const enabled = requestAllowOffSpace ?? this.options.allowOffSpaceBackground ?? false;
-    if (!enabled || !mutation) return false;
-    // Never deliver foreground input, coordinate clicks, or drags to a non-visible window.
-    if (mutation.deliveryMode === 'foreground' || mutation.point || mutation.kind === 'drag') {
-      return false;
-    }
-    // Require an AX element-backed target present in the verified observation state.
-    if (!mutation.elementRef || !state.elements.has(mutation.elementRef)) return false;
-    if (state.view.degraded === true || state.elements.size === 0 || !state.providerSnapshotId) {
-      return false;
-    }
-    // Reject minimized windows and non-actionable helper/indicator windows.
-    if (meta?.minimized === true) return false;
-    if (meta?.kind === 'window_sharing_indicator' || meta?.kind === 'passive_popup') return false;
-    // Reject degenerate window bounds if the driver explicitly reported them.
-    if (current.bounds && !usableAnnotationFrame(current.bounds)) return false;
-    return true;
   }
 
   private buildActionArgs(
