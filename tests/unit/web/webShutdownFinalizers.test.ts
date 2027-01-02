@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readPidFile } from '../../helpers/pidFile';
 import {
   createShutdownStepCap,
   runShutdownFinalizers,
@@ -362,7 +363,11 @@ describe.runIf(process.platform === 'darwin')('cua helper daemon reap', () => {
       }
     }
     for (const sub of ['serve', 'mcp']) {
-      try { process.kill(Number(readFile(join(dir, 'Fake Helper.app/Contents/MacOS', `child.${sub}.pid`), 'utf-8')), 'SIGKILL'); } catch { /* none */ }
+      // pid 文件可能刚建好还没写进内容：Number('') 是 0，kill(0, 'SIGKILL') 打的是本进程组，所以只在读到真 pid 时补刀
+      try {
+        const child = readPidFile(join(dir, 'Fake Helper.app/Contents/MacOS', `child.${sub}.pid`));
+        if (child !== null) process.kill(child, 'SIGKILL');
+      } catch { /* none */ }
     }
     rmSync(dir, { recursive: true, force: true });
   });

@@ -161,6 +161,23 @@ describe('重启后批准停车审批经 web 投递链的应答', () => {
 
   afterEach(() => db.close());
 
+  it('keeps the Web card retryable when messages are unreadable', async () => {
+    const execute = vi.fn(async () => ({ success: true, output: 'ok' }));
+    installPorts(execute);
+    const ports = injected.ports as ParkedApprovalResumePorts;
+    vi.spyOn(ports, 'loadMessages').mockReturnValueOnce(null);
+    const failure = await invoke('allow');
+    expect(failure).toMatchObject({ success: false, error: { code: 'PENDING_APPROVAL_STORAGE_UNAVAILABLE' } });
+    expect(classifyPermissionDelivery(failure)).toBe('retryable');
+    expect(repo.getById(requestId)?.status).toBe('pending');
+    expect(persisted).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+    const retry = await invoke('allow');
+    expect(retry.data?.resumed).toBe('executed');
+    expect(classifyPermissionDelivery(deliveredToCard(retry))).toBe('ok');
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it('工具真执行 → resumed: executed，审批卡按送达收卡（ok）', async () => {
     installPorts(async () => ({ success: true, output: 'ok', metadata: { executionStarted: true } }));
 

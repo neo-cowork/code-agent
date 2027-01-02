@@ -98,7 +98,7 @@ function createTestExcel(filePath: string) {
   const ws2 = XLSX.utils.aoa_to_sheet(inventoryData);
   XLSX.utils.book_append_sheet(wb, ws2, '库存');
 
-  XLSX.writeFile(wb, filePath);
+  fs.writeFileSync(filePath, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
   return filePath;
 }
 

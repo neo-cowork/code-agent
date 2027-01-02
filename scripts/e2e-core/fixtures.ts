@@ -36,6 +36,6 @@ export function writeSalesXlsx(server: ServerInfo): string {
   const file = path.join(server.workspace, 'q1-sales.xlsx');
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '销售');
-  XLSX.writeFile(wb, file);
+  fs.writeFileSync(file, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
   return file;
 }

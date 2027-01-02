@@ -432,6 +432,9 @@ async function verifyScenarioOnOpenCard(
     // Clear multiline composer input before subsequent viewport steps.
     await input.fill('');
     await expect(input).toHaveAttribute('data-plain-text', '');
+    // The emptied text is offered back in a row above the composer until the draft save (400ms) settles. The card moves
+    // when that row leaves, so a click in the next step must not land in the same moment.
+    await expect(page.getByTestId('unsent-draft-notice')).toHaveCount(0);
     return;
   }
 

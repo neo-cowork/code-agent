@@ -54,7 +54,8 @@ export function buildReceiptPresentation(
     ? connectorValue.trim()
     : undefined;
   return {
-    status: success === false ? 'failed' : 'succeeded',
+    status: success === false ? 'failed'
+      : (toolMetadata?.deliveryState ?? artifactMetadata?.deliveryState) === 'handed_off' ? 'handed_off' : 'succeeded',
     summary: artifact.label,
     detail: artifact.preview,
     sourceTool: artifact.sourceTool || fallbackToolName,

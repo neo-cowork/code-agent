@@ -62,9 +62,26 @@ const RUN_SENTENCE = {
 } as const;
 
 const PARTIAL_RUN_SENTENCE = {
-  zh: '已生成部分报告；有步骤未获批准（{reason}），可在详情中批准后补跑。',
-  en: 'Partial report ready; a step was not approved ({reason}) and can be re-run after you approve it.',
+  zh: '已生成部分报告；有步骤未获批准（{reason}），可在详情中批准并接着做。',
+  en: 'Partial report ready; a step was not approved ({reason}). Approve it in the details to continue.',
 } as const;
+
+/** The user said "No thanks": nothing left to offer. */
+const PARTIAL_RUN_DECLINED_SENTENCE = {
+  zh: '已生成部分报告；有步骤未获批准（{reason}）。',
+  en: 'Partial report ready; a step was not approved ({reason}).',
+} as const;
+
+/** The step was approved after the timeout, so "not approved" is no longer true. */
+const LATE_APPROVED_SENTENCE = {
+  continuing: { zh: '你已批准，正在接着做。', en: 'You approved the step; the task is continuing.' },
+  unfinished: { zh: '你批准后接着做了，但没有做完。', en: 'The task continued after you approved the step, but did not finish.' },
+} as const;
+
+/** For a run without a refusal marker: its own report still asks for the approval that was just given. */
+export function cronRunContinuingSentence(language: 'zh' | 'en'): string {
+  return LATE_APPROVED_SENTENCE.continuing[language];
+}
 
 /**
  * 运行记录行与完成通知共用的一句话：每种被拒原因一句，不引用被拒步骤原文
@@ -73,12 +90,14 @@ const PARTIAL_RUN_SENTENCE = {
 export function cronPermissionDeniedRunSentence(
   marker: CronPermissionDeniedMarker,
   language: 'zh' | 'en',
+  lateApprovals: 'open' | 'declined' | keyof typeof LATE_APPROVED_SENTENCE = 'open',
 ): string {
+  if (lateApprovals === 'continuing' || lateApprovals === 'unfinished') return LATE_APPROVED_SENTENCE[lateApprovals][language];
   const reasons = [...new Set(marker.steps.map((step) => step.reason))];
   if (marker.partialReport) {
     if (reasons.length === 0) return '';
     const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);
-    return PARTIAL_RUN_SENTENCE[language].replace('{reason}', joined);
+    return (lateApprovals === 'declined' ? PARTIAL_RUN_DECLINED_SENTENCE : PARTIAL_RUN_SENTENCE)[language].replace('{reason}', joined);
   }
   return reasons
     .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))

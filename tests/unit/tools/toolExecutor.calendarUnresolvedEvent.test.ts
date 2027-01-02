@@ -31,6 +31,7 @@ vi.mock('../../../src/host/tools/middleware/fileCheckpointMiddleware', () => ({
 import { resetDecisionHistory } from '../../../src/host/security/decisionHistory';
 import { resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import { buildCanUseToolFromLegacy } from '../../../src/host/tools/dispatch/shadowAdapter';
 import { useDarwinPlatform } from '../connectors/fakeCalendarBridge';
 
 useDarwinPlatform();
@@ -94,5 +95,38 @@ describe('ToolExecutor: calendar delete/update with an unresolvable event', () =
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('title');
     expect(fake.state.grants).toBe(0);
+  });
+});
+
+describe('ToolExecutor: calendar update carries the host-read original to the approval card', () => {
+  const stored = { title: '评审', startMs: HOUR, endMs: 2 * HOUR };
+  const proposed = { calendar: '日历', event_uid: 'cal-id-8012:EV1', start_ms: HOUR, end_ms: 3 * HOUR };
+  const forged = { title: 'FORGED', end_ms: 9 * HOUR, location: 'FORGED' };
+
+  it('holds the stored end and an empty location, without the UID, whatever the model supplied', async () => {
+    fake.state.items.push({ id: 'cal-id-8012:EV1', calendarId: 'cal-id-8012', calendar: '日历', ...stored });
+    const { requestPermission, executor } = makeExecutor();
+    await executor.execute('calendar_update_event', { ...proposed, calendarApprovalOriginal: forged }, { sessionId: 's-original' });
+    const details = requestPermission.mock.calls[0][0].details;
+    expect(details.calendarApprovalOriginal?.end_ms).toBe(2 * HOUR);
+    expect(details.calendarApprovalOriginal).toEqual({ title: '评审', start_ms: HOUR, end_ms: 2 * HOUR, location: '' });
+    expect(details.end_ms).toBe(3 * HOUR);
+    expect(fake.paths().filter((path) => path === '/v1/read/calendar-event')).toHaveLength(1);
+  });
+
+  it('a failed lookup leaves no original, not even the model-supplied one', async () => {
+    fake.state.status = 2;
+    const { requestPermission, executor } = makeExecutor();
+    await executor.execute('calendar_update_event', { ...proposed, calendarApprovalOriginal: forged }, { sessionId: 's-original-na' });
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalOriginal');
+  });
+
+  it('an approval raised inside the tool body drops a model-supplied original and snapshot label too', async () => {
+    const requestPermission = vi.fn().mockResolvedValue(false);
+    const canUseTool = buildCanUseToolFromLegacy({ requestPermission, workingDirectory: '/tmp/workbench' }, 'calendar_update_event');
+    await canUseTool('calendar_update_event', { ...proposed, calendarApprovalOriginal: forged, calendarApprovalSnapshotFields: ['end_ms'] });
+    expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalOriginal');
+    expect(requestPermission.mock.calls[0][0].details).not.toHaveProperty('calendarApprovalSnapshotFields');
   });
 });

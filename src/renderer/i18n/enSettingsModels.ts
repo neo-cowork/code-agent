@@ -1,3 +1,4 @@
+import { mcpDiscoverEn } from './mcpDiscoverCatalog';
 import { oauthConsentEn } from './oauthConsentText';
 import { mcpTrustSummaryEn } from './capabilitySheet';
 import { modelSwitcherCopyEn } from './modelSwitcherCopy';
@@ -636,7 +637,7 @@ export const enSettingsModels = {
         description: 'Review server availability, tool and resource counts, and primary actions in one place.',
         serverConfig: 'Server configuration',
         enabledCountSuffix: ' enabled · ',
-        attentionCountSuffix: ' need attention',
+        attentionCount: { one: '{count} needs attention', other: '{count} need attention' },
         noServersConfigured: 'No MCP servers configured yet',
         installing: 'Connecting...',
         cancelling: 'Cancelling...',
@@ -670,8 +671,6 @@ export const enSettingsModels = {
           manageDescription: 'Add a server to show connection status, tool counts, and available actions here.',
           readonlyDescription: 'Configured MCP servers will show availability here.',
         },
-        countToolSuffix: ' tools',
-        countResourceSuffix: ' resources',
         oauthStatusLabel: 'OAuth: ',
         oauthAuthorized: 'Authorized',
         oauthNotAuthorized: 'Not authorized',
@@ -700,35 +699,10 @@ export const enSettingsModels = {
       },
       oauthConsent: { ...oauthConsentEn },
       discover: {
-        chinaDirect: 'China direct',
-        officialFeatured: 'Official featured',
-        requiredCredentialsPrefix: 'Needs: ',
-        noConfig: 'No config',
-        enable: 'Enable',
-        add: 'Add',
-        added: 'Added',
-        runtimeBuiltin: 'Built-in',
-        runtimeRemote: 'Remote',
-        expandTools: 'Show tools',
-        collapseTools: 'Hide tools',
-        toolsCountSuffix: ' tools',
-        toolsVisibleAfterInstall: 'Visible after install',
-        browseTitle: 'Browse by use case',
-        browseDescription: 'Popular MCP connections grouped by capability. "Add" opens a confirmation panel prefilled with the catalog config; credential-based entries are completed there.',
+        ...mcpDiscoverEn,
         grid: {
-          viewDetails: 'View details',
-          notConnected: 'Not connected · Open for connection options',
-          connectionSetup: 'Connection setup',
+          ...mcpDiscoverEn.grid,
           secretInNextStep: 'The next step opens a secure setup panel. Secrets use password fields and are saved to secure storage on this device.',
-          addDesktopOnly: 'Please add it in the desktop app. This page is view-only.',
-          enableDesktopOnly: 'Enable it in the desktop app. This page is view-only.',
-          addRequiresAdmin: 'You need administrator permissions to add this connector.',
-          browserSignIn: 'Sign in via browser',
-          tryIt: 'Try it',
-          examples: [
-            'Use {name} to gather the external data this task needs and list the key results.',
-            'Check what {name} can do, then use the best capability to complete this task.',
-          ],
         },
       },
       editor: {

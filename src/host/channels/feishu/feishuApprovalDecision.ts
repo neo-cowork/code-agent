@@ -13,6 +13,8 @@ import { PendingApprovalRepository } from '../../services/core/repositories/Pend
 import { createLogger } from '../../services/infra/logger';
 import { getTaskManager } from '../../task';
 import { getChannelManager } from '../channelManager';
+import { classifyLedgerApprovalOutcome } from './feishuApprovalCardBuilder';
+import { getFeishuApprovalCard } from './feishuApprovalCardStore';
 import type { DecodedApprovalValue, FeishuCardCallbackResponse } from './feishuApprovalCallback';
 
 const logger = createLogger('ApprovalFeishuRelay');
@@ -222,8 +224,23 @@ export async function decideValidatedUnattendedApproval(input: {
   }
 
   if (currentRow?.status !== 'pending') {
-    void syncCardWithLedger(decoded.approvalId);
-    return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+    const outcome = currentRow ? classifyLedgerApprovalOutcome(currentRow) : null;
+    const card = db ? getFeishuApprovalCard(db, decoded.approvalId) : null;
+    const canLateAct = (outcome === 'timeout' || outcome === 'draft_saved')
+      && card?.routeKind === 'unattended_dm'
+      && !card.noButtons
+      && !card.isRoleWake;
+    if (!canLateAct || !card) {
+      void syncCardWithLedger(decoded.approvalId);
+      return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+    }
+    return decideLateUnattendedApproval({
+      decoded,
+      db,
+      outcome,
+      tool: card.tool,
+      syncCardWithLedger,
+    });
   }
 
   if (inFlightResumes.has(decoded.approvalId)) {
@@ -334,6 +351,120 @@ export async function decideValidatedUnattendedApproval(input: {
     toast: {
       type: fast === 'approved' ? 'success' : 'info',
       content: fast === 'approved' ? copy.toastApproved : copy.toastRejected,
+    },
+  };
+}
+
+async function decideLateUnattendedApproval(input: {
+  decoded: DecodedApprovalValue;
+  db: Database.Database | null;
+  outcome: 'timeout' | 'draft_saved';
+  tool: string;
+  syncCardWithLedger: (approvalId: string) => Promise<void>;
+}): Promise<FeishuCardCallbackResponse> {
+  const { decoded, db, outcome, tool, syncCardWithLedger } = input;
+  const copy = FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()];
+  const {
+    claimApprovalContinuation,
+    declineLateApprovalContinuation,
+    getApprovalContinuation,
+    resolveExecutionIdForSession,
+  } = await import('../../cron/cronApprovalContinuation');
+
+  if (decoded.resolution === 'deny') {
+    // "No thanks" declines continuation and keeps any saved mail draft untouched.
+    const result = declineLateApprovalContinuation({
+      approvalId: decoded.approvalId,
+      sessionId: decoded.sessionId,
+      tool,
+      source: 'feishu',
+      db,
+    });
+    void syncCardWithLedger(decoded.approvalId);
+    return {
+      toast: {
+        type: 'info',
+        content: result.outcome === 'declined' ? copy.toastDeclined : copy.toastAlreadyHandled,
+      },
+    };
+  }
+
+  if (outcome === 'draft_saved') {
+    if (db && getApprovalContinuation(db, decoded.approvalId)) {
+      void syncCardWithLedger(decoded.approvalId);
+      return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+    }
+    const { findPendingOutboundDraftByApprovalId, resolveOutboundDraft } = await import('../../agent/outboundDraft');
+    const draft = findPendingOutboundDraftByApprovalId(decoded.approvalId);
+    if (!draft) {
+      void syncCardWithLedger(decoded.approvalId);
+      return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+    }
+    if (draft.needsReconfirm) {
+      return { toast: { type: 'warning', content: copy.toastCheckInApp } };
+    }
+    const sendPromise = resolveOutboundDraft(draft.id, 'send', draft.revision, Date.now(), {
+      source: 'feishu',
+      detachContinuation: true,
+    }).then((code) => {
+      if (code === 'OUTBOUND_DRAFT_SEND_FAILED' && db) {
+        claimApprovalContinuation(db, {
+          approvalId: decoded.approvalId,
+          executionId: resolveExecutionIdForSession(db, decoded.sessionId),
+          sessionId: decoded.sessionId,
+          answer: 'continue',
+          state: 'stopped',
+          source: 'feishu',
+          reason: 'send_failed',
+        });
+      }
+      void syncCardWithLedger(decoded.approvalId);
+      return code;
+    });
+    let ackTimer: NodeJS.Timeout | undefined;
+    const ackTimeout = new Promise<'ack_timeout'>((resolve) => {
+      ackTimer = setTimeout(() => resolve('ack_timeout'), INTERACTION_TIMEOUTS.FEISHU_CARD_CALLBACK_ACK_MS);
+      ackTimer.unref();
+    });
+    const fast = await Promise.race([sendPromise, ackTimeout]);
+    if (ackTimer) clearTimeout(ackTimer);
+    if (fast === 'ack_timeout' || fast === 'OUTBOUND_DRAFT_SENT' || fast === 'OUTBOUND_DRAFT_HANDED_OFF') {
+      return { toast: { type: 'success', content: copy.toastContinuing } };
+    }
+    if (fast === 'OUTBOUND_DRAFT_RECONFIRM' || fast === 'OUTBOUND_DRAFT_ATTACHMENT_UNAVAILABLE') {
+      return { toast: { type: 'warning', content: copy.toastCheckInApp } };
+    }
+    if (fast === 'OUTBOUND_DRAFT_SEND_FAILED') {
+      return { toast: { type: 'warning', content: copy.stopReasonSendFailed } };
+    }
+    return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+  }
+
+  if (db && getApprovalContinuation(db, decoded.approvalId)) {
+    void syncCardWithLedger(decoded.approvalId);
+    return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+  }
+  const { replayDeniedApproval } = await import('../../cron/replayDeniedApproval');
+  const res = await replayDeniedApproval({
+    approvalId: decoded.approvalId,
+    sessionId: decoded.sessionId,
+    source: 'feishu',
+    detach: true,
+  });
+  void syncCardWithLedger(decoded.approvalId);
+  if (res.status === 'queued') {
+    return { toast: { type: 'info', content: copy.toastWaiting } };
+  }
+  if (res.status === 'continuing' || res.status === 'executed') {
+    return { toast: { type: 'success', content: copy.toastContinuing } };
+  }
+  if (res.status === 'already_replayed' || res.status === 'declined') {
+    return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
+  }
+  return {
+    toast: {
+      type: 'warning',
+      content: res.reason === 'run_ended' ? copy.stopReasonRunEnded : copy.stopReasonUnavailable,
     },
   };
 }

@@ -81,6 +81,17 @@ describe('model capability matrix', () => {
     expect(resolveModelCapabilities('custom-user-relay', 'custom-model').requestCompat).toBeUndefined();
   });
 
+  it('gives neohorse-1.6-flash only the explicit-off compat flag, on Xiaomi only', () => {
+    // 2027-01-01 探针：双 system 正常、think 标签提示无效，这两项必须缺席。
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.6-flash').requestCompat).toEqual({
+      thinkingOffViaReasoningEffort: true,
+    });
+    for (const provider of ['openai', 'custom', 'custom-tokenrhythm', 'custom-user-relay']) {
+      expect(resolveModelCapabilities(provider, 'neohorse-1.6-flash').requestCompat, provider).toBeUndefined();
+    }
+    expect(resolveModelCapabilities('xiaomi', 'neohorse-1.6-flash-alt').requestCompat).toBeUndefined();
+  });
+
   // ADR-068 D1 刀 0：streamResume 档位数据（纯地基，零行为变化——生产代码尚无消费方）。
 
   it('resolves DeepSeek to prefix-param with the /beta endpoint override', () => {
