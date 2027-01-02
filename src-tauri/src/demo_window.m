@@ -82,10 +82,15 @@ static Match compare(NSString *value, NSString *typed) {
         value = [value stringByReplacingOccurrencesOfString:@"[, $€£¥￥]" withString:@"" options:regex range:NSMakeRange(0, value.length)];
     for (NSString *plain in @[value, typed])
         if (plain.length > 15 || ![plain rangeOfString:@"^-?([0-9]+\\.?[0-9]*|\\.[0-9]+)\\z" options:regex].length) return Other;
+    NSDictionary *dot = @{NSLocaleDecimalSeparator:@"."};
+    NSDecimalNumber *shown = [NSDecimalNumber decimalNumberWithString:value locale:dot];
+    NSDecimalNumber *entered = [NSDecimalNumber decimalNumberWithString:typed locale:dot];
+    NSComparisonResult order = [shown compare:entered];
+    if (order == NSOrderedSame) return Same;
     NSRange point = [value rangeOfString:@"."];
-    double apart = fabs(value.doubleValue - typed.doubleValue);
-    double hidden = pow(10, point.length ? -(double)(value.length - NSMaxRange(point)) : 0) / 2;
-    return apart == 0 ? Same : apart <= hidden ? Rounded : Other;
+    NSDecimalNumber *apart = order == NSOrderedDescending ? [shown decimalNumberBySubtracting:entered] : [entered decimalNumberBySubtracting:shown];
+    NSDecimalNumber *hidden = [NSDecimalNumber decimalNumberWithMantissa:5 exponent:-(short)((point.length ? value.length - NSMaxRange(point) : 0) + 1) isNegative:NO];
+    return [apart compare:hidden] != NSOrderedDescending ? Rounded : Other;
 }
 
 typedef NS_ENUM(NSInteger, Outcome) { Unproven, Unchanged, Changed, Landed };
@@ -381,14 +386,15 @@ static void answer(NSDictionary *args, NSDictionary *result) {
 
 - (void)resetInput { [self resetInputKeepingSheet:NO]; }
 
-- (NSString *)liveAddress {
+- (NSString *)boxAddress {
     BOOL panel = NO;
     readFailed = NO;
-    if (!_box || ![_address isEqual:_edit[@"address"]] || secure(_box) || readFailed ||
-        ![self owns:_box panel:&panel] || panel || readFailed) return nil;
+    if (!_box || secure(_box) || readFailed || ![self owns:_box panel:&panel] || panel || readFailed) return nil;
     NSString *value = text(_box, @"AXValue");
     return !readFailed && isAddress(value) ? value : nil;
 }
+
+- (NSString *)liveAddress { return [_address isEqual:_edit[@"address"]] ? [self boxAddress] : nil; }
 
 - (BOOL)atEditAddress { return [_address isEqual:[self liveAddress]]; }
 
@@ -409,10 +415,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     _after = nil;
 }
 
-- (void)dropEntry:(NSString *)reason event:(NSString *)event role:(NSString *)role {
-    [self noteGap:reason event:event role:role];
-    [self clearEntry];
-}
+- (void)dropEntry:(NSString *)reason event:(NSString *)event role:(NSString *)role { [self noteGap:reason event:event role:role]; [self clearEntry]; }
 
 // Re-read the cell that was edited, not the one selected now. After a switch or
 // in a reopened cell the last reading counts. Two blanks may mean Excel hides values.
@@ -420,7 +423,9 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     readFailed = NO;
     BOOL onSheet = tabMatches(_edit ? _edit[@"sheet"] : _sheet, text(_grid, @"AXDescription"));
     if (readFailed) return Unproven;
-    if (onSheet && ((_edit && _moved) || ![self typing])) _after = cellValue(_grid, _edit ? _edit[@"address"] : _address, NO);
+    NSString *target = _edit ? _edit[@"address"] : _address;
+    if (onSheet && (![self typing] || (_edit && ![[self boxAddress] ?: target isEqual:target])))
+        _after = cellValue(_grid, target, NO);
     if (!_after || !_before || !(_after.length + _before.length)) return Unproven;
     Match match = _edit ? compare(_after, _edit[@"value"]) : Other;
     if ([_after isEqual:_before]) return match == Rounded ? Unproven : Unchanged;
@@ -554,6 +559,7 @@ static BOOL mayBeEditor(id node) {
 }
 
 - (BOOL)typing {
+    readFailed = NO;
     id focus = attr(_app, @"AXFocusedUIElement");
     return !focus || mayBeEditor(focus) || readFailed;
 }
@@ -590,9 +596,7 @@ static BOOL mayBeEditor(id node) {
 
 - (void)doubtEntry:(NSString *)event {
     if (_edit && (_moved || _returnUntil)) [self noteGap:@"value-in-doubt" event:event role:@"-"];
-    _edit = nil;
-    _doubt = YES;
-    _returnUntil = 0;
+    _edit = nil; _doubt = YES; _returnUntil = 0;
 }
 
 - (void)unreadable:(id)node event:(NSString *)event {
@@ -608,15 +612,11 @@ static BOOL mayBeEditor(id node) {
 - (void)pause {
     [self detach];
     [self resetInput];
-    _state = @"paused";
-    _reason = @"sensitive-input";
+    _state = @"paused"; _reason = @"sensitive-input";
     [self display];
 }
 
-- (void)notify:(id)node event:(NSString *)event {
-    if (!_observer) return;
-    [self handle:node event:event];
-}
+- (void)notify:(id)node event:(NSString *)event { if (_observer) [self handle:node event:event]; }
 
 - (BOOL)documentChanged:(NSString *)file event:(NSString *)event role:(NSString *)role {
     if ([_file isEqual:file]) return NO;
@@ -824,7 +824,7 @@ static BOOL mayBeEditor(id node) {
                  [address isEqual:text(_box, @"AXValue")] && !readFailed);
             if (!sameBox) [self dropEntry:@"unknown-address" event:event role:role];
             else {
-                _moved = YES;
+                _box = node; _moved = YES;
                 if (_returnUntil || [self focusedOnSheet:focus]) [self settleEdit:event role:role];
             }
         }

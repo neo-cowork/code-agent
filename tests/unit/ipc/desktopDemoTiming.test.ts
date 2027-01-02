@@ -379,6 +379,41 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
         .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
     }
   });
+  it('re-reads the edited cell when focus moves to another cell editor before Name Box notifies', () => {
+    const editorOnNext = { ...check, liveBox: 'E3', focus: editor.node };
+    expect(replay([...typing, grid, editorOnNext, move, stop]).reply).toMatchObject(clean);
+    expect(replay([...typing, grid, editorOnNext, stop]).reply).toMatchObject({ steps: [], gaps: ['late-commit'] });
+    expect(replay([...typing, grid, { ...editorOnNext, esc: true }, move, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+    expect(replay([...typing, grid, { ...editorOnNext, esc: true }, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+    expect(replay([...typing, grid, { ...editor, liveBox: 'E3' }, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['unfinished-entry', 'unknown-address'] });
+    expect(replay([...typing, grid, { ...editor, liveBox: 'E3', esc: true }, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['unknown-address'] });
+    expect(replay([...typing, { ...move, esc: true }, back, { ...editor, cells: { E2: '85' } }, grid, move, stop]).reply)
+      .toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+  });
+  it('uses exact decimal rounding tolerances so half-ULP boundaries stay value-in-doubt', () => {
+    const rounded = (before: string, value: string, after = before) => replay([
+      { ...initial, cells: { E2: before } },
+      { ...editor, node: { ...editor.node, AXValue: value } },
+      { ...grid, esc: true, cells: { E2: after } },
+      move,
+      stop,
+    ]);
+    for (const [before, value] of [
+      ['1.2', '1.15'], ['1.2', '1.25'], ['-1.2', '-1.15'], ['-1.2', '-1.25'],
+      ['0.3', '0.25'], ['0.3', '0.35'], ['10.1', '10.15'], ['1.15', '1.155'],
+      ['$1.2', '1.15'], ['999999999999.2', '999999999999.15'],
+    ]) {
+      expect(rounded(before, value).reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    }
+    for (const [before, value] of [
+      ['1.2', '1.14'], ['1.2', '1.26'], ['1.2', '1.1499999999999'], ['1.2', '1.2500000000001'],
+      ['1.2', '1.20'], ['0.50', '.5'],
+    ]) {
+      expect(rounded(before, value).reply).toMatchObject({ steps: [], gaps: [] });
+    }
+  });
 
   const requests: string[] = [];
   async function synthesize(events: readonly unknown[], gaps: string[], steps: unknown[]) {
