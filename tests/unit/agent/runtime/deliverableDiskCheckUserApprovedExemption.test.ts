@@ -19,6 +19,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => ({
 
 import { applyDeliverableCloseGates } from '../../../../src/host/agent/runtime/artifactRenderReview';
 import { sanitizeToolResultsForHistoryWithCalls } from '../../../../src/host/agent/messageHandling/converter';
+import { NudgeManager } from '../../../../src/host/agent/nudgeManager';
 import { writeMarkdownResidueDocx } from './artifactRenderReview.fixtures';
 import type { Message } from '../../../../src/shared/contract';
 
@@ -55,6 +56,7 @@ function approvedWriteActivity(filePath: string, options: { userApproved?: boole
 async function runCloseGate(input: {
   finalText: string;
   messages: readonly Message[];
+  nudgeManager?: NudgeManager;
   deps?: Parameters<typeof applyDeliverableCloseGates>[0]['deps'];
 }) {
   return applyDeliverableCloseGates({
@@ -63,6 +65,7 @@ async function runCloseGate(input: {
     finalText: input.finalText,
     diskRepairsUsed: 0,
     visualRepairsUsed: 0,
+    ...(input.nudgeManager ? { nudgeManager: input.nudgeManager } : {}),
     ...(input.deps ? { deps: input.deps } : {}),
   });
 }
@@ -160,6 +163,20 @@ describe('applyDeliverableCloseGates user-approved placeholder exemption (realru
     expect(result.action).toBe('repair');
     if (result.action !== 'repair') throw new Error('expected repair');
     expect(result.items?.[0]).toMatchObject({ kind: 'placeholder', path: artifact });
+  });
+
+  // A step approved after the run had timed out was executed before this turn: no tool result here names its file.
+  it.each([
+    ['approved late by the user', 'pass', (file: string) => new NudgeManager([file])],
+    ['changed by a script', 'repair', (file: string) => { const manager = new NudgeManager(); manager.trackModifiedFile(file); return manager; }],
+  ])('leftover placeholder in a file %s → %s', async (_name, action, trackedBy) => {
+    const artifact = path.join(workRoot, '本周周报.md');
+    writeFileSync(artifact, '# 本周周报\n\n待补充\n');
+    const result = await runCloseGate({
+      messages: [userRequest('已批准并执行「写入文件」，请接着完成剩下的步骤。')],
+      finalText: '本周周报已保存。', nudgeManager: trackedBy(artifact),
+    });
+    expect(result.action).toBe(action);
   });
 
   it('approved write of a docx with literal Markdown residue → pass with honest note', async () => {

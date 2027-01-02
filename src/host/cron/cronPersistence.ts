@@ -3,8 +3,10 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { broadcastToRenderer } from '../platform/windowBridge';
 import { getDatabase } from '../services/core/databaseService';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
+import { readDeniedApprovalReplays } from '../../shared/cronDeniedApprovalReplay';
 import { minimumIntervalSecondsForLocation } from './cronExecutionPolicy';
 import {
+  isRecord,
   normalizeCronExecutionRow,
   parseCronExecutionTrigger,
   parseCronPushNote,
@@ -38,9 +40,16 @@ export function patchCachedCronExecutionResult(
   executions: Map<string, CronJobExecution[]>,
   execution: Pick<CronJobExecution, 'id' | 'jobId'>,
   result: unknown,
+  status?: CronJobExecution['status'],
+  cost?: number,
 ): void {
   const cached = executions.get(execution.jobId)?.find((item) => item.id === execution.id);
-  if (cached) cached.result = result;
+  if (!cached) return;
+  cached.result = result;
+  if (status !== undefined) cached.status = status;
+  // A run that a late approval completed drops the unfinished marker; other notes (a failed push) stay.
+  if (status === 'completed' && cached.error === 'cron_not_done') cached.error = undefined;
+  if (cost !== undefined) cached.cost = cost;
 }
 
 /** 库外收口（如重启后恢复的醒来）改了执行行：把同一条缓存对齐，别让列表继续显示 running。 */
@@ -193,10 +202,24 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
+/**
+ * A late approval can be answered before its run ends. That answer is on the stored row only, and the run's
+ * own result knows nothing of it: saving over it would offer a declined step for approval again.
+ */
+function keepEarlyApprovalAnswers(execution: CronJobExecution): void {
+  if (!isRecord(execution.result)) return;
+  const stored = readDeniedApprovalReplays(loadCronExecutionById(execution.id)?.result);
+  if (stored.length === 0) return;
+  const answered = new Set(stored.map((replay) => replay.approvalId));
+  const own = readDeniedApprovalReplays(execution.result).filter((replay) => !answered.has(replay.approvalId));
+  execution.result = { ...execution.result, deniedApprovalReplays: [...own, ...stored] };
+}
+
 export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string, scheduledStart = false): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
+    keepEarlyApprovalAnswers(execution);
     const writeExecution = () => db.prepare(`
       INSERT OR REPLACE INTO cron_executions
       (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note)
@@ -241,6 +264,11 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
   } catch (error) {
     console.warn('[CronService] Failed to notify renderer of settled execution:', error);
   }
+  void import('./cronApprovalContinuation')
+    .then(({ onCronExecutionSettledForContinuations }) => onCronExecutionSettledForContinuations(execution))
+    .catch((error) => {
+      console.warn('[CronService] Failed to notify approval continuations of settled execution:', error);
+    });
 }
 
 /** Atomically reserve the one outbound attempt for this run before calling the channel. */
@@ -466,16 +494,62 @@ export function loadCronExecutionForSession(jobId: string, sessionId: string): C
   }
 }
 
-/** 更新单条执行记录的 result JSON 列（仅改 result，不动状态/耗时/成本）。 */
-export function updateCronExecutionResult(executionId: string, result: unknown): boolean {
+/** 更新单条执行记录的 result JSON 列；给了 cost 就同一条语句一起写。不动状态/耗时，也不广播。 */
+export function updateCronExecutionResult(executionId: string, result: unknown, cost?: number): boolean {
   try {
     const db = getDatabase().getDb();
     if (!db) return false;
-    const info = db.prepare('UPDATE cron_executions SET result = ? WHERE id = ?')
-      .run(result === undefined ? null : JSON.stringify(result), executionId);
+    const info = db.prepare('UPDATE cron_executions SET result = ?, cost_usd = COALESCE(?, cost_usd) WHERE id = ?')
+      .run(result === undefined ? null : JSON.stringify(result), cost ?? null, executionId);
     return info.changes === 1;
   } catch (error) {
     console.error('[CronService] Failed to update execution result in database:', error);
+    return false;
+  }
+}
+
+/** 续跑合并写回同一条执行记录（result + 可选 status / cost_usd），并广播刷新。 */
+export function updateCronExecutionContinuation(
+  executionId: string,
+  patch: { result: unknown; status?: CronJobExecution['status']; cost?: number },
+): boolean {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return false;
+    const fields: string[] = ['result = ?'];
+    const params: unknown[] = [patch.result === undefined ? null : JSON.stringify(patch.result)];
+    if (patch.status !== undefined) {
+      fields.push('status = ?');
+      params.push(patch.status);
+      if (patch.status === 'completed') fields.push("error = NULLIF(error, 'cron_not_done')");
+    }
+    if (patch.cost !== undefined) {
+      fields.push('cost_usd = ?');
+      params.push(patch.cost);
+    }
+    params.push(executionId);
+    const info = db.prepare(`UPDATE cron_executions SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+    if (info.changes === 1) {
+      const row = db.prepare('SELECT session_id, status FROM cron_executions WHERE id = ?').get(executionId) as {
+        session_id?: string | null;
+        status?: CronJobExecution['status'];
+      } | undefined;
+      if (row?.session_id && row.status) {
+        try {
+          broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, {
+            sessionId: row.session_id,
+            executionId,
+            status: row.status,
+          });
+        } catch {
+          // Ignore renderer broadcast errors in headless contexts.
+        }
+      }
+      return true;
+    }
+    return false;
+  } catch (error) {
+    console.error('[CronService] Failed to update execution continuation in database:', error);
     return false;
   }
 }
@@ -532,27 +606,33 @@ export function deleteSettledCloudGhostExecutions(): Promise<void> {
  * 上次进程退出前没跑完的执行会永远停在 running，误导用户以为还在跑。
  * 单条 UPDATE，幂等（重复跑不会二次改动已是 interrupted 的行），不影响启动耗时。
  */
-export function markInterruptedCronExecutions(): Promise<void> {
+export async function markInterruptedCronExecutions(): Promise<void> {
   try {
     const db = getDatabase().getDb();
-    if (!db) return Promise.resolve();
+    if (!db) return;
     const hasAutomations = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_automations'").get();
     const liveWakes = hasAutomations ? `AND id NOT IN (
       SELECT json_extract(config_json,'$.wakeRecovery.executionId') FROM session_automations
       WHERE type='role_wake' AND status='running' AND json_valid(config_json)
       AND json_extract(config_json,'$.wakeRecovery.executionId') IS NOT NULL)` : '';
+    const now = Date.now();
     const result = db.prepare(`
         UPDATE cron_executions
         SET status = 'interrupted', completed_at = COALESCE(completed_at, ?)
         WHERE status = 'running' ${liveWakes}
-      `).run(Date.now());
+      `).run(now);
     if (result.changes > 0) {
       console.error(`[CronService] Marked ${result.changes} stale running execution(s) as interrupted`);
     }
+    const { recoverInterruptedApprovalContinuations } = await import('./cronApprovalContinuation');
+    const recovered = recoverInterruptedApprovalContinuations(db, now);
+    if (recovered > 0) {
+      console.error(`[CronService] Marked ${recovered} interrupted approval continuation(s) as stopped`);
+    }
+    (await import('../agent/timedOutStepArgs')).dropOrphanedStepArgs(db);
   } catch (error) {
     console.error('[CronService] Failed to mark interrupted executions:', error);
   }
-  return Promise.resolve();
 }
 
 /** 任务最近一次执行开始时间（ms）；没有执行记录时 undefined。 */

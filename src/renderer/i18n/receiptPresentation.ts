@@ -1,9 +1,13 @@
+import { mailHandoff } from '@shared/i18n/mailHandoff';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { roleEditReceiptZh, roleEditReceiptEn } from './roleEditReceipt';
 
 export const receiptPresentationZh = {
   ...roleEditReceiptZh,
   receiptPresentation: {
+    handed_off: '已交接',
+    mailHandoff: mailHandoff.zh.summary,
+    neutral: { recipientSingle: '收件人：{first}', recipientMultiple: '收件人：{first} 等 {count} 人' },
     succeeded: '成功',
     failed: '失败',
     showDetails: '展开执行详情',
@@ -58,6 +62,9 @@ export const receiptPresentationZh = {
 export const receiptPresentationEn: typeof receiptPresentationZh = {
   ...roleEditReceiptEn,
   receiptPresentation: {
+    handed_off: 'Handed off',
+    mailHandoff: mailHandoff.en.summary,
+    neutral: { recipientSingle: 'Recipient: {first}', recipientMultiple: 'Recipients: {first} and others ({count} total)' },
     succeeded: 'Succeeded',
     failed: 'Failed',
     showDetails: 'Show execution details',

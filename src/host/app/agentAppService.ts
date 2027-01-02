@@ -31,9 +31,9 @@ import type {
   SessionTask,
 } from '../../shared/contract';
 import type { SessionStatus, TaskManager } from '../task';
-import type { PermissionDeliveryOutcome } from '../../shared/contract/permission';
+import type { PermissionDeliveryOutcome, PermissionServiceResult } from '../../shared/contract/permission';
 import { closeDeadParkedApproval } from '../agent/parkedApprovalHydration';
-import { kickSurvivingParkedApprovalResume } from '../agent/parkedApprovalResume';
+import { resumeSurvivingParkedApproval } from '../agent/parkedApprovalResume';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { requestBackgroundRowStop } from '../session/backgroundSettlementHold';
 import type { ConfigService } from '../services';
@@ -1048,27 +1048,24 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     return promise;
   }
 
-  handlePermissionResponse(requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>): PermissionDeliveryOutcome {
-    // 停车审批的宿主可能已随进程重启消失（D0 根因，2026-07-27）：
-    // 找不到宿主/内存 pending 已丢时，把 DB 行 fail-closed 拒绝收尾，
-    // 返回类型化结果而不是裸抛或静默丢弃。
-    // N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME：幸存行不再拒绝——接手给
-    // parkedApprovalResume 从台账执行一次（异步），本次点击按已送达回报。
+  async handlePermissionResponse(requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>): Promise<PermissionServiceResult> {
+    let failure: { error: unknown } | undefined;
     let outcome: PermissionDeliveryOutcome;
     try {
       const resolvedSessionId = this.resolveSessionId(sessionId);
       outcome = resolvedSessionId
         ? this.getTaskManager().handlePermissionResponse(resolvedSessionId, requestId, response, updatedArgs)
         : 'no_session';
-    } catch (err) {
-      if (kickSurvivingParkedApprovalResume(requestId, response)) return 'delivered';
-      if (closeDeadParkedApproval(requestId)) return 'no_orchestrator';
-      throw err;
+    } catch (error) {
+      failure = { error };
+      outcome = 'no_orchestrator';
     }
-    if (outcome === 'unknown_request' || outcome === 'no_orchestrator') {
-      if (kickSurvivingParkedApprovalResume(requestId, response)) return 'delivered';
-      closeDeadParkedApproval(requestId);
+    if (outcome !== 'unknown_request' && outcome !== 'no_orchestrator') return outcome;
+    const result = updatedArgs ? undefined : await resumeSurvivingParkedApproval({ requestId, response });
+    if (result?.handled) {
+      return result.status === 'retry' ? 'storage_unavailable' : { outcome, resumed: result.status };
     }
+    if (!closeDeadParkedApproval(requestId) && failure) throw failure.error;
     return outcome;
   }
 

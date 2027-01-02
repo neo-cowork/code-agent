@@ -5,7 +5,7 @@
 // 具体实现类。适配器（src/host/app/agentAppService.ts）负责委托给实际服务。
 // ============================================================================
 
-import type { PermissionDeliveryOutcome, PermissionResponse } from './permission';
+import type { PermissionServiceResult, PermissionResponse } from './permission';
 import type { Session, SessionMemoryMode } from './session';
 import type { SessionExecutionMode } from './worktree';
 import type { SessionTask } from './planning';
@@ -265,7 +265,7 @@ export interface AgentApplicationService {
   sendMessage(envelope: ConversationEnvelope): Promise<void>;
   cancel(sessionId?: string, reason?: 'user' | 'session-switch', options?: { abandonParked?: boolean; runId?: string; backgroundStopAt?: number }): Promise<void>;
   /** 回报投递结果：'no_orchestrator'/'unknown_request' = 停车审批宿主已死，行已被标 orphaned */
-  handlePermissionResponse(requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>): PermissionDeliveryOutcome;
+  handlePermissionResponse(requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>): PermissionServiceResult | Promise<PermissionServiceResult>;
   interruptAndContinue(envelope: ConversationEnvelope): Promise<SteerOrQueueOutcome>;
 
   // === Workspace ===

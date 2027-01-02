@@ -12,6 +12,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../../src/shared/contract/envAssist';
+import { ENV_RUNTIME_PROGRESS_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 import { createLogger } from '../../../../src/host/services/infra/logger';
 import { getLibreOfficeState } from '../../../../src/host/runtime/libreOffice/state';
 import type { EnsureLibreOfficeOptions } from '../../../../src/host/runtime/libreOffice/types';
@@ -650,5 +651,54 @@ describe('⑦ a later run meets the same install while the card is still prepari
     await settleUntil(() => logsOf('update not written').length > 0);
     out('DROPPED_WRITE_LOG', logsOf('update not written')[0]);
     expect(logsOf('update not written')[0]).toContain(stale.id);
+  });
+});
+
+describe('runtime card background writes', () => {
+  const writeWarnings = () => store.logs
+    .filter(([text]) => text === 'EnvRuntimeNotice Runtime card write failed')
+    .map(([, data]) => data);
+
+  async function startDownload() {
+    const f = await setup();
+    const { ctx, engine } = makeEngine(f.execute as never);
+    Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages(), onEvent: () => undefined });
+    const call = engine.executeToolsWithHooks([{ id: 'lo-direct', name: 'Bash', arguments: { command: COMMAND } }]);
+    await settleUntil(() => cards()[0]?.phase === 'fixing' && !!world.release);
+    return { call, noticeId: cards()[0]!.id };
+  }
+
+  it('retries a failed ready card write on the next tick', async () => {
+    const { call, noticeId } = await startDownload();
+    let failures = 0;
+    store.db.getMessages = vi.fn(messages).mockImplementationOnce(() => {
+      failures++;
+      throw new Error('database is locked');
+    });
+    world.hold = false;
+    world.release!();
+    await call;
+    await settleUntil(() => cards()[0]?.phase === 'resolved', 6_000);
+    expect(failures).toBe(1);
+    const warnings = writeWarnings();
+    out('READY_WRITE', { warnings, phase: cards()[0]?.phase });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ reason: 'write_failed', noticeId, phase: 'resolved', error: 'database is locked' });
+    expect(cards()[0]).toMatchObject({ id: noticeId, phase: 'resolved' });
+  });
+
+  it('logs a leftover progress tick after the database closes', async () => {
+    const { call, noticeId } = await startDownload();
+    db.close();
+    world.report!(Math.round(build.bytes * 0.5), build.bytes);
+    await new Promise((resolve) => setTimeout(resolve, ENV_RUNTIME_PROGRESS_INTERVAL_MS + 300));
+    const warnings = writeWarnings();
+    out('CLOSED_WRITE', warnings);
+    world.hold = false;
+    world.release!();
+    await call;
+    expect(warnings).toContainEqual(expect.objectContaining({
+      reason: 'write_failed', noticeId, phase: 'fixing', error: 'The database connection is not open',
+    }));
   });
 });

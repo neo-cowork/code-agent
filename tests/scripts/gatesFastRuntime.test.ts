@@ -306,10 +306,10 @@ describe('fast gate runner deferral', () => {
   }, 30000);
 
   it.each([
-    ['stderr', "console.error('Found 3 errors');", 'Found 3 errors'],
-    ['stdout', "process.stdout.write('Found 1 '); setTimeout(() => process.stdout.write('error.'), 50);", 'Found 1 error.'],
-    ['stdout', "console.log('src/a.ts(1,1): error TS2322: incompatible');", 'error TS2322'],
-  ])('⑥ src timeout after diagnostic on %s fails locally (%s)', (stream, script, diagnostic) => {
+    ['stderr error count', 'stderr', "console.error('Found 3 errors');", 'Found 3 errors'],
+    ['split stdout error count', 'stdout', "process.stdout.write('Found 1 '); setTimeout(() => process.stdout.write('error.'), 50);", 'Found 1 error.'],
+    ['stdout compiler diagnostic', 'stdout', "console.log('src/a.ts(1,1): error TS2322: incompatible');", 'error TS2322'],
+  ])('⑥ src timeout after diagnostic on %s fails locally', (_label, stream, script, diagnostic) => {
     const { result, receipt, srcGate } = runFixture(1, false, undefined, { src: script + hang, srcBudgetMs: 1500 });
     expect(stream === 'stdout' ? result.stdout : result.stderr).toContain(diagnostic);
     expect(srcGate.status).toBe('failed');

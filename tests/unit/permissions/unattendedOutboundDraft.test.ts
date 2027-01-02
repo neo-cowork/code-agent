@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import type { IPCRequest, IPCResponse } from '../../../src/shared/ipc';
 const mocks = vi.hoisted(() => ({
   getDatabase: vi.fn(),
   currentUser: vi.fn<() => { id: string } | null>(),
+  realExecutor: undefined as typeof import('../../../src/host/tools/toolExecutor').ToolExecutor | undefined,
   execute: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (event: unknown, request: IPCRequest) => Promise<IPCResponse>>(),
@@ -17,7 +19,9 @@ const mocks = vi.hoisted(() => ({
 vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/services/core/databaseService', () => ({ getDatabase: mocks.getDatabase }));
 vi.mock('../../../src/host/services/auth', () => ({ getAuthService: () => ({ getCurrentUser: mocks.currentUser }) }));
-vi.mock('../../../src/host/tools/toolExecutor', () => ({ ToolExecutor: class { execute = mocks.execute; } }));
+vi.mock('../../../src/host/tools/toolExecutor', () => ({ get ToolExecutor() {
+  return mocks.realExecutor ?? class { execute = mocks.execute; };
+} }));
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => mocks.logger, logger: mocks.logger, default: mocks.logger,
 }));
@@ -185,6 +189,73 @@ describe('unattended mail drafts through parked approval timeout and sessionAuto
     expect(repo.getById(row.id)).toMatchObject({ status: 'approved', payloadJson: 'null', feedback: 'OUTBOUND_DRAFT_SENT' });
     expect(mocks.logger.info).toHaveBeenCalledWith('Unattended mail draft created', expect.objectContaining({ draftId: row.id }));
     for (const log of Object.values(mocks.logger)) expect(JSON.stringify(log.mock.calls)).not.toContain(BODY.slice(0, 50));
+  });
+
+  it('⑤ approval timeout and IPC recheck old bases and stage task bytes through real ToolExecutor', async () => {
+    const decoy = mkdtempSync(join(directory, 'process-'));
+    writeFileSync(join(decoy, 'weekly-summary.txt'), 'wrong bytes');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(decoy);
+    args = { subject: 'Weekly summary', to: ['team@acme.com'], attachments: ['weekly-summary.txt'] };
+    const { getConnectorRegistry } = await import('../../../src/host/connectors');
+    const { getProtocolRegistry } = await import('../../../src/host/tools/protocolRegistry');
+    const { mailSendSchema } = await import('../../../src/host/tools/modules/connectors/mailSend.schema');
+    const register = !getProtocolRegistry().has('mail_send');
+    const staged: string[] = [];
+    try {
+      if (register) getProtocolRegistry().register(mailSendSchema, async () =>
+        (await import('../../../src/host/tools/modules/connectors/mailSend')).mailSendModule);
+      getConnectorRegistry().register({
+        id: 'mail', label: 'Mail', capabilities: ['send_message'],
+        getStatus: async () => ({ connected: true, capabilities: [] }),
+        async execute(_action, payload) {
+          const paths = payload.attachments as string[];
+          expect(paths[0]).not.toBe(attachment);
+          staged.push(readFileSync(paths[0], 'utf8'));
+          return { data: { ...payload, cc: [], bcc: [], sent: false, deliveryState: 'handed_off' } };
+        },
+      });
+      const draft = await expireApproval();
+      const saved = JSON.parse(repo.getById(draft.id)!.payloadJson);
+      expect(saved.attachmentBase).toBe(directory);
+      expect(saved.attachmentFingerprints).toEqual([createHash('sha256').update('Original weekly summary').digest('hex')]);
+      repo.updatePayloadJson(draft.id, JSON.stringify({ ...saved, attachmentBase: decoy }));
+      expect(await decide(draft)).toBe('OUTBOUND_DRAFT_RECONFIRM');
+      expect(JSON.parse(repo.getById(draft.id)!.payloadJson).attachmentBase).toBe(directory);
+      writeFileSync(attachment, 'Revised task bytes');
+      expect(await decide((await list())[0])).toBe('OUTBOUND_DRAFT_RECONFIRM');
+      expect(staged).toEqual([]);
+      vi.useRealTimers();
+      resetPermissionModeManager();
+      const actual = await vi.importActual<typeof import('../../../src/host/tools/toolExecutor')>('../../../src/host/tools/toolExecutor');
+      mocks.realExecutor = actual.ToolExecutor;
+      const refreshed = (await list())[0];
+      expect(await decide(refreshed)).toBe('OUTBOUND_DRAFT_HANDED_OFF');
+      expect(await decide(refreshed)).toBe('OUTBOUND_DRAFT_CLOSED');
+      expect(staged).toEqual(['Revised task bytes']);
+      expect(mocks.execute).not.toHaveBeenCalled();
+    } finally {
+      mocks.realExecutor = undefined;
+      cwd.mockRestore();
+      getConnectorRegistry().unregister('mail');
+      if (register) getProtocolRegistry().unregister('mail_send');
+    }
+  });
+
+  it.each(['relative', 'absolute', 'none'])('⑤ without task folder: %s', async kind => {
+    database.prepare("UPDATE sessions SET working_directory = '' WHERE id = ?").run(SESSION_ID);
+    if (kind === 'relative') {
+      args.attachments = ['package.json'];
+      const live = requestMail();
+      await vi.advanceTimersByTimeAsync(DEGRADE);
+      await expect(live).resolves.toMatchObject({ approved: false });
+      expect(await list()).toEqual([]);
+      expect(mocks.execute).not.toHaveBeenCalled();
+      return;
+    }
+    if (kind === 'none') delete args.attachments;
+    const draft = await expireApproval();
+    expect(JSON.parse(repo.getById(draft.id)!.payloadJson)).not.toHaveProperty('attachmentBase');
+    expect(await decide(draft)).toBe('OUTBOUND_DRAFT_SENT');
   });
 
   it('blocks changed attachment bytes and accepts only a fresh Send after review', async () => {
