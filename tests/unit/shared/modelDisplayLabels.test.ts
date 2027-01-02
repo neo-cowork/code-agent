@@ -143,6 +143,10 @@ describe('runtime model display labels', () => {
     expect(getModelDisplayLabel('neohorse-1.5-flash-preview')).toBe('NeoHorse 1.5 Flash');
   });
 
+  it('labels neohorse-1.6-flash with its own friendly NeoHorse name', () => {
+    expect(getModelDisplayLabel('neohorse-1.6-flash')).toBe('NeoHorse 1.6 Flash');
+  });
+
   it('keeps the catalog zhipu model-id list unchanged', () => {
     expect(PROVIDER_MODELS.find((provider) => provider.id === 'zhipu')?.models.map((model) => model.id))
       .toEqual(EXPECTED_ZHIPU_MODEL_IDS);
