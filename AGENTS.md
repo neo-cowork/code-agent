@@ -104,8 +104,8 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 
 本节仅适用于在 Linux 云端容器中执行的异步任务；与本机 macOS / mini 无人值守队列差异如下：
 
-- **环境初始化**：Node >= 24（云端容器若默认 Node 22 且预装 `/opt/nvm`，先 `nvm install 24.15.0` 并更新 `/opt/nvm/current` 软链）+ `npm`（禁止 `pnpm`）。冷启动依赖与 Playwright 浏览器安装命令见 `.agents/environment.json`：含 `--replace-registry-host=always`（避免 npm 12 对 lockfile 中 `npmmirror` URL 触发 `EALLOWREMOTE`）及 `npm run rebuild-native:system`。
+- **环境初始化**：Node >= 24（云端容器若默认 Node 22 且预装 `/opt/nvm`，先 `nvm install 24.15.0` 并更新 `/opt/nvm/current` 软链）+ `npm`（禁止 `pnpm`）。冷启动依赖与 Playwright 浏览器安装命令见 `.agents/environment.json`：含 `--replace-registry-host=registry.npmmirror.com`（只替换 lockfile 中的 `npmmirror` 主机以避免 npm 12 触发 `EALLOWREMOTE`，**禁止使用 `always`**，否则会把 `file:packages/internal/exceljs-unzipper` 等本地路径误改写为 `https://registry.npmjs.org/...` 导致 `E404`）、`npm rebuild node-pty`（`node-pty` 无 Linux prebuild，供 PTY 单测与 Playwright `webServer` 使用）及 `npm run rebuild-native:system`。
 - **环境变量与密钥**：常规开发、单测、静态门、快照回放与无头 Playwright E2E 均**无需外部 LLM API Key**；Linux 无头容器设置 `CI=true`、`CODE_AGENT_KEYCHAIN_DISABLED=1`、`CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`、`OS_SANDBOX_ENABLED=false`。禁止向云端沙箱注入 Apple/Tauri 签名、OSS、Supabase/Vercel 生产发版密钥。
 - **云端负责范围**：Web / Host / Renderer / CLI / `vercel-api` 的编译、类型检查、单测、门禁与 **Playwright E2E**（`npm run verify:browser-runtime`、`npm run test:swarm:e2e` 及对应 `test:e2e:*`）。**不处理** `src-tauri/` 打包签名与 macOS 原生能力（Computer Use、Dev 槽、Mail/Calendar/Reminders），涉及此类条款在 PR 说明中标明待本机验收。
-- **强制验证闭环**：提 PR 前必须在云端跑通 `npm run typecheck`、改动涉及的 `npx vitest run <目标>`、受影响的 Playwright E2E（若改动涉及 UI/交互）以及 `npm run gates:fast`（云端不受 mini 16G 限制，不再跳过快门）。失败允许自动修复最多 2 轮；超限则停止提 PR 并汇总原始报错。
+- **强制验证闭环**：提 PR 前必须在云端跑通 `npm run typecheck`、改动涉及的 `npx vitest run <目标>`、受影响的 Playwright E2E（若改动涉及 UI/交互）以及 `npm run gates:fast`（云端不受 mini 16G 限制，不再跳过快门；若云端容器未挂载私有输入仓导致 `gates:fast` 在 `inputs` 格红灯，不许修改或绕过 `gates:fast`，改为逐格跑完其余非私有快门并在 PR/汇报中如实注明，全量以 PR CI 为准）。失败允许自动修复最多 2 轮；超限则停止提 PR 并汇总原始报错。
 - **分支与合并红线**：从 `origin/main` 拉取新分支作业，只允许推送功能分支并创建 PR，**严禁直接推送或合并 `main`**；禁止把任何密钥、Token 或个人绝对路径写入仓库或提交记录。
