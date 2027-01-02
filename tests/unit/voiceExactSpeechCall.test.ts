@@ -768,3 +768,18 @@ it('ends the pause with a line given up before it was created', async () => {
   expect(r.captions()).toEqual([]);
   expect(r.injections()).toEqual([r.prompt]);
 });
+
+it.each(['after a mismatch', 'after a lost create'])('delivers the retry when words without a final come %s', async timing => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  if (timing === 'after a mismatch') await r.answer('bad', denial);
+  r.vad();
+  r.partial('今晚节目', 'tv');
+  if (timing === 'after a lost create') await tick(6000);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(3000);
+  expect(r.injections(), 'the retry leaves no deadline to wait for').toEqual([r.prompt, r.prompt]);
+  await r.answer('retry', opened);
+  expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
+  expect(r.saved()).toEqual([opened]);
+});
