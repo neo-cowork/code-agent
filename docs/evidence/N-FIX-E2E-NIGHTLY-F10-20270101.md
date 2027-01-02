@@ -200,3 +200,52 @@ PR 审查指出：旁注过滤后的文本同时拿去核金额，峰值金额�
 词面规则补不完这条长尾，本单到此为止；要根治需要换判题方式，例如只核第一处完整结论，再单独查有没有明确改口。
 
 累计花费约 1.25 CNY（上限 10）。
+
+## 返工 r3：PR #5566 的 `Unit + renderer vitest (shard 1/6)` 变红
+
+结论：红的是一条与本单无关的既有偶发失败，本轮没有改产品代码、测试或判题脚本。
+
+失败用例（run 53211620331，job 164782156624，提交 `560001336d`，首跑与重试都失败）：
+
+```
+FAIL tests/unit/host/permissions/envAssist/actResumeIntegration.test.ts > automation: a refusal that lands after the bridge gave up waiting is still a fresh refusal (initial run, 1st retry)
+AssertionError: expected false to be true // Object.is equality
+❯ tests/unit/host/permissions/envAssist/actResumeIntegration.test.ts:504:48
+Test Files  1 failed | 917 passed | 3 skipped (921)
+Tests  1 failed | 10913 passed | 38 skipped (10952)
+```
+
+判定依据：
+
+| 核对 | 结果 |
+|---|---|
+| 同一文件在本分支 `560001336d` 单独跑 3 次 | 3 次都是 8 通过 / 0 失败（2 次 Linux，1 次 macOS） |
+| 同一文件在干净的 `origin/main`（`84badde266`）上跑 | 8 通过 / 0 失败 |
+| 同一条用例当天在别的提交上的 CI | run 53100212726（合并队列 #5558，`5696f3c6fc`）和 run 53128074796（合并队列 #5526，`3b137d80a5`）的 shard 1/6 红在同一条用例、同一行、同一句断言；这两个提交里都没有 `neohorse-1.6-flash` |
+| `origin/main` `84badde266` 的 push CI（run 53203590004） | shard 1/6 通过 |
+| 用例用到的模型 | 夹具固定 `openai` / `fixture`，用例文件里没有任何模型 id |
+
+依赖路径如实说明：这条用例的静态依赖有 3130 个文件，本单改的 5 个源文件
+（`defaults.ts`、`models.ts`、`pricing.ts`、`modelCapabilityMatrix.ts`、`providerRegistryAdditional.ts`）
+经常量汇总入口和会话管理可以到达，所以不能说「不在依赖路径上」。
+本单对这 5 个文件的改动只有以 `neohorse-1.6-flash` 为键的新增条目和价格表版本号加一；
+失败的断言读的是 `nativeToolPermission.ts` 里按 runId 记的拒绝记录，写入在 `envAssist.ipc.ts`，清除在 `durableRunTerminal.ts`，都不读模型数据。
+
+失败机制没有查明。试过一个假设（续跑先结束、把拒绝记录清掉）：在 main 的临时副本里让续跑先结束再断言，用例仍然通过，假设不成立。
+建议另开单排查这条用例；仓库和队列里没有找到已有的修复单。
+
+因为合入 main 带进了 `src/host/app/durableRunContinuation.ts` 与 `envBlockedContinuation.ts`（#5483），F10 服务会加载它们，本轮在 `560001336d` 上重做了实跑与反向变异：
+
+| 检查（`560001336d`） | 结果 |
+|---|---|
+| `npm run test:e2e:core -- --only F10`，round-13 | 通过 / 通过 / 通过 |
+| 同上，round-14 | 通过 / 通过 / 通过 |
+| 去掉 1.6 的矩阵与常量条目 | 8 失败 / 104 通过，恢复后 112 通过 |
+| 换回 r2 修复前的判题脚本 | 24 失败 / 963 通过，恢复后 987 通过 |
+| 本单 9 个测试文件 | 1114 通过 |
+| `npm run typecheck` | 通过 |
+
+六次尝试的会话模型都是 `xiaomi/neohorse-1.6-flash`，读表证据都是 `ExcelAutomate q1-sales.xlsx`，都转后台读表。
+本轮实跑花费约 0.17 CNY，累计约 1.42 CNY（上限 10）。
+
+本机没有跑整片 shard（工人机不允许跑整片）；新提交上的 shard 1/6 结果以自查触发的同款 CI 为准。
