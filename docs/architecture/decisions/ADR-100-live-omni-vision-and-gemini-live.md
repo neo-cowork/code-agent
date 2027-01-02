@@ -1,9 +1,16 @@
 # ADR-100：Live Voice 实时全模态视觉流与 Gemini Live 接入
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=A, D2=A, D3=A, D4=A，全按推荐）
 - 单号：N-LIVE-OMNI-VISION-ADR（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
 - 相关：[docs/architecture/live-voice.md](../live-voice.md)、[ADR-053](./ADR-053-live-voice-permission-follows-session.md)、[ADR-054](./ADR-054-session-as-command-center.md)
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = A（按推荐）**：屏幕共享采用混合触发——静止时每 4 秒心跳检查变化、变化超阈值最多 `0.5 FPS` 推帧，且用户开口说话（VAD 触发）立即补采 1 帧当前画面。
+- **D2 = A（按推荐）**：首发支持浏览器/应用内摄像头（`getUserMedia`）+ 单窗口或整屏共享（优先走 `getDisplayMedia` 覆盖 macOS 与 Windows）。
+- **D3 = A（按推荐）**：同步在 `realtimeVoiceProviders.ts` 与 `realtimeTransport.ts` 新增 `gemini-live` 内置 profile。
+- **D4 = A（按推荐）**：已知单价的 provider 将图像帧估算纳入既有语音预算提醒/自动挂断；未知价格的 provider 显式显示“已发送 N 帧（未估价）”，绝不显示伪金额。
 
 ## 背景与现状锚点
 

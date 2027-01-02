@@ -1,9 +1,16 @@
 # ADR-099：多 Agent 真协作升级与规划状态单一真源
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=A, D2=A, D3=A, D4=A，全按推荐）
 - 单号：N-MULTIAGENT-COLLAB-ADR（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
 - 相关：[ADR-067](./ADR-067-peer-message-provenance-and-laundering-guard.md)（peer 消息来源铸造与防洗白闸）、[ADR-072](./ADR-072-cross-session-coordination.md)（跨会话协调协议）
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = A（按推荐）**：共享产物黑板对所有 `ParallelAgentCoordinator` / 组队运行默认开启；受控 Peer 消息仅在显式组队/Team Recipe（`peerCollab: true`）中启用，普通单次 `spawn_agent` 维持最小工具面。
+- **D2 = A（按推荐）**：SQLite `TaskStore` 为唯一写真源；`TaskListManager` 退化为只读事件投影并逐步移除双写；`PlanningService` 仅保留 `findings.md` / `errors.md` 与钩子引擎，`task_plan.md` 改为从 `TaskStore` 单向导出。
+- **D3 = A（按推荐）**：清理零调用的 `ExecutionMonitor` / `FeasibilityChecker` 死模块，将偏离/连续失败检测收敛到既有 `hooksEngine` + `DoomLoopGuard` 单一体系。
+- **D4 = A（按推荐）**：允许 Team Recipe 配置 `maxCorrectionRounds`（默认 `1`，上限 `3`），并允许写权限作者在独立 worktree 中直接修改后由只读 reviewer 复审（保留 SHA-256 revision 绑定）。
 
 ## 背景与现状锚点
 
