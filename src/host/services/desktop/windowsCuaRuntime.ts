@@ -25,12 +25,13 @@ import {
 } from './windowsChildSessionAdapter';
 
 type WindowsCuaExecutionMode = 'child_session' | 'foreground_consented';
+type WindowsCuaLaunchMode = WindowsCuaExecutionMode | 'child_session_required';
 
 interface WindowsCuaLaunchConfig {
   command: string;
   args: string[];
   env: Record<string, string>;
-  mode: WindowsCuaExecutionMode;
+  mode: WindowsCuaLaunchMode;
   childSessionId?: number;
 }
 
@@ -121,12 +122,14 @@ export class WindowsCuaRuntime {
    * Builds a clean stdio MCP launch configuration for Windows `cua-driver.exe`,
    * applying ChildSession targeting when a child session ID is provided via
    * active session handle or `CODE_AGENT_WIN_CHILD_SESSION_ID`.
+   * Never emits `foreground_consented` unless a non-empty `consentAuditId` is supplied.
    */
   static buildMcpLaunchConfig(
     driverPath: string,
     env: NodeJS.ProcessEnv = process.env,
     sessionHandle?: WindowsChildSessionHandle | null,
-    mode?: WindowsCuaExecutionMode,
+    mode?: WindowsCuaLaunchMode,
+    consentAuditId?: string,
   ): WindowsCuaLaunchConfig {
     const rawEnvSessionId = env.CODE_AGENT_WIN_CHILD_SESSION_ID?.trim();
     const parsedEnvSessionId = rawEnvSessionId && /^\d+$/.test(rawEnvSessionId)
@@ -134,8 +137,17 @@ export class WindowsCuaRuntime {
       : undefined;
     const childSessionId = sessionHandle?.sessionId
       ?? (parsedEnvSessionId && parsedEnvSessionId > 0 ? parsedEnvSessionId : undefined);
-    const resolvedMode: WindowsCuaExecutionMode = mode
-      ?? (childSessionId !== undefined ? 'child_session' : 'foreground_consented');
+    const trimmedConsentId = consentAuditId?.trim();
+    let resolvedMode: WindowsCuaLaunchMode;
+    if (mode === 'foreground_consented') {
+      resolvedMode = trimmedConsentId ? 'foreground_consented' : 'child_session_required';
+    } else if (mode === 'child_session') {
+      resolvedMode = childSessionId !== undefined ? 'child_session' : 'child_session_required';
+    } else if (mode === 'child_session_required') {
+      resolvedMode = 'child_session_required';
+    } else {
+      resolvedMode = childSessionId !== undefined ? 'child_session' : 'child_session_required';
+    }
 
     const launchEnv: Record<string, string> = {
       CUA_DRIVER_RS_UPDATE_CHECK: '0',
@@ -144,6 +156,9 @@ export class WindowsCuaRuntime {
       CUA_DRIVER_ISOLATION_MODE: resolvedMode,
       ...(childSessionId !== undefined
         ? { CUA_DRIVER_WINDOWS_SESSION_ID: String(childSessionId) }
+        : {}),
+      ...(resolvedMode === 'foreground_consented' && trimmedConsentId
+        ? { CUA_DRIVER_FOREGROUND_CONSENT_ID: trimmedConsentId }
         : {}),
     };
 
@@ -275,8 +290,8 @@ export class WindowsCuaRuntime {
         process.env,
         null,
         'foreground_consented',
+        request.consentAuditId!.trim(),
       );
-      launchConfig.env.CUA_DRIVER_FOREGROUND_CONSENT_ID = request.consentAuditId!.trim();
       this.activeLaunch = launchConfig;
       return {
         ok: true,

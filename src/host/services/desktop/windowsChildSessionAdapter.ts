@@ -468,6 +468,17 @@ export class WindowsChildSessionAdapter {
       this.activeHandle = null;
       return { ok: true };
     }
+    if (
+      !Number.isInteger(targetId)
+      || targetId <= 0
+      || (this.activeHandle !== null && targetId === this.activeHandle.consoleSessionId)
+    ) {
+      logger.warn('Refused to tear down invalid or console Windows session', {
+        targetId,
+        consoleSessionId: this.activeHandle?.consoleSessionId,
+      });
+      return { ok: false, sessionId: targetId };
+    }
     if (this.platform !== 'win32') {
       this.activeHandle = null;
       return { ok: false, sessionId: targetId };

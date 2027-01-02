@@ -294,7 +294,7 @@ describe('WindowsChildSessionAdapter & WindowsCuaRuntime', () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
-  it('builds MCP launch config from CODE_AGENT_WIN_CHILD_SESSION_ID env when present', () => {
+  it('builds MCP launch config from CODE_AGENT_WIN_CHILD_SESSION_ID env and never emits foreground_consented without verified consent', () => {
     const isolated = WindowsCuaRuntime.buildMcpLaunchConfig('cua-driver.exe', {
       CODE_AGENT_WIN_CHILD_SESSION_ID: '5',
     });
@@ -311,5 +311,40 @@ describe('WindowsChildSessionAdapter & WindowsCuaRuntime', () => {
         CUA_DRIVER_WINDOWS_SESSION_ID: '5',
       },
     });
+
+    // Unconsented default launch (no CODE_AGENT_WIN_CHILD_SESSION_ID, no mode) MUST NOT claim foreground_consented
+    const unconsentedDefault = WindowsCuaRuntime.buildMcpLaunchConfig('cua-driver.exe', {});
+    expect(unconsentedDefault.mode).toBe('child_session_required');
+    expect(unconsentedDefault.env.CUA_DRIVER_ISOLATION_MODE).toBe('child_session_required');
+    expect(unconsentedDefault.env.CUA_DRIVER_FOREGROUND_CONSENT_ID).toBeUndefined();
+
+    // Even explicit mode='foreground_consented' without a non-empty consentAuditId degrades to child_session_required
+    const unconsentedExplicit = WindowsCuaRuntime.buildMcpLaunchConfig(
+      'cua-driver.exe',
+      {},
+      null,
+      'foreground_consented',
+      '   ',
+    );
+    expect(unconsentedExplicit.mode).toBe('child_session_required');
+    expect(unconsentedExplicit.env.CUA_DRIVER_ISOLATION_MODE).toBe('child_session_required');
+  });
+
+  it('refuses to call WTSLogoffSession when teardownChildSession is passed the active consoleSessionId', async () => {
+    const runner = vi.fn<WindowsChildSessionCommandRunner>().mockResolvedValue({
+      exitCode: 0,
+      stdout: probeJson({ consoleSessionId: 1, activeChildSessionId: 4 }),
+      stderr: '',
+    });
+
+    const adapter = new WindowsChildSessionAdapter({ platform: 'win32', runner });
+    const ensured = await adapter.ensureChildSession();
+    expect(ensured.ok).toBe(true);
+    runner.mockClear();
+
+    const refused = await adapter.teardownChildSession(1);
+    expect(refused).toEqual({ ok: false, sessionId: 1 });
+    expect(runner).not.toHaveBeenCalled();
+    expect(adapter.getActiveHandle()?.sessionId).toBe(4);
   });
 });
