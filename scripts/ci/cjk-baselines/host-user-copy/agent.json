@@ -5,7 +5,6 @@
     "src/host/agent/confirmationGate.ts": 3,
     "src/host/agent/deliveryCritic.ts": 4,
     "src/host/agent/goalModeController.ts": 4,
-    "src/host/agent/goalReviewGate.ts": 3,
     "src/host/agent/subagentExecutorProjection.ts": 1,
     "src/host/agent/swarmTraceStartupRecovery.ts": 1,
     "src/host/agent/taskDeduplication.ts": 2
