@@ -536,8 +536,6 @@ async function connectAndBind(
   // The utterance an unplayed early-stop line is waiting on. It outlives the line itself, so the
   // queue reopens when the caller is done and not when the line is given up.
   let exactCandidateId: string | undefined;
-  // The deadline gave the line up before the caller was done: from then on a pause ends the wait.
-  let exactDeadlinePassed = false;
   const settleExactTurn = (candidateId: string, end: 'silence' | 'final' | 'deadline') => {
     if (active?.id !== id || candidateId !== exactCandidateId || active.upstream.kind !== 'relay') return;
     const candidate = active.interruption.candidates.get(candidateId);
@@ -546,8 +544,9 @@ async function connectAndBind(
     if (!interrupted && end !== 'deadline') {
       // A late final can belong to the previous utterance. Never resume over an open VAD.
       if (!candidate.speechStopped) return;
-      // Words were heard, so a pause is not noise. The final or the deadline decides.
-      if (end === 'silence' && candidate.latestTranscriptText && !candidate.finalReceived && !exactDeadlinePassed) return;
+      // Words were heard, so a pause is not noise. The final or the deadline decides. Once the
+      // deadline is gone, with the line given up or sent back for a retry, the pause ends the wait.
+      if (end === 'silence' && candidate.latestTranscriptText && !candidate.finalReceived && active.narration.inFlight?.exactPauseTimer) return;
       // A judgeable final starts an asynchronous decision. A positive verdict
       // interrupts immediately. Recheck non-interrupts after the judge budget.
       if (candidate.judging) {
@@ -570,7 +569,6 @@ async function connectAndBind(
     // Nothing played, so whatever the caller is still saying is an ordinary turn.
     if (end === 'deadline') candidate.assistantPlaying = false;
     const callerDone = end !== 'deadline' || (candidate.speechStopped && !candidate.finalGraceTimer);
-    exactDeadlinePassed = !callerDone;
     if (callerDone) exactCandidateId = undefined;
     active.upstream.resolveExactSpeech?.(candidateId, interrupted || withheld);
     if (!interrupted && callerDone && active?.id === id) flushNarrationQueue(active);
@@ -582,7 +580,6 @@ async function connectAndBind(
     if (exactLine || exactCandidateId) exactCandidateId = candidateId;
     if (!flight || !exactLine) return;
     // VAD can replace the candidate, but never extend the first edge's deadline.
-    if (!flight.exactPauseTimer) exactDeadlinePassed = false;
     flight.exactPauseTimer ??= setTimeout(() => {
       if (exactCandidateId) settleExactTurn(exactCandidateId, 'deadline');
     }, VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS);
