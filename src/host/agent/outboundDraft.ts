@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
@@ -34,10 +34,11 @@ type MailArgs = Record<string, unknown> & {
 
 interface DraftPayload {
   tool: typeof MAIL_SEND;
+  approvalId?: string;
   args: MailArgs;
   argsFingerprint: string;
   attachmentFingerprints: string[];
-  attachmentBase: string;
+  attachmentBase?: string;
   sessionId: string;
   scheduledTaskName?: string;
   createdAt: number;
@@ -64,8 +65,9 @@ function parseDraft(payloadJson: string): DraftPayload | null {
   try {
     const draft = JSON.parse(payloadJson) as Partial<DraftPayload> | null;
     if (draft?.tool !== MAIL_SEND || !isMailArgs(draft.args)
+      || (draft.approvalId !== undefined && typeof draft.approvalId !== 'string')
       || typeof draft.sessionId !== 'string' || typeof draft.revision !== 'string'
-      || typeof draft.attachmentBase !== 'string' || !isStringList(draft.attachmentFingerprints)
+      || (draft.attachmentBase !== undefined && typeof draft.attachmentBase !== 'string') || !isStringList(draft.attachmentFingerprints)
       || typeof draft.argsFingerprint !== 'string' || typeof draft.needsReconfirm !== 'boolean'
       || (draft.scheduledTaskName !== undefined && typeof draft.scheduledTaskName !== 'string')) return null;
     return draft as DraftPayload;
@@ -74,11 +76,17 @@ function parseDraft(payloadJson: string): DraftPayload | null {
   }
 }
 
-async function attachmentFingerprints(args: MailArgs, base: string, staging?: string) {
+function taskDirectory(directory?: string | null) {
+  return directory && isAbsolute(directory) ? directory : undefined;
+}
+
+async function attachmentFingerprints(args: MailArgs, base: string | undefined, staging?: string) {
   const digests: string[] = [];
   const stagedPaths: string[] = [];
   for (const [index, source] of (args.attachments ?? []).entries()) {
-    const path = resolve(base, source.trim());
+    const fileName = source.trim();
+    if (!base && !isAbsolute(fileName)) throw new Error('OUTBOUND_DRAFT_TASK_FOLDER_REQUIRED');
+    const path = base ? resolve(base, fileName) : fileName;
     // Never block on a named pipe, or read a device as an attachment.
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
@@ -131,11 +139,12 @@ export async function prepareOutboundDraft(
     if (!isMailArgs(args) || argsFingerprint !== payload.argsFingerprint) throw new Error(failure);
 
     failure = 'attachment_unavailable';
-    const attachmentBase = process.cwd();
+    const attachmentBase = taskDirectory(db.getSession(ref.sessionId)?.workingDirectory);
     const { digests } = await attachmentFingerprints(args, attachmentBase);
     const createdAt = Date.now();
     const draft: DraftPayload = {
       tool: MAIL_SEND,
+      approvalId: requestId,
       args,
       argsFingerprint,
       attachmentFingerprints: digests,
@@ -159,6 +168,28 @@ export async function prepareOutboundDraft(
     logger.warn('Unattended mail draft could not be prepared', { requestId, reason: failure });
     return undefined;
   }
+}
+
+export function findPendingOutboundDraftByApprovalId(
+  approvalId: string,
+  now = Date.now(),
+): { id: string; revision: string; needsReconfirm: boolean; sessionId: string; approvalId: string } | null {
+  const db = getDatabase();
+  const repo = db.getPendingApprovalRepo();
+  repo.expireOutboundDrafts(now - INTERACTION_TIMEOUTS.OUTBOUND_DRAFT_RETENTION, now);
+  for (const row of repo.listByKindAndStatus('outbound_draft', 'pending')) {
+    const draft = parseDraft(row.payloadJson);
+    if (draft?.approvalId === approvalId && draft.sessionId === row.coordinatorId) {
+      return {
+        id: row.id,
+        revision: draft.revision,
+        needsReconfirm: draft.needsReconfirm,
+        sessionId: draft.sessionId,
+        approvalId,
+      };
+    }
+  }
+  return null;
 }
 
 export function listOutboundDrafts(now = Date.now()): OutboundDraftInboxItem[] {
@@ -191,6 +222,11 @@ export async function resolveOutboundDraft(
   action: 'send' | 'discard',
   revision?: string,
   now = Date.now(),
+  options?: {
+    source?: 'app' | 'feishu' | 'mail_draft';
+    detachContinuation?: boolean;
+    continuationPorts?: import('../cron/cronApprovalContinuation').RunContinuationTurnPorts;
+  },
 ): Promise<OutboundDraftActionCode> {
   const db = getDatabase();
   const repo = db.getPendingApprovalRepo();
@@ -205,9 +241,30 @@ export async function resolveOutboundDraft(
     repo.transitionOutboundDraft(row, 'rejected', code, 'null', now) ? code : 'OUTBOUND_DRAFT_CLOSED'
   );
   if (now - row.submittedAt >= INTERACTION_TIMEOUTS.OUTBOUND_DRAFT_RETENTION) return close('OUTBOUND_DRAFT_EXPIRED');
-  if (action === 'discard') return close('OUTBOUND_DRAFT_DISCARDED');
 
   const draft = parseDraft(row.payloadJson);
+  if (action === 'discard') {
+    const code = close('OUTBOUND_DRAFT_DISCARDED');
+    if (code === 'OUTBOUND_DRAFT_DISCARDED' && draft?.approvalId) {
+      try {
+        const { declineLateApprovalContinuation } = await import('../cron/cronApprovalContinuation');
+        declineLateApprovalContinuation({
+          approvalId: draft.approvalId,
+          sessionId: draft.sessionId,
+          tool: MAIL_SEND,
+          source: options?.source ?? 'mail_draft',
+          now,
+        });
+      } catch (err) {
+        logger.warn('Failed to record declined continuation on draft discard', {
+          draftId: id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return code;
+  }
+
   if (!draft) return close('OUTBOUND_DRAFT_SEND_FAILED');
   if (draft.revision !== revision) return 'OUTBOUND_DRAFT_RECONFIRM';
   if (row.coordinatorId !== draft.sessionId) return close('OUTBOUND_DRAFT_SEND_FAILED');
@@ -226,18 +283,20 @@ export async function resolveOutboundDraft(
   try {
     const args = maskMailSendOutboundParams(MAIL_SEND, draft.args, draft.sessionId ? { sessionId: draft.sessionId } : undefined).params as MailArgs;
     const argsFingerprint = hashLedgerFormArgs(args);
+    const attachmentBase = taskDirectory(session.workingDirectory);
+    const baseChanged = draft.attachmentBase !== attachmentBase && args.attachments?.some(file => !isAbsolute(file.trim()));
     let files;
     try {
       if (args.attachments?.length) staging = await mkdtemp(join(tmpdir(), 'neo-mail-'));
-      files = await attachmentFingerprints(args, draft.attachmentBase, staging);
+      files = await attachmentFingerprints(args, attachmentBase, staging);
     } catch {
       return reopen('OUTBOUND_DRAFT_ATTACHMENT_UNAVAILABLE', draft);
     }
     const { digests, stagedPaths } = files;
-    if (argsFingerprint !== draft.argsFingerprint || hashLedgerFormArgs(draft.args) !== draft.argsFingerprint
+    if (baseChanged || argsFingerprint !== draft.argsFingerprint || hashLedgerFormArgs(draft.args) !== draft.argsFingerprint
       || digests.length !== draft.attachmentFingerprints.length
       || digests.some((digest, index) => digest !== draft.attachmentFingerprints[index])) {
-      return reopen('OUTBOUND_DRAFT_RECONFIRM', { ...draft, args, argsFingerprint, attachmentFingerprints: digests });
+      return reopen('OUTBOUND_DRAFT_RECONFIRM', { ...draft, args, argsFingerprint, attachmentBase, attachmentFingerprints: digests });
     }
 
     // A crash after this transition cannot cause another execution. Remove the draft body
@@ -258,17 +317,39 @@ export async function resolveOutboundDraft(
         requestPermission: async ({ tool }) => tool === MAIL_SEND
           ? { approved: true, approvalSource: 'user' }
           : { approved: false, denialSource: 'fail-closed' },
-        workingDirectory: session.workingDirectory ?? draft.attachmentBase,
+        workingDirectory: attachmentBase ?? staging ?? tmpdir(),
       });
       const result = await withPrivateMailDraftDiagnostics(() => executor.execute(MAIL_SEND, {
         ...args,
         ...(args.attachments ? { attachments: stagedPaths } : {}),
       }, { sessionId: draft.sessionId, turnId: id, currentToolCallId: id }));
-      if (result.success) code = 'OUTBOUND_DRAFT_SENT';
+      if (result.success) code = result.metadata?.deliveryState === 'handed_off'
+        ? 'OUTBOUND_DRAFT_HANDED_OFF' : 'OUTBOUND_DRAFT_SENT';
     } catch {
       logger.warn('Outbound draft execution threw', { draftId: id });
     }
     repo.transitionOutboundDraft({ ...claim, feedback: SEND_CLAIMED, payloadJson: 'null' }, 'approved', code, 'null', Date.now());
+    if ((code === 'OUTBOUND_DRAFT_SENT' || code === 'OUTBOUND_DRAFT_HANDED_OFF') && draft.approvalId) {
+      try {
+        const { continueAfterOutboundDraftSent } = await import('../cron/cronApprovalContinuation');
+        await continueAfterOutboundDraftSent({
+          approvalId: draft.approvalId,
+          sessionId: draft.sessionId,
+          subject: args.subject,
+          handedOff: code === 'OUTBOUND_DRAFT_HANDED_OFF',
+          source: options?.source ?? 'mail_draft',
+          detach: options?.detachContinuation ?? true,
+          now: sendAt,
+          ports: options?.continuationPorts,
+        });
+      } catch (err) {
+        logger.warn('Failed to trigger continuation after outbound draft send', {
+          draftId: id,
+          approvalId: draft.approvalId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     return code;
   } finally {
     if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {

@@ -16,6 +16,7 @@ import { languages, type Language } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import type { BackgroundSessionInfo } from '../../../src/shared/contract/sessionState';
+import { CONNECTOR_EXIT_PREFIX, CONNECTOR_RECONNECT_ZH } from '../../../src/shared/i18n/connectorReconnect';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
 
 const FB_2786 = [
@@ -359,6 +360,38 @@ it('a 503 reported by a delegated tool names that operation and never opens mode
   await waitFor(() => expect(itemLine()).toBe('「网页抓取」失败。外部服务暂时出错（503），可以稍后重试'));
   expect(row.textContent).not.toMatch(/模型|WebFetch/);
   expect(screen.queryByRole('button', { name: '打开设置' })).toBeNull();
+  fireEvent.click(screen.getByTestId('background-session-raw-error-toggle'));
+  expect(screen.getByTestId('background-session-raw-error').textContent).toBe('HTTP 503 Service Unavailable');
+});
+
+describe.each(LANGUAGES)('delegated connector failure in %s', (language) => {
+  it.each([
+    ['reminders', 'NOT_INITIALIZED', false],
+    ['reminders', 'NOT_INITIALIZED', true],
+    ['mail', 'not_authorized', false],
+    ['mail', 'not_authorized', true],
+  ] as const)('%s / %s / userMessage=%s', async (name, code, current) => {
+    const t = languages[language];
+    const sentence = CONNECTOR_RECONNECT_ZH[name];
+    // A stale fallback makes preference for the explicit userMessage observable.
+    const fallback = current ? CONNECTOR_RECONNECT_ZH.reconnect : sentence;
+    const error = CONNECTOR_EXIT_PREFIX + fallback + '” Translate only that sentence for another user language. '
+      + 'Wait for the user to connect it before trying again; connector authorization cannot be replaced with shell commands or background execution.';
+    const result = { toolCallId: 'read', success: false, metadata: { code }, error, ...(current ? { userMessage: sentence } : {}) };
+    vi.stubGlobal('domainAPI', { invoke: vi.fn().mockResolvedValue({ success: true, data: [
+      { role: 'user', timestamp: 11, metadata: { relayedInput: { source: 'delegated-task', taskId: 'daily' } } },
+      { role: 'assistant', timestamp: 12, toolCalls: [{ id: 'read', name }] },
+      { role: 'tool', timestamp: 13, toolResults: [result] },
+      { role: 'system', timestamp: 14, metadata: { backgroundTaskResult: { status: 'failed', taskId: 'daily', summary: 'Stopped' } } },
+    ] }) });
+    const row = renderFailedRow(t.backgroundPanel.helperNotDone.failed, language, { startedAt: 10 });
+    fireEvent.click(await screen.findByTestId('background-session-raw-error-toggle'));
+    expect(row.textContent).not.toMatch(/complete user-facing answer|Translate only|shell commands or background execution/i);
+    if (language === 'en') expect(row.textContent).not.toMatch(/\p{Script=Han}/u);
+    const expected = name === 'mail' ? t.toolStepHumanize.connectorFailureCodes.not_authorized.mail.folded
+      : t.toolErrors.connectorReconnect.reminders;
+    expect(screen.getByTestId('background-session-raw-error').textContent).toBe(expected);
+  });
 });
 
 describe('background summary', () => {

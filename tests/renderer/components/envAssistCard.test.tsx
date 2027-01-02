@@ -211,7 +211,7 @@ describe('EnvAssistCard', () => {
     mocks.language = language;
     const t = language === 'zh' ? zh : en;
     const helperScreenNotice: EnvAssistNotice = {
-      ...notice, id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
+      ...notice, updatedAt: Date.now(), id: 'run|perm_screen_recording|helperScreen', class: 'perm_screen_recording',
       target: { id: 'helperScreen', labelKey: 'env.target.helperScreen' }, sentenceKey: 'env.sentence.helperScreen',
       action: { kind: 'request_grant', labelKey: 'env.allow.helperScreen', payload: { pane: 'screenCapture' } },
     };
@@ -252,6 +252,26 @@ describe('EnvAssistCard', () => {
     expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.helperScreenRestartHint);
     useSessionStore.setState({ sessions: [] });
   });
+  it.each(['zh', 'en'] as const)('replaces the parked promise at the notice deadline (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    vi.useFakeTimers();
+    try {
+      const durableResume = { runId: 'run', interruptCause: 'env_blocked' };
+      useSessionStore.setState({ sessions: [{ id: 'session', durableResume }] as never });
+      const card = render(<EnvAssistCard notice={{ ...notice, updatedAt: Date.now() - 150_000 }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(449_999); });
+      expect(card.container.textContent).toContain(t.env.autoResume);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(card.container.textContent).not.toContain(t.env.autoResume);
+      expect(card.container.textContent).toContain(t.env.returnAfterAllow);
+      card.unmount();
+    } finally {
+      vi.useRealTimers();
+      useSessionStore.setState({ sessions: [] });
+    }
+  });
+
   // N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT：停车等授权的那一轮，卡上说清「允许后会自动接着做」，
   // 输入框上方不再另起一行重复；不属于停车 run 的卡（不会自动续做的失败路径）不许这么说。
   it.each(['zh', 'en'] as const)('says the task picks back up by itself only for the parked run (%s)', async (language) => {
@@ -260,12 +280,24 @@ describe('EnvAssistCard', () => {
     const parked = { runId: 'run', mode: 'continue', interruptCause: 'env_blocked', autoResumeCount: 0, maxAutoResumeCount: 3, canContinue: true,
       envBlocked: { class: 'perm_automation', target: 'calendar', toolCallId: 'c1' } };
     useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: parked }] as never });
-    const { unmount } = render(<EnvAssistCard notice={notice} />);
+    const allow: EnvAssistNotice = {
+      ...notice, updatedAt: Date.now(), parkedToolCallId: 'c1',
+      action: { kind: 'request_grant', labelKey: 'env.allow.calendar', payload: { pane: 'calendars' } },
+    };
+    const { unmount, rerender } = render(<EnvAssistCard notice={allow} />);
+    await screen.findByRole('button');
     expect(screen.getByTestId('env-assist-card').textContent).toContain(`${t.env.sentence.calendar}${t.env.autoResume}`);
+    expect(screen.getByText(t.env.hiddenWindow)).toBeTruthy();
+    rerender(<EnvAssistCard notice={{ ...allow, sentenceKey: 'env.sentence.calendarDenied' }} />);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
+    rerender(<EnvAssistCard notice={{ ...allow, phase: 'resolved', doneKey: 'env.done.calendar' }} />);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
     unmount();
     useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: { ...parked, runId: 'other' } }] as never });
-    render(<EnvAssistCard notice={notice} />);
+    render(<EnvAssistCard notice={allow} />);
+    await screen.findByRole('button');
     expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
+    expect(screen.queryByText(t.env.hiddenWindow)).toBeNull();
     useSessionStore.setState({ sessions: [] });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
   });

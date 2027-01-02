@@ -158,10 +158,26 @@ async function runRealTimeoutDenial(options?: {
   });
 
   let assistantMessages: Message[] = [];
+  let sendCount = 0;
   state.orchestrator = {
     setExecutionTopology: vi.fn(),
+    cancel: vi.fn(async () => undefined),
     getMessages: () => assistantMessages,
     sendMessage: async () => {
+      sendCount += 1;
+      if (sendCount > 1) {
+        assistantMessages = [
+          ...assistantMessages,
+          {
+            id: `msg-assistant-continuation-${sendCount}`,
+            role: 'assistant',
+            content: '已根据补跑结果完成剩余整理。',
+            timestamp: 4000 + sendCount,
+          },
+        ];
+        state.messagesBySession.set(sessionId, assistantMessages);
+        return;
+      }
       const verdict = await island.requestPermission({
         type: options?.type ?? 'command',
         tool,
@@ -315,10 +331,10 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
       workingDirectory: '/tmp/cron-replay-cwd',
     }));
 
-    // Original approval row is now approved; no second tool result message written to ledger.
+    // Original approval row is now approved; continuation adds one assistant turn (no duplicate tool result).
     const afterRow = state.repo!.getById(seeded.approvalId)!;
     expect(afterRow.status).toBe('approved');
-    expect(state.messagesBySession.get(seeded.sessionId)).toHaveLength(ledgerCountBefore);
+    expect(state.messagesBySession.get(seeded.sessionId)).toHaveLength(ledgerCountBefore + 1);
 
     // Re-run result persisted on execution record and visible via CronService cache.
     const updatedExec = loadCronExecutionById(seeded.executionId)!;
@@ -331,7 +347,10 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
     ]);
     const cachedExec = getCronService().getJobExecutions(seeded.jobId, 5).find((e) => e.id === seeded.executionId);
     expect(readDeniedApprovalReplays(cachedExec?.result)).toHaveLength(1);
-    expect(syncedPendingReview).toHaveLength(1);
+    expect(syncedPendingReview.at(-1)).toEqual(expect.objectContaining({
+      approvalId: seeded.approvalId,
+      status: 'succeeded',
+    }));
   });
 
   it('I1 re-running an older run outside the in-memory window keeps the newest run last and the failure streak intact', async () => {
@@ -351,6 +370,13 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
       // After a restart the task list loads only the newest run into the in-memory window.
       const current = getCronService();
       expect(current.getJobExecutions(seeded.jobId, 1).map((e) => e.id)).toEqual([newest!.id]);
+
+      state.orchestrator = {
+        setExecutionTopology: vi.fn(),
+        cancel: vi.fn(async () => undefined),
+        getMessages: () => [{ id: 'msg-cont-i1', role: 'assistant', content: '补跑后续跑完成', timestamp: 5000 }],
+        sendMessage: async () => undefined,
+      };
 
       const { executeTool, ports } = makePorts();
       const outcome = await replayDeniedApproval({

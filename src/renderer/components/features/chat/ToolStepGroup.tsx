@@ -338,7 +338,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     }
     for (const item of receipts) {
       const receipt = item.receipt;
-      if (!receipt || !item.sourceNodeId) continue;
+      if (!receipt || receipt.status === 'handed_off' || !item.sourceNodeId) continue;
       const node = nodes.find((candidate) => candidate.id === item.sourceNodeId);
       const toolCallId = node?.toolCall?.id;
       if (!toolCallId) continue;

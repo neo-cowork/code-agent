@@ -1,0 +1,307 @@
+S 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:40Z
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secrets.ipc.test.ts tests/unit/ipc/settings.dispatch.ipc.test.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts tests/unit/ipc/settingsAccess.ipc.test.ts tests/renderer/components/searchSettings.test.tsx
+
+ RUN  v5.1.2 /workspace/code-agent
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:15:53.527Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:15:53.534Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:15:53.535Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:15:53.535Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.536Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.541Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.541Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:15:53.541Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-PxDRvv/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:15:53.551Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts
+2027-01-01T04:15:53.695Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:15:53.698Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:15:53.699Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:15:53.700Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.701Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.701Z DEBUG [ConfigService]   - .env
+2027-01-01T04:15:53.701Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:15:53.701Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-PxDRvv/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:15:53.709Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:16:02.180Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:16:02.181Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts
+2027-01-01T04:16:02.506Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:16:02.506Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T04:16:04.923Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts
+2027-01-01T04:16:04.923Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a non-admin save readOnlyProbePlan=false through settings set
+2027-01-01T04:16:05.025Z INFO [SecureStorage] Generated fresh persistent encryption key {
+  keyFile: '/tmp/code-agent-vitest-run-PxDRvv/user-config-dir/.secure-key'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a verified non-admin save their own deny rules; the live PolicyEngine denies without restart (N-PERMRULES-LOCAL-OWNER)
+2027-01-01T04:16:05.044Z DEBUG [PolicyEngine] Rule added { id: 'user-deny-Bash(echo neo-deny-probe*)', priority: 700 }
+2027-01-01T04:16:05.044Z DEBUG [PolicyEngine] User rules loaded { allow: 0, deny: 1, ask: 0, nlRules: 0 }
+2027-01-01T04:16:05.045Z INFO [ConfigService] User permission rules applied {
+  deny: 1,
+  ask: 0,
+  allow: 0,
+  nlRules: 0,
+  inheritance: 'strict-inherit (default)'
+}
+
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误 4ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER） 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏） 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body 6ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions） 3ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key 2ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message 0ms
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a verified non-admin save their own deny rules; the live PolicyEngine denies without restart (N-PERMRULES-LOCAL-OWNER)
+2027-01-01T04:16:05.046Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'execute', tool: 'Bash', action: 'prompt' }
+2027-01-01T04:16:05.061Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 7, matchCount: 0, types: [] }
+2027-01-01T04:16:05.062Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 10, matchCount: 0, types: [] }
+2027-01-01T04:16:05.062Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T04:16:05.062Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T04:16:05.063Z DEBUG [AuditLogger] Audit entry logged { eventType: 'permission_check', toolName: 'Bash', success: false }
+2027-01-01T04:16:05.064Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'execute',
+  tool: 'Bash',
+  action: 'deny',
+  rule: 'user-deny-Bash(echo neo-deny-probe*)',
+  mode: 'default'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > unloads a deleted deny rule on save: deny:[] stops the live PolicyEngine denial without restart (r2)
+2027-01-01T04:16:05.068Z DEBUG [PolicyEngine] Rule added { id: 'user-deny-Bash(echo neo-deny-probe*)', priority: 700 }
+2027-01-01T04:16:05.068Z DEBUG [PolicyEngine] User rules loaded { allow: 0, deny: 1, ask: 0, nlRules: 0 }
+2027-01-01T04:16:05.068Z INFO [ConfigService] User permission rules applied {
+  deny: 1,
+  ask: 0,
+  allow: 0,
+  nlRules: 0,
+  inheritance: 'strict-inherit (default)'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > unloads a deleted deny rule on save: deny:[] stops the live PolicyEngine denial without restart (r2)
+2027-01-01T04:16:05.069Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'execute', tool: 'Bash', action: 'prompt' }
+2027-01-01T04:16:05.069Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 7, matchCount: 0, types: [] }
+2027-01-01T04:16:05.069Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 10, matchCount: 0, types: [] }
+2027-01-01T04:16:05.069Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T04:16:05.070Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T04:16:05.070Z DEBUG [AuditLogger] Audit entry logged { eventType: 'permission_check', toolName: 'Bash', success: false }
+2027-01-01T04:16:05.070Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'execute',
+  tool: 'Bash',
+  action: 'deny',
+  rule: 'user-deny-Bash(echo neo-deny-probe*)',
+  mode: 'default'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > unloads a deleted deny rule on save: deny:[] stops the live PolicyEngine denial without restart (r2)
+2027-01-01T04:16:05.070Z DEBUG [PolicyEngine] Rule removed { id: 'user-deny-Bash(echo neo-deny-probe*)' }
+2027-01-01T04:16:05.071Z DEBUG [PolicyEngine] User rules loaded { allow: 0, deny: 0, ask: 0, nlRules: 0 }
+2027-01-01T04:16:05.071Z INFO [ConfigService] User permission rules applied {
+  deny: 0,
+  ask: 0,
+  allow: 0,
+  nlRules: 0,
+  inheritance: 'strict-inherit (default)'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > unloads a deleted deny rule on save: deny:[] stops the live PolicyEngine denial without restart (r2)
+2027-01-01T04:16:05.072Z DEBUG [PermissionModes] Permission evaluated { mode: 'default', level: 'execute', tool: 'Bash', action: 'prompt' }
+2027-01-01T04:16:05.073Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 7, matchCount: 0, types: [] }
+2027-01-01T04:16:05.073Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 10, matchCount: 0, types: [] }
+2027-01-01T04:16:05.073Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T04:16:05.073Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 37, matchCount: 0, types: [] }
+2027-01-01T04:16:05.073Z DEBUG [AuditLogger] Audit entry logged { eventType: 'permission_check', toolName: 'Bash', success: true }
+2027-01-01T04:16:05.073Z DEBUG [PolicyEngine] Policy evaluated {
+  level: 'execute',
+  tool: 'Bash',
+  action: 'prompt',
+  rule: undefined,
+  mode: 'default'
+}
+
+stderr | tests/unit/ipc/settingsAccess.ipc.test.ts
+2027-01-01T04:16:05.081Z DEBUG [AuditLogger] Audit directory ensured { path: '/tmp/code-agent-vitest-run-PxDRvv/user-config-dir/audit' }
+
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > sanitizes raw secrets and policies for non-admin settings reads 8ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > marks cloud-managed providers configured in sanitized settings reads 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > treats cloud-managed providers as configured for onboarding checks 4ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > blocks non-admin writes to global security settings 6ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a non-admin save readOnlyProbePlan=false through settings set 12ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a non-admin save readOnlyProbePlan=true through settings set 2ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > blocks a non-admin readOnlyProbePlan patch mixed with bypassPermissions 2ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan=null behind the admin gate 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan="false" behind the admin gate 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan=0 behind the admin gate 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan={} behind the admin gate 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan=[] behind the admin gate 0ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps non-boolean readOnlyProbePlan=undefined behind the admin gate 3ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > lets a verified non-admin save their own deny rules; the live PolicyEngine denies without restart (N-PERMRULES-LOCAL-OWNER) 25ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > treats an array-shaped permissions payload as admin-only: {permissions: []} must not wipe stored config (r2) 2ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > unloads a deleted deny rule on save: deny:[] stops the live PolicyEngine denial without restart (r2) 7ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > still blocks a non-admin update that mixes rules with a privileged permissions field 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > keeps rejecting an allow-all Bash rule for a non-admin through the real handler 2ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > blocks non-admin writes to the shell-executed evaluation feedback hook 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > allows non-admin writes to productized personal UI settings 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > allows non-admin model provider setup for onboarding 1ms
+ ✓ tests/unit/ipc/settingsAccess.ipc.test.ts > settings.ipc access control > does not let settings IPC mark local provider icon uploads as team synced assets 0ms
+stderr | tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+[CronService] Shutdown complete
+
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 13143ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > shows the external search credentials description in zh 600ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement 1190ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 86ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > shows the external search credentials description in en 492ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage 47ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 分享服务预填默认地址，token 保存走 neo-share 并打码回显 475ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 未配 Key 的源渲染输入框；保存调 setServiceApiKey 且状态就地翻成「已配 Key」 310ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 已配 Key 的源默认收起：显示打码值 + 更换，不渲染明文输入框 120ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 不变量：catalog 里每个 serviceKey 都在 getAllServiceKeys 的枚举列表里 1ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 空串保存 = 清除 Key，需先过 ConfirmDialog 确认 580ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 外部搜索源凭据：渲染两行独立输入，保存走 zhipu-search / minimax-search 且状态就地翻转 246ms
+ ✓ tests/renderer/components/searchSettings.test.tsx > SearchSettings 搜索源 API Key > 只配模型 key 不算配了搜索凭据：getAllServiceKeys 里出现 zhipu/minimax 也不翻转外部搜索源状态 260ms
+stderr | tests/unit/ipc/settings.dispatch.ipc.test.ts
+2027-01-01T04:16:40.297Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:16:40.325Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:16:40.326Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:16:40.326Z DEBUG [ConfigService]   - .env
+2027-01-01T04:16:40.326Z DEBUG [ConfigService]   - .env
+2027-01-01T04:16:40.327Z DEBUG [ConfigService]   - .env
+2027-01-01T04:16:40.327Z DEBUG [ConfigService]   - ../.env
+2027-01-01T04:16:40.327Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-PxDRvv/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:16:40.345Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:16:41.096Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T04:16:41.130Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:16:41.131Z DEBUG [ConfigService]   - /workspace/code-agent/src/.env
+2027-01-01T04:16:41.132Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:16:41.136Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T04:16:41.137Z DEBUG [ConfigService]   - /workspace/code-agent/.env
+2027-01-01T04:16:41.137Z DEBUG [ConfigService]   - /workspace/.env
+2027-01-01T04:16:41.138Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → /tmp/code-agent-vitest-run-PxDRvv/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T04:16:41.166Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.dispatch.ipc.test.ts
+2027-01-01T04:16:44.843Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:16:44.843Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:16:45.058Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T04:16:45.059Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T04:16:47.368Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+stderr | tests/unit/ipc/settings.dispatch.ipc.test.ts
+2027-01-01T04:16:47.458Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 114ms
+ ✓ tests/unit/ipc/settings.dispatch.ipc.test.ts > settings.ipc dispatch 特征：admin 门 > 三个固定 admin action 被拒时原样返回门错误，且不碰 configService 15ms
+ ✓ tests/unit/ipc/settings.dispatch.ipc.test.ts > settings.ipc dispatch 特征：admin 门 > 门先于 handler：configService 缺席时被拒仍返回门错误而非 INTERNAL_ERROR 1ms
+ ✓ tests/unit/ipc/settings.dispatch.ipc.test.ts > settings.ipc dispatch 特征：admin 门 > 非 admin 的非门控 action 不受影响（getBudgetStatus 照常成功） 2ms
+ ✓ tests/unit/ipc/settings.dispatch.ipc.test.ts > settings.ipc dispatch 特征：兜底 > 未知 action 不过门：非 admin 也拿 INVALID_ACTION + 完整文案 1ms
+ ✓ tests/unit/ipc/settings.dispatch.ipc.test.ts > settings.ipc dispatch 特征：兜底 > 非 Error 抛出 → INTERNAL_ERROR + String(error) 1ms
+
+ Test Files  6 passed (6)
+      Tests  86 passed (86)
+   Start at  04:15:43
+   Duration  63.84s (transform 44%, import 38%, tests 15%, environment 3%, setup 1%)
+
+     Import  1646 modules were evaluated 5915 times · 45.96s total, 38% of tracked time
+             ~12.56s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+C 022d008faa70ccc9d9e86a55a8518741f7f0af94 2027-01-01T04:15:54Z
+MISSING
++ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit=0
++ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit=0
++ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit=0
++ npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit=0
++ npx eslint src/host/ipc/settings.ipc.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts
+exit=0
++ npx vitest run --maxWorkers=2 tests/security
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  20 passed (20)
+      Tests  636 passed (636)
+   Start at  04:18:13
+   Duration  58.16s (import 43%, transform 39%, tests 16%, setup 1%)
+
+     Import  1509 modules were evaluated 12071 times · 45.33s total, 43% of tracked time
+             ~17.28s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0

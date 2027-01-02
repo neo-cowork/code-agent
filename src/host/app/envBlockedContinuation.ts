@@ -177,6 +177,7 @@ export async function continueEnvBlockedRun(input: {
         {
           mode: 'normal',
           disableAutoAgent: true,
+          ...(operation.descriptor.goalState ? { goalRecoverySnapshot: operation.descriptor.goalState } : {}),
           ...(cleanEnvBlocked.class === 'offline' ? { recoveredWorkingDirectory: operation.descriptor.workspace.cwd } : {}),
           ...(needsRecoveredStartHook ? {
             onRecoveredRunStart: async () => {
