@@ -17,6 +17,7 @@
 import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../infra/logger';
 import { getSessionAutomationService } from '../sessionAutomation';
 import { NATIVE_CONNECTOR_IDS, ROLE_ASSETS, ROLE_PROACTIVITY, WAKE_NOOP_TOOL_NAME } from '../../../shared/constants';
@@ -259,7 +260,7 @@ function expectationLine(userExpectation: string): string[] {
  * 2026-11-05 owner 返修：用户在确认卡里刚看过名字与职责，开场不再复述「我是谁/我
  * 擅长什么/第一次醒来」，只讲这次实际看到了什么（含读取失败的部分）。
  */
-const FIRST_WAKE_PROMPT_CONNECTED = (sourceNames: readonly string[], userExpectation: string): string => [
+const FIRST_WAKE_PROMPT_CONNECTED = (sourceNames: readonly string[], userExpectation: string, language: 'zh' | 'en'): string => [
   ROLE_ASSETS.FIRST_WAKE_PROMPT_HEAD,
   '',
   ...expectationLine(userExpectation),
@@ -273,13 +274,17 @@ const FIRST_WAKE_PROMPT_CONNECTED = (sourceNames: readonly string[], userExpecta
   '3. 最终回复只有 1-2 句话：直接说你刚才实际看到了什么（数量、主体、最近活动这类具体事实），某个源读取失败也要如实说没看到。不要介绍你自己：用户刚在确认卡里看过你的名字和职责，不要再提你的名字，不要再复述你的职责，也不要写「首次巡览完成：」「工作区内只有一份…」这类过程前缀或把刚被创建、刚被唤醒当开场白。正文用纯文本，不要任何 Markdown 标记（不要 #、**、列表、表格），不要汇报「已完成/未完成」，不要提工具调用上限或轮数，正文里也不要罗列建议——建议只放进下面的建议块。',
   `4. 回复末尾必须附上下面的建议块（fenced code block，语言标记 ${SUGGESTIONS_BLOCK_TAG}），内容是 JSON 数组，恰好 3 项：`,
   `\`\`\`${SUGGESTIONS_BLOCK_TAG}`,
-  '[{"title":"查本周冲突","prompt":"帮我检查本周日历里的会议冲突"},{"title":"每天早上发简报","prompt":"每天早上帮我整理当日日程简报"},{"title":"修邮件和提醒的连接","prompt":"帮我排查邮件和提醒事项读取报错的原因"}]',
+  language === 'en'
+    ? '[{"title":"Check for conflicts","prompt":"Check my calendar for meeting conflicts this week."},{"title":"Send a morning briefing","prompt":"Send me my schedule every morning."},{"title":"Fix connection issues","prompt":"Help me reconnect Mail and Reminders."}]'
+    : '[{"title":"查本周冲突","prompt":"帮我检查本周日历里的会议冲突"},{"title":"每天早上发简报","prompt":"每天早上帮我整理当日日程简报"},{"title":"修邮件和提醒的连接","prompt":"帮我排查邮件和提醒事项读取报错的原因"}]',
   '```',
   '   - title：一句话标题，用户扫一眼就懂；中文不超过 10 个字（英文不超过 6 个单词）',
   '   - prompt：用户点这条建议时直接发给你的完整委托，用用户的口吻写',
   '   - 每条都必须基于你刚才实际看到的数据或你的职责，不许编造数据',
   '',
-  '语言规则：用用户的语言回答；判断不出用户语言时默认中文。',
+  language === 'en'
+    ? 'Write the message body, suggestion titles and prompts in English. Exception: if the user saved a reply-language preference in Settings, use that preference.'
+    : '语言规则：用用户的语言回答；判断不出用户语言时默认中文。',
   '',
   `预算约束：你最多有 ${ROLE_ASSETS.FIRST_WAKE_MAX_ITERATIONS} 轮工具调用，超出会被强制结束。3 次左右的探查就够，省下的轮数直接用来写最终回复，不要探查到被强制结束。`,
 ].join('\n');
@@ -783,9 +788,9 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
 
     const sessionManager = getSessionManager();
     const settings = getConfigService().getSettings();
-    const uiLanguage = settings.ui?.language === 'en' ? 'en' : 'zh';
+    const uiLanguage = getHostUiLocale();
     const prompt = sourcesMode === 'connected'
-      ? FIRST_WAKE_PROMPT_CONNECTED(sourceNames, userExpectation)
+      ? FIRST_WAKE_PROMPT_CONNECTED(sourceNames, userExpectation, uiLanguage)
       : FIRST_WAKE_PROMPT_NONE(userExpectation, uiLanguage);
 
     const rawDisplayName = await resolveRoleDisplayName(roleId);

@@ -102,6 +102,7 @@ import {
   acceptWakeProposal,
   dismissWakeProposal,
   listWakeProposals,
+  correctDecisionForUnreadableSources,
   storeWakeProposalsFromWake,
 } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { appendRoleHistory, ensureRoleAssetDirs, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
@@ -183,6 +184,19 @@ async function seedProposalsFile(roleId: string, state: unknown): Promise<void> 
 
 const PROPOSALS_FENCE = (items: unknown): string =>
   '```wake_proposals\n' + JSON.stringify(items) + '\n```';
+
+it('mixed unread markers override silence only when every source is unreadable', () => {
+  const input = {
+    roleId: RESEARCHER,
+    decision: 'silence' as const,
+    sourceNames: ['Mail', 'Calendar (work)'],
+    finalOutput: '未读取：Mail (offline)\n<decision>silence</decision>',
+  };
+  expect(correctDecisionForUnreadableSources(input)).toBe('silence');
+  expect(correctDecisionForUnreadableSources({
+    ...input, finalOutput: 'Not read: Calendar (work) (offline)\n' + input.finalOutput,
+  })).toBe('report');
+});
 
 describe('roleWakeFindWork — ① wakeRole 行为', () => {
   beforeEach(async () => {
@@ -366,6 +380,13 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     await wakeRole(RESEARCHER, 'cadence');
     const wakePrompt = harness.mockOrchestrator.sendMessage.mock.calls[0][0] as string;
     expect(wakePrompt).toContain('已连接源：Calendar、Mail、Reminders');
+  });
+
+  it('reports all unread sources despite silence with English markers in either case', async () => {
+    harness.declaredTools.value = ['calendar', 'mail'];
+    primeNativeSources();
+    primeWakeOutput('Not read: Calendar (offline)\nNOT READ: Mail (offline)\n<decision>silence</decision>');
+    expect((await wakeRole(RESEARCHER, 'cadence')).decision).toBe('report');
   });
 
   it('强制失败：声明 calendar+mail 的角色两源都「未读取」+ 模型选沉默 → 仍纠正为 report', async () => {

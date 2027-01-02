@@ -363,7 +363,7 @@ export function correctDecisionForUnreadableSources(input: {
 function allConnectedSourcesUnreadable(finalOutput: string, sourceNames: readonly string[]): boolean {
   if (sourceNames.length === 0) return false;
   const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return sourceNames.every((name) => new RegExp(`未读取[:：]\\s*${escape(name)}`).test(finalOutput));
+  return sourceNames.every((name) => new RegExp(`(?:未读取[:：]|Not read:)\\s*${escape(name)}`, 'i').test(finalOutput));
 }
 
 // ----------------------------------------------------------------------------

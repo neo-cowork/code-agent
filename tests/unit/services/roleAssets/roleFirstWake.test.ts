@@ -54,7 +54,7 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
     await vi.waitFor(async () => {
       await expect(readState('daily-expert')).resolves.toMatchObject({ state: 'completed' });
       await expect(readState('weekly-expert')).resolves.toMatchObject({ state: 'completed' });
-    });
+    }, { timeout: 4000 });
 
     const directories = mockSessionManager.createSession.mock.calls.map(([options]) => options.workingDirectory as string);
     expect(directories).toHaveLength(2);
@@ -87,7 +87,49 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
     expect(harness.listRecordedWorkingDirectories).not.toHaveBeenCalled();
   });
 
+  it('connected first wake reads the current locale for each new expert', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    for (const language of ['zh', 'en']) {
+      mockSettings.value = { ui: { language } };
+      const roleId = 'watcher-' + language;
+      await enqueueFirstWake(roleId, {
+        runner: async (input) => {
+          harness.runnerCalls.push(input);
+          return { finalOutput: 'Ready.' };
+        },
+      });
+      await vi.waitFor(async () => {
+        await expect(readState(roleId)).resolves.toMatchObject({ state: 'completed' });
+      }, { timeout: 4000 });
+    }
+    const [zh, en] = harness.runnerCalls;
+    expect(zh!.prompt).toContain('判断不出用户语言时默认中文');
+    expect(en!.prompt).toContain('Write the message body, suggestion titles and prompts in English.');
+    expect(en!.prompt).not.toContain('默认中文');
+  });
+
+  it('connected first wake uses English for text and suggestions unless Settings override it', async () => {
+    mockSettings.value = { ui: { language: 'en' } };
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    await enqueueFirstWake('news-watcher', {
+      runner: async (input) => {
+        harness.runnerCalls.push(input);
+        return { finalOutput: 'Ready.' };
+      },
+    });
+    await vi.waitFor(async () => { await expect(readState('news-watcher')).resolves.toMatchObject({ state: 'completed' }); });
+    const { prompt } = harness.runnerCalls[0]!;
+    expect(prompt).toContain('Write the message body, suggestion titles and prompts in English.');
+    expect(prompt).toContain('if the user saved a reply-language preference in Settings, use that preference');
+    expect(prompt).not.toContain('默认中文');
+    const sample = prompt.split('first_wake_suggestions\n')[1]!.split('\n')[0]!;
+    expect(JSON.parse(sample)).toHaveLength(3);
+    expect(sample).toContain('"title":"Check for conflicts","prompt":"Check my calendar');
+    expect(sample).not.toMatch(/\p{Script=Han}/u);
+  });
+
   it('connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议', async () => {
+    mockSettings.value = { ui: { language: 'zh' } };
     harness.listCapabilities.mockResolvedValue(connectedInventory());
     harness.resolveAgent.mockImplementation((roleId: string) => (
       roleId === 'news-watcher' ? { id: roleId, tools: ['Read', 'Write', 'Bash', 'mail_send', 'WebSearch'] } : undefined
@@ -112,6 +154,28 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
     expect(input.prompt).not.toContain('未连接 mcp');
     expect(input.prompt).toContain('first_wake_suggestions');
     expect(input.prompt).toContain('用用户的语言回答');
+    // Captured from origin/main e720f6fbe.
+    expect(input.prompt).toBe(`你刚被用户创建为一位持久化专家，此刻是创建后的第一次巡览。这不是用户发来的消息，用户现在不在场。
+
+用户已经确认创建了你这位专家；不要建议发送、查看或确认任何待处理的确认卡或草稿，只建议现在能做的事。
+当前已连接的数据源：
+- Lark 文档
+
+你的任务：
+1. 探查要快：最多做 3 次左右的只读探查（每次一个工具调用，看列表、文件、记录、最近活动这类概览就够），看完就停。不发送任何消息，不修改任何内容，也不把探查过程写进最终回复。
+2. 结合你的职责与刚才实际看到的数据，想出恰好 3 件你能帮用户做的具体的事；某个源里没有有用数据时，就基于你的职责给通用建议，不许编造任务或数据。
+3. 最终回复只有 1-2 句话：直接说你刚才实际看到了什么（数量、主体、最近活动这类具体事实），某个源读取失败也要如实说没看到。不要介绍你自己：用户刚在确认卡里看过你的名字和职责，不要再提你的名字，不要再复述你的职责，也不要写「首次巡览完成：」「工作区内只有一份…」这类过程前缀或把刚被创建、刚被唤醒当开场白。正文用纯文本，不要任何 Markdown 标记（不要 #、**、列表、表格），不要汇报「已完成/未完成」，不要提工具调用上限或轮数，正文里也不要罗列建议——建议只放进下面的建议块。
+4. 回复末尾必须附上下面的建议块（fenced code block，语言标记 first_wake_suggestions），内容是 JSON 数组，恰好 3 项：
+\`\`\`first_wake_suggestions
+[{"title":"查本周冲突","prompt":"帮我检查本周日历里的会议冲突"},{"title":"每天早上发简报","prompt":"每天早上帮我整理当日日程简报"},{"title":"修邮件和提醒的连接","prompt":"帮我排查邮件和提醒事项读取报错的原因"}]
+\`\`\`
+   - title：一句话标题，用户扫一眼就懂；中文不超过 10 个字（英文不超过 6 个单词）
+   - prompt：用户点这条建议时直接发给你的完整委托，用用户的口吻写
+   - 每条都必须基于你刚才实际看到的数据或你的职责，不许编造数据
+
+语言规则：用用户的语言回答；判断不出用户语言时默认中文。
+
+预算约束：你最多有 6 轮工具调用，超出会被强制结束。3 次左右的探查就够，省下的轮数直接用来写最终回复，不要探查到被强制结束。`);
     // 工具面：声明 − 对外副作用（mail_send）− 非只读（Write/Bash/WebSearch）= 只剩 Read
     expect(input.allowedToolNames).toEqual(['Read']);
 

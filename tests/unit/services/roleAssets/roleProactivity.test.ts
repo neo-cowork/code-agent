@@ -128,6 +128,7 @@ vi.mock('../../../../src/host/hooks', () => ({
 }));
 
 import {
+  buildWakePrompt,
   wakeRole,
   recordRoleParticipation,
   triggerEventWakes,
@@ -184,6 +185,75 @@ async function seedProductHistory(roleId: string): Promise<void> {
     summary: '完成初稿',
   });
 }
+
+// Captured from origin/main e720f6fbe before changing the prompt builders.
+const originalWake = {
+  cadence: `你被定时唤醒。这不是用户发来的消息，用户现在不在。
+
+你的任务：
+1. 读你的工作履历（上面角色资产注入块里），找出你经手过的产物
+2. 逐个检查这些产物的现状（文件还在吗、内容有没有需要跟进的）
+3. 四选一决策并执行：
+   - 【推进 advance】产物有明确的下一步：
+       · 履历或产物里出现 TODO 时，先核实状态和归属。孤立的 TODO、自然语言描述或已完成的事项都不能作为推进依据。仅在确认有明确、未完成且属于你的下一步时，才可选择 advance，并给出以下目标提案：
+           <goal>用一句话写清要达成什么</goal>
+           <verify>验收用的 shell 命令，退出码 0 即达成（能写就写，写不出可省略）</verify>
+   - 【汇报 report】发现了值得用户知道的变化/问题 → 写简报
+   - 【建议 suggest】有改进想法但需要用户拍板 → 列出建议
+   - 【沉默 silence】检查完没有值得说的 → 直接结束（沉默是合法结果，不要为了显得有用而硬找话说）
+4. 回复末尾必须带决策标记，格式：<decision>advance</decision> 或 <decision>report</decision> 或 <decision>suggest</decision> 或 <decision>silence</decision>
+5. 若决策是 report 或 suggest，末尾还必须带：
+   <rationale>为什么现在值得打扰用户，最多两句。必须来自你实际检查到的履历或产物，不许事后编。</rationale>
+   <evidence>依据：会话 / 文件 / 记忆条目的引用；没有就留空</evidence>
+6. 每种决策末尾都加一句 <rationale>本次决策的理由</rationale>（已写理由就不要重复），并紧接 <basis>id1,id2</basis>。
+   只填决策实际依据的外部对象原始编号，用逗号分隔。邮件列表或正文的 #编号 写成 mail:编号；日历列表的 uid 写成 calendar:原样uid。
+   没有外部依据就写 <basis></basis>。不要编造编号，不要把编号和标签写进给用户看的正文。
+
+预算约束：你最多有 15 轮工具调用，超出会被强制结束，重要的事先做。`,
+  event: `你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。
+
+你的任务：
+1. 读你的工作履历（上面角色资产注入块里），找出你经手过的产物
+2. 逐个检查这些产物的现状（文件还在吗、内容有没有需要跟进的）
+3. 四选一决策并执行：
+   - 【推进 advance】产物有明确的下一步：
+       · 履历或产物里出现 TODO、未完成待办、"下一步需要"、可验证的本地修复/创建/修改动作时，必须选择 advance
+       · 一步就能做完 → 直接做，做完汇报
+       · 需要多步推进（修复+验证、重构+测试等）→ 不要自己零散地做，改为给出一个目标提案，
+         系统会为它发起一个带完成判定的正式 goal run（干完必须过验证闸才算数）：
+           <goal>用一句话写清要达成什么</goal>
+           <verify>验收用的 shell 命令，退出码 0 即达成（能写就写，写不出可省略）</verify>
+   - 【汇报 report】发现了值得用户知道的变化/问题 → 写简报
+   - 【建议 suggest】有改进想法但需要用户拍板 → 列出建议
+   - 【沉默 silence】检查完没有值得说的 → 直接结束（沉默是合法结果，不要为了显得有用而硬找话说）
+4. 回复末尾必须带决策标记，格式：<decision>advance</decision> 或 <decision>report</decision> 或 <decision>suggest</decision> 或 <decision>silence</decision>
+5. 若决策是 report 或 suggest，末尾还必须带：
+   <rationale>为什么现在值得打扰用户，最多两句。必须来自你实际检查到的履历或产物，不许事后编。</rationale>
+   <evidence>依据：会话 / 文件 / 记忆条目的引用；没有就留空</evidence>
+6. 每种决策末尾都加一句 <rationale>本次决策的理由</rationale>（已写理由就不要重复），并紧接 <basis>id1,id2</basis>。
+   只填决策实际依据的外部对象原始编号，用逗号分隔。邮件列表或正文的 #编号 写成 mail:编号；日历列表的 uid 写成 calendar:原样uid。
+   没有外部依据就写 <basis></basis>。不要编造编号，不要把编号和标签写进给用户看的正文。
+
+预算约束：你最多有 15 轮工具调用，超出会被强制结束，重要的事先做。
+
+本次唤醒的额外上下文：
+已完成需求清单。`,
+  goal: `你之前巡检产物时判定需要多步推进，现进入 goal 模式正式执行这个目标：
+创建 DONE.md 标记完成
+
+系统会在你申请完成时独立验证，过不了会要求你继续。请一步步推进直到目标真正达成。`,
+};
+// r3: the wake body and the stored work history stay Chinese; a pasted citation would show Chinese in the
+// English UI's "Why" note, so the rule asks for a restatement of system-written notes.
+const historyRestatement = 'Internal notes such as the work history may be written in another language: when you rely on one in the message body, <rationale> or <evidence>, restate in English what it records instead of pasting its wording.';
+const englishSuffix = [
+  '', '',
+  'Write everything the user will read in English: the message body and the contents of <rationale>, <evidence>, <goal> and proposal cards.',
+  historyRestatement,
+  'Exception: if the user saved a reply-language preference in Settings, use that preference.',
+  'Keep all tags and the decision words silence, report, suggest and advance exactly as given, and keep <verify> a shell command.',
+  'Name a source you could not read as "Not read: <source name>", followed by the reason.',
+].join('\n');
 
 describe('roleProactivity', () => {
   beforeEach(async () => {
@@ -257,6 +327,33 @@ describe('roleProactivity', () => {
       expect(isWithinQuietHours(new Date(2026, 6, 23, 23, 59), quietHours)).toBe(true);
       expect(isWithinQuietHours(new Date(2026, 6, 24, 7, 59), quietHours)).toBe(true);
       expect(isWithinQuietHours(new Date(2026, 6, 24, 8, 0), quietHours)).toBe(false);
+    });
+
+    it.each(['cadence', 'event'] as const)('%s wake language follows the UI after all context', (trigger) => {
+      const summary = trigger === 'event' ? '已完成需求清单。' : undefined;
+      mockSettings.value.ui = { language: 'zh' };
+      expect(buildWakePrompt(trigger, summary)).toBe(originalWake[trigger]);
+      mockSettings.value.ui = { language: 'en' };
+      const prompt = buildWakePrompt(trigger, summary);
+      expect(prompt).toBe(originalWake[trigger] + englishSuffix);
+      expect(prompt).toMatch(ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN);
+    });
+
+    it.each(['cadence', 'event'] as const)('%s wake asks for a restatement of system-written notes in the English UI only', (trigger) => {
+      const summary = trigger === 'event' ? 'Run finished.' : undefined;
+      mockSettings.value.ui = { language: 'zh' };
+      const zh = buildWakePrompt(trigger, summary);
+      expect(zh).not.toContain(historyRestatement);
+      mockSettings.value.ui = { language: 'en' };
+      const en = buildWakePrompt(trigger, summary);
+      expect(en).toBe(zh + englishSuffix);
+      expect(en.slice(zh.length)).toContain(historyRestatement);
+    });
+
+    it('parses English wake text with the original tags', () => {
+      const output = 'Review the draft.<rationale>The deadline moved.</rationale><evidence>history.md</evidence><decision>suggest</decision>';
+      expect(parseWakeDecision(output)).toBe('suggest');
+      expect(parseWakeRationale(output)).toEqual({ rationale: 'The deadline moved.', evidence: 'history', missing: false });
     });
 
     it('解析四选一决策标记', () => {
@@ -554,7 +651,30 @@ describe('roleProactivity', () => {
       expect(wakeEntries[0]).toContain('[report]');
     });
 
-    it('advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4）', async () => {
+    it('event wake keeps the English rule on both sends when advancing a goal', async () => {
+      mockSettings.value.ui = { language: 'en' };
+      await seedProductHistory(RESEARCHER);
+      const id = 'event-goal';
+      const content = '<goal>Review the waitlist</goal><decision>advance</decision>';
+      mockSessionManager.createSession.mockResolvedValue({ id, workingDirectory: undefined });
+      mockSessionManager.getSession.mockResolvedValue({
+        id, messages: [{ id: 'reply', role: 'assistant', content, timestamp: 2 }],
+      });
+      mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+      mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
+
+      await wakeRole(RESEARCHER, 'event', { runSummary: '候补规则已更新。' });
+
+      const prompts = mockOrchestrator.sendMessage.mock.calls.map(([prompt]) => prompt);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toContain('候补规则已更新。' + englishSuffix);
+      expect(prompts[1]).toContain('Review the waitlist');
+      expect(prompts[1].endsWith(englishSuffix)).toBe(true);
+      expect(prompts[1]).toContain(historyRestatement);
+    });
+
+    it.each(['zh', 'en'])('advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） %s', async (language) => {
+      mockSettings.value.ui = { language };
       await seedProductHistory(RESEARCHER);
       // 醒来产出：advance 决策 + goal 提案（带 verify）
       const wakeOutput = '我要推进。<goal>创建 DONE.md 标记完成</goal><verify>test -f DONE.md</verify><decision>advance</decision>';
@@ -575,6 +695,7 @@ describe('roleProactivity', () => {
       // 两次 sendMessage：① 侦察醒来 ② goal run
       expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(2);
       // 第 2 次（goal run）带 goal 选项且 allowSwarm=false（无人值守不扇出）
+      expect(mockOrchestrator.sendMessage.mock.calls[1][0]).toBe(originalWake.goal + (language === 'en' ? englishSuffix : ''));
       const goalCallOptions = mockOrchestrator.sendMessage.mock.calls[1][2];
       expect(goalCallOptions.goal).toBeDefined();
       expect(goalCallOptions.goal.allowSwarm).toBe(false);
