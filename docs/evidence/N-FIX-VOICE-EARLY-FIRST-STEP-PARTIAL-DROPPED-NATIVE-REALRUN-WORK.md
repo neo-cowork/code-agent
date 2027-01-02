@@ -768,3 +768,30 @@ r2 为避免持续噪声卡住队列，规定压住音频满 15000 ms 后，只�
 ### 复验日志
 
 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 在「设备复验清单」之外加测：压住这句话时连续说话 20 秒以上。预期没有这句话的声音，`voice exact speech checked` outcome=interrupted，`narration dropped` reason=exact_speech_withheld，字幕和保存各一次，说完后正常回答。本轮未使用付费语音 key，未做真实通话。
+
+## Rework r3 (2027-01-02)
+
+处理 PR #5572 ai-review 的 I1。起点为上一轮交付 3abec2ef77 合入 origin/main a5dd4c9e57 后的 5e7c4384cc。
+
+### 根因
+
+上一轮在 `response.created` 处理里为 `:early-stop` 加“用户正在说话就压住”的判断时，把原来挂在 `if (event.narrationId)` 后面的 `else responseOrigins.created(...)` 接到了新 `if` 上。结果只要不是“`:early-stop` 且用户正在说话”，宿主播报的回答也会调用 `created`，取走排给用户回答的那条归属。真正的用户回答随后退回“用户最近一句”：派活歧义闸、工具调用的 utteranceId 和说做一致核对都按错的那句话判断。改前复现到两种后果：半句话的派活没有被拦住直接派出；用户前一句的派活被当成已撤回那句的，只回了停止语。
+
+只有在用户回答尚未被上游确认、期间“用户最近一句”又变了时才会显现，所以此前的用例没有覆盖。
+
+### 处理
+
+- 是否宿主播报只看 `narrationId`，与用户是否在说话无关。只有不带 `narrationId` 的回答才取归属。
+- `:early-stop` 的压住判断单独成段，不再影响归属。15 秒上限、原句比对、重试和队列规则未改。
+- 用例加在 `tests/unit/voiceAppStopCases.ts`，经会话的真实事件处理和工具调用入口：普通播报、无人说话时的 `:early-stop`、用户说话时的 `:early-stop`（同时核对仍压住、到期只出字幕）、中间没有播报。该文件既有断言未改。
+
+### 同形排查
+
+- `voiceSessionService.ts` 里 `responseOrigins` 的其余用法只读或只写“用户最近一句”：用户最终转写、判官放行后的补记、`response.done` 的说做一致核对、工具调用取归属。没有第二处由播报回答取走或清空归属。
+- `voiceInterruptEvaluation.ts` 的 `requested` 只在用户这一轮请求回答时调用，两处 `respond` 都属于用户回答。
+- `VoiceResponseOrigins.forCall` 在没有回答 id 时会取走一条归属。生产 transport 的两个工具调用入口都带非空回答 id，播报回答走不到这里。
+- transport 的 `responseCreateInFlight` 是单个布尔值，播报回答建立后会复位，之后新发的用户请求会清掉更早未确认的归属。这是 #5553 之前就有的设计，前提是上游一次只确认一个请求，由既有用例“E、F 都已发出，上游只确认了 E”固定，用户请求之间同样如此，本轮不改。
+
+### 复验
+
+真实通话仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 复验，本轮未使用付费语音 key。这次改动不改变该单清单里的日志行。
