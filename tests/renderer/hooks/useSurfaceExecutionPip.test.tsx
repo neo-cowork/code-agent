@@ -594,6 +594,30 @@ describe('useSurfaceExecutionPip', () => {
       version: 1,
       kind: 'cua-pip-state',
       conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-2',
+      runId: 'run-2',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'running',
+      pid: 412,
+      windowId: 9002,
+      appName: 'Calculator',
+      startedAt: 2500,
+      updatedAt: 2510,
+    }));
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('setPipControls', {
+      controls: expect.objectContaining({
+        appName: 'Calculator',
+        scope: expect.objectContaining({ surfaceSessionId: 'cua_live_conv-raw_run-2' }),
+      }),
+    }));
+
+    // Delayed terminal event from run-1 must NOT dismiss active run-2.
+    native.invoke.mockClear();
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
       surfaceSessionId: 'cua_live_conv-raw_run-1',
       runId: 'run-1',
       agentId: 'primary',
@@ -601,6 +625,22 @@ describe('useSurfaceExecutionPip', () => {
       state: 'completed',
       startedAt: 1000,
       updatedAt: 3000,
+    }));
+    await Promise.resolve();
+    expect(native.invoke).not.toHaveBeenCalledWith('hidePip');
+
+    // Matching terminal event for run-2 closes PiP cleanly.
+    act(() => push({
+      version: 1,
+      kind: 'cua-pip-state',
+      conversationId: 'conv-raw',
+      surfaceSessionId: 'cua_live_conv-raw_run-2',
+      runId: 'run-2',
+      agentId: 'primary',
+      surface: 'computer',
+      state: 'completed',
+      startedAt: 2500,
+      updatedAt: 3500,
     }));
     await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('hidePip'));
     view.unmount();

@@ -369,7 +369,7 @@
             agentId: 'pip-ui',
             surfaceSessionId: 'pip-ui'
           };
-          if (action !== 'toggle_zoom' && !current) return;
+          if (action === 'focus_app' && !current) return;
           internals.invoke('pip_control', {
             payload: {
               version: 1,

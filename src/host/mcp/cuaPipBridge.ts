@@ -544,10 +544,6 @@ export function recordCuaPipResult(input: CuaPipResultInput): void {
   defaultBridge.recordResult(input);
 }
 
-export function endCuaPipSession(input: CuaPipEndInput): void {
-  defaultBridge.endSession(input);
-}
-
 export function getActiveCuaPipSession(surfaceSessionId: string): CuaPipSessionSnapshot | undefined {
   return defaultBridge.getActiveSession(surfaceSessionId);
 }

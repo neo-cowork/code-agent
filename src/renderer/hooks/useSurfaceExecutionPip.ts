@@ -480,7 +480,10 @@ export function useSurfaceExecutionPip(): void {
         if (isCuaPipStateEventV1(incoming)) {
           if (incoming.state === 'completed' || incoming.state === 'failed') {
             setRawCuaByConversation((prev) => {
-              if (!prev[incoming.conversationId]) return prev;
+              const existing = prev[incoming.conversationId];
+              if (!existing || existing.surfaceSessionId !== incoming.surfaceSessionId) {
+                return prev;
+              }
               const next = { ...prev };
               delete next[incoming.conversationId];
               return next;
@@ -493,10 +496,18 @@ export function useSurfaceExecutionPip(): void {
             });
             return;
           }
-          setRawCuaByConversation((prev) => ({
-            ...prev,
-            [incoming.conversationId]: incoming,
-          }));
+          setRawCuaByConversation((prev) => {
+            const existing = prev[incoming.conversationId];
+            if (existing
+              && existing.surfaceSessionId === incoming.surfaceSessionId
+              && incoming.updatedAt < existing.updatedAt) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [incoming.conversationId]: incoming,
+            };
+          });
           return;
         }
         if (!isSurfaceLiveFrameV1(incoming)) return;
