@@ -70,7 +70,7 @@ const ITEM_DEMAND_RE = new RegExp(String.raw`(?:^|[：:—–-])\s*(?:请|需?�
   + String.raw`|(?:it\s+)?(?:should|must|needs?\s+to)\b`
   + String.raw`|(?:please\s+)?(?:make|build|create|generate|produce|write|implement|design|develop|turn|convert)\s+(?:(?:it|this|them|the|an?)\b|(?:[a-z-]+\s+){0,3}(?:page|site|website)\b))`, 'iu');
 /** 清单的引言只在交代手上有什么时不算要求；带这些词就还要看。 */
-const REQUEST_WORD_RE = /请|需|要|应|让|把|给|为|对|向|支持|\b(?:please|should|must|need)/iu;
+const REQUEST_WORD_RE = /请|需|要|应|让|把|给|为|(?<!相)对|向|支持|\b(?:please|should|must|need)/iu;
 
 /** 「每个页面一节」说的是成品怎么排。 */
 const REPORT_SECTION_RE = /(?:每个|每一个|各个)[^，,。；;]{0,6}(?:页面|网页|文件)(?:各|分别|单独|对应|占|成|为|一|个|\s)*(?:小?节|段|章|板块|部分|卡片|栏)\s*$/u;

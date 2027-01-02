@@ -1789,6 +1789,13 @@ describe('a page-change request is judged on the original text, segment by segme
     expect(result.missing).toEqual([]);
   });
 
+  // 2027-01-02 真跑 f08-r46 第 1 次的说明里的清单引言：「相对」不是在提要求。
+  it('a list heading that says the paths are relative to the working directory leaves the sources as inputs', async () => {
+    const result = await gate('把三个页面的内容汇总成一份周报，保存为 report.html。\n\n三个源文件（相对工作目录）：\n- a.html\n- b.html\n- c.html', three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
   // 换一批没见过的叫法和收尾：点到那几页、后面的话认不出是取材或保护，就仍欠交。
   it.each([
     ['an unfamiliar way of pointing at the pages or of asking for the same again', '标题居中，还有三个源文件也照办'],
