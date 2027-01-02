@@ -1,8 +1,15 @@
 # ADR-095：程序化工具调用（PTC / `run_code` 与 `workflow`）生产启用合同
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=B 覆盖推荐 [首发包含只读本地+只读联网 WebSearch/WebFetch], D2=A, D3=A, D4=A）
 - 单号：N-PTC-PROD-ADR（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = B（覆盖推荐）**：`run_code` 生产首发白名单即包含只读本地工具（`Glob`、`Read`、`Grep`、`list_directory`、`read_document`）+ 只读联网工具（`WebSearch`、`WebFetch`）。
+- **D2 = A（按推荐）**：仅在 macOS / Linux 且 OS 沙箱探针可用时自动注册为可搜索/按任务提示加载工具；Windows 或沙箱不可用时自动隐藏并退回普通工具。
+- **D3 = A（按推荐）**：脚本内每一次 `tools.<name>()` 强制经宿主 `ToolExecutor` 与既有 `readOnlyRoots` / `deniedReadRoots` 校验（零绕过），维持 `interactiveScript.ts` 60s / 64 calls / 32 KiB 输出上限。
+- **D4 = A（按推荐）**：同步放开 `workflow` 的 `tools.*` 通道对已批准 workflow run 默认开启，并更新 schema 引导文案。
 
 ## 背景与现状锚点
 

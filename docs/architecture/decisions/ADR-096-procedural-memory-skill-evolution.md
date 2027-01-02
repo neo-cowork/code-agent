@@ -1,8 +1,15 @@
 # ADR-096：程序性记忆与技能自进化闭环
 
-- 状态：**草稿·待拍板**
+- 状态：**已接受**（2027-01-02 拍板：D1=A, D2=A, D3=A, D4=A，全按推荐）
 - 单号：N-SKILL-EVOLVE-ADR（只定合同，不改执行代码）
 - 基线：`origin/main@3553dabe`
+
+## 决策记录（2027-01-02 拍板）
+
+- **D1 = A（按推荐）**：用复合键 `taskClass + canonicalToolSequence + deliverableKind` 替代 `buildDistillPatternKey` 的逐字哈希，命中 `>= 2` 不同会话且均成功时触发小模型 `reviewConversationForSkill()` 生成草稿。
+- **D2 = A（按推荐）**：接通 `distillScheduler` 与 `dreamScheduler` 为本地低优先级后台任务（遵循静默时段，仅产出待审草稿/dry-run 建议，绝不静默覆写用户手写记忆或自动装技能），设置页提供显式开关。
+- **D3 = A（按推荐）**：非演示类技能草稿晋升前强制过静态契约校验，并在 `.history/` 保留最近 5 个版本（含 SHA-256 与变更来源）支持 diff/回滚。
+- **D4 = A（按推荐）**：明确归档或清理零调用的云端 `evolutionPersistence.ts` / `evolution_*` 死路径，保持本地优先演进单一真源。
 
 ## 背景与现状锚点
 
