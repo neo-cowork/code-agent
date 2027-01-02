@@ -29,6 +29,7 @@ import { SurfaceHumanTakeoverService } from './SurfaceHumanTakeoverService';
 import { SurfaceInterruptService } from './SurfaceInterruptService';
 import { SurfaceObservationRegistry } from './SurfaceObservationRegistry';
 import { SurfaceOutputRegistry } from './SurfaceOutputRegistry';
+import { SurfaceProofRecorderService } from './SurfaceProofRecorderService';
 import {
   BROWSER_SURFACE_OPERATIONS, DEFAULT_BROWSER_PROVIDER, RELAY_BROWSER_PROVIDER,
   RELAY_BROWSER_SURFACE_OPERATIONS,
@@ -128,6 +129,7 @@ export class SurfaceExecutionRuntime {
   readonly grants: SurfaceAccessGrantService;
   readonly observations: SurfaceObservationRegistry;
   readonly events: SurfaceEventHub; readonly frames: SurfaceFrameRegistry; readonly outputs: SurfaceOutputRegistry;
+  readonly proofRecorder = new SurfaceProofRecorderService();
   readonly interrupts: SurfaceInterruptService;
   readonly operations: SurfaceOperationCoordinator;
   readonly takeover: SurfaceHumanTakeoverService;
@@ -156,6 +158,7 @@ export class SurfaceExecutionRuntime {
     this.events = new SurfaceEventHub(this.sessions, {
       frames: this.frames,
       onEvent: (event) => {
+        this.proofRecorder.recordEvent(event);
         this.emitters.get(event.sessionId)?.(event);
         for (const observer of this.eventObservers) observer(structuredClone(event));
       },

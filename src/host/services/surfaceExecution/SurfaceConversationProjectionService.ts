@@ -13,6 +13,10 @@ import type {
   SurfaceSessionProjectionV1,
   SurfaceSessionViewV1,
 } from '../../../shared/contract/surfaceExecution';
+import type {
+  SurfaceProofReplayManifestV1,
+  SurfaceProofReplayRequestV1,
+} from '../../../shared/contract/surfaceProofReplay';
 import {
   isSurfaceConversationSnapshotV1,
   isSurfaceExecutionEventV1,
@@ -63,6 +67,9 @@ interface SurfaceProjectionRuntime {
   };
   outputs?: {
     resolve(request: SurfaceOutputRequestV1): Promise<SurfaceOutputPayloadV1>;
+  };
+  proofRecorder?: {
+    getManifest(conversationId: string, surfaceSessionId: string): SurfaceProofReplayManifestV1 | null;
   };
   controlConversation(input: {
     conversationId: string;
@@ -803,6 +810,13 @@ export class SurfaceConversationProjectionService {
       });
     }
     return this.runtime.outputs.resolve(input);
+  }
+
+  async getProofReplay(
+    input: SurfaceProofReplayRequestV1,
+  ): Promise<SurfaceProofReplayManifestV1 | null> {
+    await this.requireOwnedConversation(input.conversationId);
+    return this.runtime.proofRecorder?.getManifest(input.conversationId, input.surfaceSessionId) ?? null;
   }
 
   async flushPersistence(conversationId?: string): Promise<void> {

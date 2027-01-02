@@ -6,6 +6,7 @@ import { SurfaceControls } from './SurfaceControls';
 import { SurfaceEvidenceList } from './SurfaceEvidenceList';
 import { SurfaceHumanTakeoverCard, SurfaceRecoveryCard } from './SurfaceInterventionCards';
 import { SurfacePermissionCard } from './SurfacePermissionCard';
+import { SurfaceProofReplayCard } from './SurfaceProofReplayCard';
 import { SurfaceResourceSections } from './SurfaceResourceSections';
 import { SurfaceSemanticTimeline } from './SurfaceSemanticTimeline';
 import { SurfaceSessionHeader } from './SurfaceSessionHeader';
@@ -46,6 +47,12 @@ export function SurfaceExecutionCard({
       </div>
 
       <SurfaceSemanticTimeline events={session.events} copy={copy} language={language} />
+      <SurfaceProofReplayCard
+        scope={session.scope}
+        copy={copy}
+        language={language}
+        refreshKey={session.updatedAt}
+      />
       <SurfaceEvidenceList
         evidence={session.evidence}
         copy={copy}
