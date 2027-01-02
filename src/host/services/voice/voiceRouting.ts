@@ -170,23 +170,74 @@ export function voiceControlForTurn(utteranceId?: string): ControlPolicy | undef
 }
 
 const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;
+const controlVerbGlobal = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/gu;
 
 // A lookup or writing request can mention controls as its subject matter.
 // Keep task references and short standalone controls (e.g. 别停幻灯片).
 function taskControl(clause: string): RegExpExecArray | null {
-  const verb = controlVerb.exec(clause);
-  if (!verb) return null;
-  const prefix = clause.slice(0, verb.index);
-  if (/(?:^|帮我|给我|请|麻烦你?|需要你|想让你|再|去)(?:查|搜|写|起草|拟定|生成|制作|整理|翻译|解释|介绍|分析)/u.test(prefix)
-    && !/(?:任务|那件|这件|这活|那活|继续|顺便|把|将|别|不要)/u.test(prefix)) return null;
-  if (verb[0] === '停' && /^(?:车|电|水|留|靠|机|运|业|工)/u.test(clause.slice(verb.index + 1))
-    && !/(?:别|不要|勿|不许)$/u.test(prefix)) return null;
-  return verb;
+  controlVerbGlobal.lastIndex = 0;
+  let verb: RegExpExecArray | null;
+  while ((verb = controlVerbGlobal.exec(clause)) !== null) {
+    const prefix = clause.slice(0, verb.index);
+    if (/(?:^|帮我|给我|请|麻烦你?|需要你|想让你|再|去)(?:查|搜|写|起草|拟定|生成|制作|整理|翻译|解释|介绍|分析)/u.test(prefix)
+      && !/(?:任务|那件|这件|这活|那活|继续|顺便|把|将|别|不要)/u.test(prefix)) return null;
+    if (verb[0] === '停' && /^(?:车|电|水|留|靠|机|运|业|工)/u.test(clause.slice(verb.index + 1))
+      && !/(?:别|不要|勿|不许)$/u.test(prefix)) continue;
+    return verb;
+  }
+  return null;
 }
 
-const reportFrame = /(?:他|她|对方|别人|有人|老板|同事|客户)(?:刚才)?(?:说|告诉我|要求)|(?:刚才|之前|听|没|没有)说|转述|提到/u;
+type SpeechFrame = 'reported' | 'speaker_order' | 'none';
+
+// Reporting verbs form a finite set while grammatical subjects are open.
+// Only an exact speaker subject (我/我们/咱们 + optional adverbs/addressee)
+// retains control ownership; any other subject before a reporting verb is reported.
+const LEADING_DISCOURSE = /^(?:那么|但是?|不过|然而|可是|而且|并且|然后|另外|还有|其实|反正|总之|对了|嗯|啊|诶|哎|呃|哦)+/u;
+const PURE_SPEAKER_PREFIX = /^(?:我们|咱们|我)(?:现在|此刻|刚刚才|刚刚|刚才|再次|再一次|再|又|重新|明确地?|直接地?|正式地?|亲自|自己|就是|就|还是|只是|只想|想要|想|要|已经|刚|先|真的|确实|明明|这里|这次|这回|认真地?|郑重地?|(?:跟|对|向|朝)(?:你|您|neo|尼奥))*$/iu;
+const SPEAKER_DIRECT_ORDER = /^(?:我们|咱们|我)(?:现在|此刻|刚刚才|刚刚|刚才|再次|再一次|再|又|重新|明确地?|直接地?|正式地?|亲自|自己|就是|就|还是|只是|只想|想要|想|要|已经|刚|先|真的|确实|明明|这里|这次|这回|认真地?|郑重地?)*(?:要你|让你|叫你|要求你|命令你|请你)/u;
+const ALWAYS_REPORTED_FRAME = /(?:听说|据说|据称|听闻|传闻|据报道|转述|(?:告诉|通知|提醒)(?:我|我们|咱们)|(?:跟|对|向|朝)(?:我|我们|咱们)(?:说|讲|提到|表示))/u;
+const REPORTING_VERB_SCAN = /(表示|提到|要求|通知|嘱咐|叮嘱|吩咐|交代|传达|声称|宣称|说|讲)/gu;
+
+// Exclude noun / discourse-marker compounds so words like 小说/演说/解说/说明 do not open a report frame.
+const SHUO_NOUN_BEFORE = /(?:[小演讲解传学假社评图论杂劝游胡瞎乱细详浅概来实]|按理|照理|换句话|老实|坦白|也就是|或者|不如|不用|更?别)$/u;
+const SHUO_NOUN_AFTER = /^(?:明|法|辞|话|唱|书|笑|教|服|情|谎|客|文|实话|白了|真的|不定|不好|不清|不准|的(?!是))/u;
+const JIANG_NOUN_BEFORE = /[演宣开主听试串精选购导评漫乱瞎胡]$/u;
+const JIANG_NOUN_AFTER = /^(?:座|义|稿|师|台|堂|课|解|述|究|理|价|和|情|习|评|演|故事|话|的(?!是))/u;
+const YAOQIU_NOUN_BEFORE = /(?:的|新|原|老|旧|这|那|个|些|按|照|根据|按照|满足|符合|达到|提|提出|改|修改|写|加|补充|追加|把|将|有|无|没啥|什么)$/u;
+const TONGZHI_NOUN_BEFORE = /(?:份|封|条|张|个|这|那|的|写|发|草拟|起草|拟定|看|改|删|取消|把|将)$/u;
+const BIAOSHI_NOUN_BEFORE = /(?:的|用来|用于|如何|怎么)$/u;
+const REPORT_PAUSE_SPLIT = /((?:听说|据说|据称|听闻|传闻|据报道|转述|表示|提到|要求|通知|嘱咐|叮嘱|吩咐|交代|传达|声称|宣称|(?:告诉|通知|提醒)(?:我|我们|咱们)|(?:跟|对|向|朝)(?:我|我们|咱们|你|您)(?:说|讲)|(?<![小演讲解传学假社评图论杂劝游胡瞎乱细详浅概来实])说(?:一遍|一句)?|(?<![演宣开主听试串精选购导评漫乱瞎胡])讲))[：:\s]+/gu;
+
+function isReportingVerbUse(verb: string, before: string, after: string): boolean {
+  if (verb === '说') return !SHUO_NOUN_BEFORE.test(before) && !SHUO_NOUN_AFTER.test(after);
+  if (verb === '讲') return !JIANG_NOUN_BEFORE.test(before) && !JIANG_NOUN_AFTER.test(after);
+  if (verb === '要求') return !YAOQIU_NOUN_BEFORE.test(before);
+  if (verb === '通知') return !TONGZHI_NOUN_BEFORE.test(before);
+  if (verb === '表示') return !BIAOSHI_NOUN_BEFORE.test(before);
+  return true;
+}
+
+function analyzeReportingFrame(segment: string): SpeechFrame {
+  const cleaned = segment.replace(LEADING_DISCOURSE, '');
+  if (!cleaned) return 'none';
+  if (SPEAKER_DIRECT_ORDER.test(cleaned)) return 'speaker_order';
+  if (ALWAYS_REPORTED_FRAME.test(cleaned)) return 'reported';
+  REPORTING_VERB_SCAN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = REPORTING_VERB_SCAN.exec(cleaned)) !== null) {
+    const verb = match[1];
+    const before = cleaned.slice(0, match.index);
+    const after = cleaned.slice(match.index + verb.length);
+    if (!isReportingVerbUse(verb, before, after)) continue;
+    if (verb === '提到') return 'reported';
+    if (!before) continue;
+    return PURE_SPEAKER_PREFIX.test(before) ? 'speaker_order' : 'reported';
+  }
+  return 'none';
+}
+
 const condition = /如果|假如|假设|要是/u;
-const ownOrder = /^我(?:现在)?(?:要你|让你|要求你|说)/u;
 const questionPrefix = /是否|是不是|有没有|为什么|为何|怎么|何时|什么时候|谁|为啥/u;
 
 function controlMood(prefix: string, clause: string): ControlMood {
@@ -213,15 +264,15 @@ function independentRequest(clause: string): boolean {
 }
 
 export function judgeVoiceControl(text: string): VoiceControl {
-  const result: VoiceControl = { stopBlocked: false, status: false, hasControl: controlVerb.test(text) };
-  if (!result.hasControl) return result;
+  const result: VoiceControl = { stopBlocked: false, status: false, hasControl: false };
+  if (!controlVerb.test(text)) return result;
   // Keep question marks for mood. ASR may omit the break before a
   // correction or between a denied stop and a fresh change instruction.
   const clauses = text.trim()
     .replace(/(?:^|(?<=[，,。！？?、；;]))(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
     .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
     .replace(/((?:停掉|停止|取消|终止|中止|停)[^，,。！？?、；;]*?任务)\s*(?=停|取消|中止|终止|改成|改为|调整|追加|补充)/gu, '$1，')
-    .replace(/(说|告诉我|要求|转述|提到)[：:\s]+/gu, '$1，')
+    .replace(REPORT_PAUSE_SPLIT, '$1，')
     .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
     .filter(part => part.trim());
   let reporting = false;
@@ -233,10 +284,12 @@ export function judgeVoiceControl(text: string): VoiceControl {
   for (const raw of clauses) {
     const clause = raw.replace(/\s+/gu, '');
     const verb = taskControl(clause);
+    const frameSegment = verb ? clause.slice(0, verb.index) : clause;
+    const frame = analyzeReportingFrame(frameSegment);
     // A pause in reported speech doesn't transfer the floor to the caller.
-    // Only an explicit personal order or 不是…，是… ends that scope.
-    if (ownOrder.test(clause) || (correcting && clause.startsWith('是'))) reporting = false;
-    if (reportFrame.test(clause.slice(0, verb?.index))) reporting = true;
+    // Only an explicit first-person speaker frame/order or 不是…，是… ends that scope.
+    if (frame === 'speaker_order' || (correcting && clause.startsWith('是'))) reporting = false;
+    else if (frame === 'reported') reporting = true;
     correcting = clause.startsWith('不是');
     if (reporting && !verb) {
       extendingSteer = false;
@@ -252,6 +305,7 @@ export function judgeVoiceControl(text: string): VoiceControl {
       else if (independentRequest(clause)) anotherRequest = true;
       continue;
     }
+    result.hasControl = true;
     const mood = reporting ? 'denied' : controlMood(clause.slice(0, verb.index), clause);
     if (!reporting && !condition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
     if (extendingSteer && mood === 'order' && !verb[1] && verb.index === 0) {
