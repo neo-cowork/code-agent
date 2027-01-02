@@ -181,12 +181,7 @@ export const NEEDED_FILES = '要(?:更新|修改|编辑|改动?|生成|导出|�
 const NEEDED_END_RE = new RegExp(`${NEEDED_FILES}\\s*$`, 'u');
 const SEPARATORS_ONLY_RE = new RegExp(`^(?:[\\s，,、;；&"“”「」『』《》]|\\band\\b|${JOINED})*$`, 'iu');
 
-/**
- * No mention of a file from the project asks to save or change it, and the request names other files to save:
- * 季度销售.xlsx按区域汇总，另存为 region-summary.xlsx. Where the wording is unclear, the answer is no.
- */
-export function isMaterialFor(request: string, file: string, others: readonly string[], analysis: Analysis): boolean {
-  if (others.length === 0) return false;
+function fileLists(request: string, file: string, others: readonly string[], analysis: Analysis) {
   const names = [...new Set([...analysis.allFiles, ...others, file])].sort((a, b) => b.length - a.length);
   const mentions: Array<{ name: string; start: number; end: number }> = [];
   for (let at = 0; at < request.length; at += 1) {
@@ -203,6 +198,28 @@ export function isMaterialFor(request: string, file: string, others: readonly st
     while (isJoined(gapBehind(last))) last += 1;
     return [first, last] as const;
   };
+  return { mentions, listAround };
+}
+
+/** Apply the same edit instruction to every member of a joined list. */
+export function asksToRewrite(request: string, file: string, others: readonly string[], analysis: Analysis): boolean {
+  const { mentions, listAround } = fileLists(request, file, others, analysis);
+  return mentions.some(({ name }, index) => {
+    if (name !== file) return false;
+    const [first, last] = listAround(index, gap => SEPARATORS_ONLY_RE.test(gap));
+    const before = request.slice(0, mentions[first].start);
+    const after = request.slice(mentions[last].end, mentions[last + 1]?.start);
+    return isEditedInPlace(analysis, file, after) || asksToWrite(before, after);
+  });
+}
+
+/**
+ * No mention of a file from the project asks to save or change it, and the request names other files to save:
+ * 季度销售.xlsx按区域汇总，另存为 region-summary.xlsx. Where the wording is unclear, the answer is no.
+ */
+export function isMaterialFor(request: string, file: string, others: readonly string[], analysis: Analysis): boolean {
+  if (others.length === 0) return false;
+  const { mentions, listAround } = fileLists(request, file, others, analysis);
   const isTight = (gap: string) => SEPARATORS_ONLY_RE.test(gap) && !COMMA_ONLY_RE.test(gap);
   const hasOther = (first: number, last: number) => mentions.slice(first, last + 1).some((mention) => others.includes(mention.name));
   return mentions.some(({ name }) => name === file) && mentions.every(({ name }, index) => {

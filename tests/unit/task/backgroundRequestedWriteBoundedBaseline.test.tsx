@@ -8,7 +8,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,12 @@ import React from 'react';
 import { cleanup, render } from '@testing-library/react';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
+import { captureWorkspaceSnapshot } from '../../../src/host/agent/workspaceSnapshot';
+import { requestedFormatMentions } from '../../../src/host/agent/runtime/deliverableDiskCheck';
+import { asksToRewrite } from '../../../src/host/agent/runtime/gluedFileNames';
+import { analyzeRequestedOutputs } from '../../../src/host/agent/runtime/requestedOutputs';
+import { checkBackgroundWrites } from '../../../src/host/task/requestedOutputSlots';
+import { checkUndeclaredWrites } from '../../../src/host/task/undeclaredBackgroundWrites';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 
 const host = vi.hoisted(() => ({
@@ -55,8 +61,9 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       ...host.toolMessages,
       { id: 'assistant-final', role: 'assistant', content: host.replies.shift() ?? '', timestamp: Date.now() },
     ];
-    sendMessage = vi.fn(async (prompt: string) => {
+    sendMessage = vi.fn(async (prompt: string, _attachments: unknown, _options: unknown, metadata: Message['metadata']) => {
       this.messages[0].content = prompt;
+      this.messages[0].metadata = metadata;
       host.duringRun?.();
       host.final = this.messages.at(-1);
     });
@@ -186,8 +193,8 @@ function renderParentChat(task: Task, rows: Message[]): { text: string; headline
   return text;
 }
 
-async function project(expectedStatus: 'completed' | 'failed', args?: Record<string, unknown>): Promise<Projection> {
-  host.replies = [''];
+async function project(expectedStatus: 'completed' | 'failed', args?: Record<string, unknown>, reply = ''): Promise<Projection> {
+  host.replies = [reply];
   host.wake.mockReset();
   const manager = new TaskManager({ maxConcurrentTasks: 1 });
   manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
@@ -470,34 +477,220 @@ const cases = [
   { leg: 'missing', request: both, inputs: [], outputs: pair, writes: [actions], expected: [] },
   { leg: 'complete', request: both, inputs: [], outputs: pair, writes: [actions, pdf], expected: [actions, pdf] },
 ];
+const bothZh = '做一份 CSV 和一份 PDF，CSV 存为 actions.csv';
+const png = 'camera-product-showcase.png';
+const variants = [
+  { ...cases[5], leg: 'partial-plan', request: 'Make two CSV files', plan: 'Save actions.csv.' },
+  { ...cases[5], leg: 'partial-image', request: 'Generate two PNG images.', writes: [png] },
+  { ...cases[5], leg: 'single-image', request: 'Generate a PNG image.', writes: [png] },
+  { ...cases[5], leg: 'cat-dog', request: 'Generate a PNG image of a cat and a PNG image of a dog.', writes: [png] },
+  { ...cases[5], leg: 'two-images-zh', request: '生成图片文件两张：一张首页图，一张封面图', writes: [png] },
+  { ...cases[5], leg: 'pages', request: 'Generate PNG images for the home page and the settings page.', writes: [png] },
+  { ...cases[5], leg: 'one-named-zh', request: '生成两份 CSV，其中一份叫 actions.csv' },
+  { ...cases[5], leg: 'one-named', request: 'Create two CSV files, one of them named actions.csv' },
+  { ...cases[5], leg: 'named-alone', request: 'Create actions.csv' },
+  { ...cases[3], leg: 'plan-only', request: 'Convert notes.csv to CSV', plan: 'Convert notes.csv to meeting-actions.csv', expected: [] },
+  { ...cases[3], leg: 'missing-second', request: 'Export notes.csv to meeting-actions.csv and owners.csv', expected: [] },
+  { ...cases[5], leg: 'count-only', request: 'Make two CSV files' },
+  { ...cases[5], leg: 'count-only-zh', request: '生成两份 CSV' },
+  { ...cases[0], leg: 'separate-zh', request: '用 camera.jpg 另做一张商品展示图' },
+  { ...cases[0], leg: 'produce-zh', request: '用 camera.jpg 出一张商品展示图' },
+  { ...cases[0], leg: 'turn', request: 'Turn camera.jpg into a product showcase image' },
+  { ...cases[0], leg: 'use', request: 'Use camera.jpg for a new showcase image' },
+  { ...cases[1], leg: 'overwrite-zh', request: '把 camera.jpg 缩小后直接覆盖原图 camera.jpg' },
+  { ...cases[1], leg: 'edit-zh', request: '把 camera.jpg 调亮一点，直接改原图' },
+  { ...cases[1], leg: 'overwrite', request: 'Make camera.jpg brighter and overwrite the original' },
+  { ...cases[2], leg: 'dual-zh', request: '生成两份 CSV：notes.csv 和 meeting-actions.csv' },
+  { ...cases[2], leg: 'save-zh', request: '把行动项分别存成 notes.csv 和 meeting-actions.csv' },
+  { ...cases[2], leg: 'dual-absent' },
+  { ...cases[3], leg: 'convert-zh', request: '把 notes.csv 转成 meeting-actions.csv，保留原文件' },
+  { ...cases[3], leg: 'from', request: 'Create meeting-actions.csv from notes.csv' },
+  { ...cases[5], leg: 'missing-zh', request: bothZh },
+  { ...cases[6], leg: 'complete-zh', request: bothZh, expected: [] },
+];
 const originalCsv = 'owner,action\nAlex,Send draft\n';
 const changedCsv = 'action,owner\nSend draft,Alex\n';
 const oldCsv = 'action,owner\nOld task,Avery\n';
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
+describe('undeclared receipt decisions on disk', () => {
+  it.each([
+    { request: 'Turn camera.jpg into a product showcase image', name: camera, reason: 'unrequested_rewrite' },
+    { request: '把 camera.jpg 缩小后直接覆盖原图 camera.jpg', name: camera, reason: 'explicit_edit' },
+    { request: both, name: actions, reason: 'missing_format' },
+  ])('$reason', ({ request, name, reason }) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'undeclared-'));
+    const path = join(host.workspace, name);
+    const photo = name === camera;
+    if (photo) writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    const runBaseline = captureWorkspaceSnapshot(host.workspace);
+    const timestamp = Date.now() - 100;
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: request, timestamp },
+      { id: 'a', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: path } }] },
+      { id: 'r', role: 'tool', content: '', timestamp,
+        toolResults: [{ toolCallId: 'w', success: true, metadata: { outputPath: path } }] },
+    ];
+    writeFileSync(path, photo ? readFileSync('tests/fixtures/background-output/edited.jpg') : originalCsv);
+    const input = { messages, workingDirectory: host.workspace, delegatedRequest: request, runBaseline, finalText: '' };
+    if (photo) {
+      expect(asksToRewrite(request, name, [name], analyzeRequestedOutputs(request))).toBe(reason === 'explicit_edit');
+    } else {
+      expect(requestedFormatMentions(request).map(item => item.format)).toContain('pdf');
+    }
+    const decision = checkUndeclaredWrites(input, [{ id: name, path, start: photo ? 'present' : 'absent' }], timestamp);
+    expect(decision.reason).toBe(reason);
+    const receipt = checkBackgroundWrites(input, undefined, timestamp);
+    expect(receipt).toEqual(decision.receipt);
+    if (reason === 'explicit_edit') expect(receipt?.files.map(file => file.path)).toEqual([path]);
+    else expect(receipt).toBeUndefined();
+  });
+});
+
+it('keeps a non-empty delegated conclusion without a file receipt', async () => {
+  host.workspace = mkdtempSync(join(tmpdir(), 'conclusion-'));
+  const prompt = 'Summarize the meeting.';
+  host.toolMessages = [{ id: 'request', role: 'user', content: prompt, timestamp: Date.now() }];
+  const result = await project('completed', { prompt }, 'The team agreed to send the draft on Friday.');
+  expect(result.event.type).toBe('task_completed');
+  expect(result.event.data).not.toHaveProperty('requestedWrite');
+  expect(result.row.status).toBe('completed');
+  expect(result.stored.outputRefs).toEqual([]);
+  expect(result.headline).toContain('已完成');
+  expect(result.parentChat).not.toContain('重试');
+  expect(host.logger.info).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
+});
+
+describe('undeclared pre-startedAt timestamp anchor', () => {
+  const editRequest = 'Edit and save the image camera-front.jpg in place.';
+  const frontCamera = 'camera-front.jpg';
+
+  it('completes an explicit edit whose user-message timestamp and rewritten mtime both precede startedAt', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'pre-started-edit-'));
+    const path = join(host.workspace, frontCamera);
+    writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    utimesSync(path, 1, 1);
+    const beforeHash = digest(readFileSync(path));
+    expect(beforeHash).toBe('188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060');
+
+    // Match macOS birthtime-anchored fixtures: staged mtime=1000, user timestamp=1001, rewritten mtime=1011.
+    const timestamp = 1001;
+    const rewrittenMtime = 1011;
+    host.toolMessages = [
+      { id: 'request', role: 'user', content: editRequest, timestamp },
+      { id: 'c-edit', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'edit', name: 'image_generate', arguments: { output_path: frontCamera } }] },
+      { id: 'r-edit', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'edit', success: true, metadata: {
+          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: frontCamera, path, mimeType: 'image/jpeg' },
+        },
+      }] },
+    ];
+    host.duringRun = () => {
+      writeFileSync(path, readFileSync('tests/fixtures/background-output/edited.jpg'));
+      utimesSync(path, new Date(rewrittenMtime), new Date(rewrittenMtime));
+    };
+
+    const launchBefore = Date.now();
+    const result = await project('completed', { prompt: editRequest });
+    const afterHash = digest(readFileSync(path));
+    const finalMtime = statSync(path).mtimeMs;
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({
+      leg: 'pre-started-edit', request: editRequest, bound: false, timestamp, finalMtime, launchBefore, decision,
+      before: { [frontCamera]: beforeHash }, after: { [frontCamera]: afterHash }, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat,
+    }) + '\n');
+
+    expect(timestamp).toBeLessThan(launchBefore);
+    expect(finalMtime).toBeGreaterThanOrEqual(timestamp);
+    expect(finalMtime).toBeLessThan(launchBefore);
+    expect(afterHash).toBe('3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94');
+    expect(result.event.type).toBe('task_completed');
+    expect(result.row.status).toBe('completed');
+    expect(result.stored.status).toBe('completed');
+    expect(decision).toMatchObject({ event: 'deliverable_undeclared_check', outcome: 'written_this_run', reason: 'explicit_edit' });
+    expect(result.event.data).toMatchObject({ requestedWrite: { outcome: 'written_this_run', files: [{ path }] } });
+    expect(result.stored.outputRefs.map(ref => ref.path)).toEqual([path]);
+    expect(result.headline).toContain('已完成');
+    expect(result.parentChat).toContain(frontCamera);
+    expect(result.parentChat).not.toContain('重试');
+  });
+
+  it('rejects an untouched pre-existing file stamped 1 ms before the user-message timestamp', async () => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'pre-started-untouched-'));
+    const path = join(host.workspace, frontCamera);
+    writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    utimesSync(path, 1, 1);
+    const beforeHash = digest(readFileSync(path));
+
+    const timestamp = 1001;
+    host.toolMessages = [
+      { id: 'request', role: 'user', content: editRequest, timestamp },
+      { id: 'c-edit', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'edit', name: 'image_generate', arguments: { output_path: frontCamera } }] },
+      { id: 'r-edit', role: 'tool', content: '', timestamp, toolResults: [{
+        toolCallId: 'edit', success: true, metadata: {
+          outputPath: path, artifact: { kind: 'image', sourceTool: 'image_generate', name: frontCamera, path, mimeType: 'image/jpeg' },
+        },
+      }] },
+    ];
+    host.duringRun = () => undefined;
+
+    const result = await project('failed', { prompt: editRequest });
+    const afterHash = digest(readFileSync(path));
+    const finalMtime = statSync(path).mtimeMs;
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({
+      leg: 'pre-started-untouched', request: editRequest, bound: false, timestamp, finalMtime, decision,
+      before: { [frontCamera]: beforeHash }, after: { [frontCamera]: afterHash }, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat,
+    }) + '\n');
+
+    expect(afterHash).toBe(beforeHash);
+    expect(finalMtime).toBe(1000);
+    expect(result.event.type).toBe('task_completed');
+    expect(decision).toMatchObject({ event: 'deliverable_undeclared_check', outcome: 'unverified', reason: 'no_verified_write' });
+    expect(result.row.status).toBe('failed');
+    expect(result.stored.status).toBe('failed');
+    expect(result.event.data).not.toHaveProperty('requestedWrite');
+    expect(result.stored.outputRefs).toEqual([]);
+    expect(result.headline).toContain('没有完成');
+    expect(result.parentChat).toContain('重试');
+    expect(result.parentChat).not.toContain(frontCamera);
+  });
+});
+
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
-  it.each(cases)('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
+  it.each(bound ? cases : [...cases, ...variants])('$leg', async scenario => {
+    const { leg, request, inputs, outputs, writes, expected } = scenario;
+    const plan = 'plan' in scenario && typeof scenario.plan === 'string' ? scenario.plan : request;
+    const image = writes.includes(png) ? readFileSync('resources/icon.png') : undefined;
     host.workspace = mkdtempSync(join(tmpdir(), 'intent-'));
     const pathOf = (name: string) => join(host.workspace, name);
+    const actionsFixture = writes.includes(actions);
     const photo = writes.includes(camera);
-    const names = photo ? [camera] : request === both ? [actions, pdf] : [notes, meeting];
+    const names = image ? [png] : photo ? [camera] : actionsFixture ? [actions, pdf] : [notes, meeting];
     const hashes = () => Object.fromEntries(names.map(name => [name,
       existsSync(pathOf(name)) ? digest(readFileSync(pathOf(name))) : null]));
     if (photo) writeFileSync(pathOf(camera), readFileSync('tests/fixtures/background-output/camera.jpg'));
-    else if (request !== both) writeFileSync(pathOf(notes), originalCsv);
+    else if (!image && !actionsFixture && leg !== 'dual-absent') writeFileSync(pathOf(notes), originalCsv);
     if (leg === 'stale') writeFileSync(pathOf(meeting), oldCsv);
     const before = hashes();
-    expect(before).toEqual(photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
-      : request === both ? { [actions]: null, [pdf]: null }
-        : { [notes]: digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
+    expect(before).toEqual(image ? { [png]: null } : photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
+      : actionsFixture ? { [actions]: null, [pdf]: null }
+        : { [notes]: leg === 'dual-absent' ? null : digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
 
     const timestamp = Date.now() - 1;
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
     for (const name of writes) {
       const path = pathOf(name);
-      const tool = name === pdf ? 'pdf_generate' : photo ? 'image_generate' : 'Write';
-      const metadata = name === pdf ? { filePath: path } : photo
-        ? { outputPath: path, artifact: { kind: 'image', sourceTool: tool, name, path, mimeType: 'image/jpeg' } }
+      const tool = name === pdf ? 'pdf_generate' : photo || image ? 'image_generate' : 'Write';
+      const metadata = name === pdf ? { filePath: path } : photo || image
+        ? { outputPath: path, artifact: { kind: 'image', sourceTool: tool, name, path, mimeType: image ? 'image/png' : 'image/jpeg' } }
         : { outputPath: path };
       host.toolMessages.push(
         { id: 'c' + name, role: 'assistant', content: '', timestamp,
@@ -506,25 +699,32 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
       );
     }
     host.duringRun = () => {
-      writeFileSync(pathOf(writes[0]), photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
-        : request === both ? originalCsv : changedCsv);
+      writeFileSync(pathOf(writes[0]), image ?? (photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
+        : actionsFixture ? originalCsv : changedCsv));
       if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
-      // Linux can stamp a synchronous write with the previous clock tick.
+      // Linux can stamp a synchronous write with the previous clock tick, and libuv utimesSync
+      // float64 seconds conversion can round Date.now() down by ~0.001 ms below startedAt.
       // Stamp only the simulated producer writes, never the pre-staged source or stale target.
-      const writtenAt = new Date();
+      const writtenAt = new Date(Date.now() + 1);
       for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
     };
-    const files = bound ? expected : leg === 'stale' ? [] : writes.slice(0, 1);
+    const files = !bound && leg === 'complete' ? [] : expected;
     const status = files.length ? 'completed' : 'failed';
-    const result = await project(status, bound ? { outputs, inputs } : {});
+    const result = await project(status, bound ? { outputs, inputs } : { prompt: plan });
     const after = hashes();
-    expect(after).toEqual(photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
-      : request === both ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
+    expect(after).toEqual(image ? { [png]: digest(image) } : photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
+      : actionsFixture ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
         ? '62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b' : null }
         : { ...before, [writes[0]]: digest(changedCsv) });
-    expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(request, request));
+    expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(plan, request));
+    expect(host.toolMessages[0].metadata?.relayedInput?.source).toBe('delegated-task');
     expect(host.final?.content).toBe('');
     expect(result.event.type).toBe('task_completed');
+    const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, plan, bound, decision, before, after, checks, event: result.event.type,
+      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
+      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat }) + '\n');
     expect(result.row.status, leg).toBe(status);
     expect(result.stored.status).toBe(status);
     const loaded = new SqliteBackgroundTaskStore(db).loadTerminalTask(result.stored.id);
@@ -537,12 +737,8 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     expect(result.headline).toContain(files.length ? '已完成' : '没有完成');
     expect(result.parentChat.includes('重试')).toBe(!files.length);
     for (const name of names) expect(result.parentChat.includes(name)).toBe(files.includes(name));
-    const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
     expect(checks).toHaveLength(bound ? outputs.length : 0);
     if (!bound) expect(host.logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
-    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, bound, before, after, checks, event: result.event.type,
-      requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)),
-      status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), card: result.parentChat }) + '\n');
   });
 });
 
