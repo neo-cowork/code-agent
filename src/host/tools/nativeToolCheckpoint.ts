@@ -2,6 +2,7 @@ import type { ToolDefinition } from '../../shared/contract';
 import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import { getDatabase } from '../services/core/databaseService';
 import { hasNativeToolSideEffect } from './toolReplaySafety';
+import { isExternalSideEffectTool } from './externalSideEffect';
 import { createLogger } from '../services/infra/logger';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
 import type { RunRegistry } from '../runtime/runRegistry';
@@ -56,6 +57,7 @@ export async function prepareNativeToolCheckpoint(input: {
   }
 
   const sideEffect = hasNativeToolSideEffect(input.toolDefinition);
+  const canDeduplicate = !isExternalSideEffectTool(input.toolName);
   const operation = {
     runId,
     sourceMessageId,
@@ -63,6 +65,7 @@ export async function prepareNativeToolCheckpoint(input: {
     logicalOperationId: input.toolCallId ?? input.executionId,
     providerOperationId: input.executionId,
     sideEffect,
+    canDeduplicate,
   };
 
   await registry.checkpointNativeToolOperation({
