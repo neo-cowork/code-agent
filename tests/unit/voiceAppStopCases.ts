@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import {
+  VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS,
   VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS,
   VOICE_NARRATION_RETRY_BASE_MS,
 } from '../../src/shared/constants/voice';
@@ -22,6 +23,7 @@ interface Harness {
   upstreamInjectItem: Mock;
   upstreamRespond: Mock;
   startBackgroundTask: Mock;
+  upstreamResponding: boolean;
   cancelIds: string[];
 }
 
@@ -296,5 +298,92 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     expect(relay).toEqual([[exact(expected), work + ':early-stop', expected]]);
     expect(confirmed?.data).toMatchObject({ workItemId: ack?.narrationId, reason: 'playback' });
     expect(late).toBe(expected);
+  });
+
+  // A host narration's response.created acknowledges the host's own request. It must leave the
+  // origin queued for the caller's unacknowledged reply alone, or that reply's tool call is
+  // judged against whatever the caller said last.
+  it.each([
+    ['A ordinary narration', 'ordinary'],
+    ['B early-stop line while nobody is speaking', 'silent'],
+    ['C early-stop line while the caller is speaking', 'talking'],
+    ['D no narration in between', 'none'],
+  ] as const)('keeps the origin of a pending reply: %s', async (label, mode) => {
+    const stopLine = mode === 'silent' || mode === 'talking';
+    if (stopLine) grant('Calculator');
+    h.launch = name => ({ success: true, output: name });
+    onTestFinished(() => { h.launch = null; });
+    const { onEvent, onToolCall, ws } = await start();
+    const say = async (candidateId: string, text: string) => {
+      onEvent({ type: 'speech.started', candidateId });
+      onEvent({ type: 'speech.stopped', candidateId, durationMs: 900 });
+      onEvent({ type: 'user.transcript', candidateId, itemId: 'item-' + candidateId, text, done: true });
+      await vi.advanceTimersByTimeAsync(100);
+    };
+    const created = (responseId: string, narrationId?: string) =>
+      onEvent({ type: 'response.created', responseId, ...(narrationId ? { narrationId } : {}) });
+    const delegate = (responseId: string, title: string) => onToolCall({
+      callId: 'call-' + responseId, responseId, name: 'delegate_task', origin: 'function_call',
+      arguments: JSON.stringify({ title, short_name: title, lane_key: responseId, submission_key: responseId, prompt: title }),
+    });
+    const heldCalls = () => h.logs.filter(l => l.msg === 'voice reception held ambiguous task tool call').map(l => l.data?.ambiguity);
+    const half = '帮我新建一个文档，文件名叫';
+    const whole = '帮我把周报整理成三点。';
+
+    // The reply to a half sentence is requested; the upstream has not acknowledged it yet.
+    await say('half', half);
+    expect(h.upstreamRespond).toHaveBeenCalledTimes(1);
+    let narrationId: string | undefined;
+    if (stopLine) {
+      // The caller goes on, names an app and takes it back: the latest sentence moves, no reply is requested.
+      onEvent({ type: 'speech.started', candidateId: 'stop' });
+      onEvent({ type: 'user.transcript', candidateId: 'stop', itemId: 'item-stop', text: 'Open Calculator', done: false });
+      await vi.advanceTimersByTimeAsync(500);
+      onEvent({ type: 'speech.stopped', candidateId: 'stop', durationMs: 500 });
+      if (mode === 'talking') onEvent({ type: 'speech.started', candidateId: 'more' });
+      onEvent({ type: 'user.transcript', candidateId: 'stop', itemId: 'item-stop', text: 'Open Calculator, actually, stop.', done: true });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.upstreamRespond).toHaveBeenCalledTimes(1);
+      expect(h.upstreamInjectItem.mock.calls).toEqual([[exact(english), expect.stringMatching(/:early-stop$/), english]]);
+      narrationId = h.upstreamInjectItem.mock.calls[0][1];
+      // The transport reports a held line as an active response until it is resolved.
+      h.upstreamResponding = mode === 'talking';
+      created('narration', narrationId);
+    } else {
+      if (mode === 'ordinary') created('narration', 'voice-work-weekly-report');
+      // The caller's next two sentences land before the first reply is acknowledged.
+      await say('whole', whole);
+      await say('tail', '再建一个表格，名字叫');
+      expect(h.upstreamRespond).toHaveBeenCalledTimes(3);
+    }
+
+    created('reply');
+    if (mode === 'none') created('reply');
+    const first = await delegate('reply', '新建文档');
+    const afterFirst = { held: heldCalls(), dispatched: h.startBackgroundTask.mock.calls.length };
+    console.info(JSON.stringify({ label, reply: 'reply', result: first, ...afterFirst }));
+    expect(afterFirst).toEqual({ held: ['incomplete_tail'], dispatched: 0 });
+    expect(first).toContain('尚未派发');
+
+    if (!stopLine) {
+      created('reply-2');
+      const second = await delegate('reply-2', '整理周报');
+      created('reply-3');
+      const third = await delegate('reply-3', '新建表格');
+      const after = { held: heldCalls(), dispatched: h.startBackgroundTask.mock.calls.length };
+      console.info(JSON.stringify({ label, results: [second, third], ...after }));
+      expect(after).toEqual({ held: ['incomplete_tail', 'incomplete_tail'], dispatched: 1 });
+      expect(third).toContain('尚未派发');
+    }
+    if (mode === 'talking') {
+      // Requested under an open VAD: the line stays held and, with no verdict by the deadline, is only shown.
+      const captions = () => ws.sent.filter(e => e.type === 'assistant.transcript');
+      await vi.advanceTimersByTimeAsync(VOICE_FALSE_INTERRUPTION_MAX_HOLD_MS - 200);
+      expect(captions()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      onEvent({ type: 'injection.rejected', narrationId, reason: 'exact_interrupted', message: 'exact_interrupted' });
+      expect(captions()).toEqual([{ type: 'assistant.transcript', text: english, done: true }]);
+      expect(h.logs.filter(l => l.msg === 'narration dropped').map(l => l.data?.reason)).toEqual(['exact_speech_withheld']);
+    }
   });
 }

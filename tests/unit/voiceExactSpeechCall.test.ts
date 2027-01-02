@@ -262,7 +262,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
+async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened', talksOn = false) {
   vi.useFakeTimers();
   vi.setSystemTime(1798395725035);
   vi.stubEnv('CODE_AGENT_VOICE_EARLY_FIRST_STEP', '1');
@@ -295,7 +295,7 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
     emit('input_audio_buffer.speech_stopped');
     emit('conversation.item.input_audio_transcription.completed', { item_id, transcript });
   };
-  const partial = (stash: string) => emit('conversation.item.input_audio_transcription.delta', { item_id: 'turn', stash });
+  const partial = (stash: string, item_id = 'turn') => emit('conversation.item.input_audio_transcription.delta', { item_id, stash });
   emit('input_audio_buffer.speech_started');
   partial(english ? 'Open Calculator' : '请打开文本编辑。');
   await tick(10806);
@@ -303,7 +303,11 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
   if (mode !== 'stopped') expect(harness.launch).toHaveBeenCalledWith({ name });
   const final = english ? 'Open Calculator, actually, stop.' : '请打开文本编辑。等等，先别打开了。';
   partial(final);
-  user(final, 'turn');
+  if (talksOn) {
+    emit('input_audio_buffer.speech_stopped');
+    emit('input_audio_buffer.speech_started');
+    emit('conversation.item.input_audio_transcription.completed', { item_id: 'turn', transcript: final });
+  } else user(final, 'turn');
   await tick(210);
   const line = english ? "Calculator is already open. I'll stop here." : mode === 'stopped' ? '好的，我就停在这里。' : opened;
   const prompt = english ? `[BACKEND] Say exactly “${line}” with nothing before or after it. Ask no question.`
@@ -347,7 +351,7 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
       type: 'interrupt.playback', candidateId: candidate.candidateId, playing: false, playedMs: 0, queuedMs: 0,
     })), false);
   };
-  return { id, vad, playback, answer, checks, audio, captions, saved, injections, prompt, frame, emit, frames, user, line };
+  return { id, vad, playback, answer, checks, audio, captions, saved, injections, prompt, frame, emit, frames, user, partial, line };
 }
 
 it('holds the denial, rejects late audio and releases only the retry', async () => {
@@ -496,35 +500,7 @@ it.each([
   await upstream.close();
 });
 
-it.each(['before create', 'held audio', 'TV verdict', 'continuous VAD', 'repeated VAD'])('resumes after noise during %s and drains the queue', async timing => {
-  const r = await replay();
-  harness.speechKind = 'not_to_assistant';
-  if (timing === 'before create') r.vad();
-  await r.answer('noise', opened, timing !== 'before create');
-  expect(r.audio).toEqual([]);
-  expect(r.captions()).toEqual([]);
-  if (timing === 'continuous VAD' || timing === 'repeated VAD') {
-    for (let second = 1; second < 15; second++) {
-      if (timing === 'repeated VAD') r.emit('input_audio_buffer.speech_stopped');
-      await tick(1000);
-      if (timing === 'repeated VAD') r.vad();
-    }
-    await tick(999);
-    expect(r.audio).toEqual([]);
-    expect(r.captions()).toEqual([]);
-    await tick(1);
-  } else {
-    if (timing === 'TV verdict') r.user('今晚节目预告', 'tv');
-    else r.emit('input_audio_buffer.speech_stopped');
-    await tick(1800);
-  }
-  expect(r.audio, 'resume original frames').toEqual(['noise1', 'noise2', 'noise3']);
-  expect(r.captions()).toEqual([opened]);
-  expect(r.saved()).toEqual([opened]);
-  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'matched' }]);
-  if (timing === 'TV verdict') {
-    expect(harness.logs.find(l => l.msg === 'voice interrupt judged')?.data?.classification).toBe('background');
-  }
+async function offerLater() {
   const { offerVoiceQuestion } = await import('../../src/host/services/voice/voiceQuestionBridge');
   expect(offerVoiceQuestion({
     id: 'later', sessionId: session, timestamp: Date.now(),
@@ -532,10 +508,183 @@ it.each(['before create', 'held audio', 'TV verdict', 'continuous VAD', 'repeate
       { label: '甲', description: '第一份' }, { label: '乙', description: '第二份' },
     ] }],
   }, vi.fn())).toBe(true);
+}
+
+it.each(['before create', 'held audio', 'TV verdict'])('resumes after noise during %s and drains the queue', async timing => {
+  const r = await replay();
+  harness.speechKind = 'not_to_assistant';
+  if (timing === 'before create') r.vad();
+  await r.answer('noise', opened, timing !== 'before create');
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  if (timing === 'TV verdict') r.user('今晚节目预告', 'tv');
+  else r.emit('input_audio_buffer.speech_stopped');
+  await tick(1800);
+  expect(r.audio, 'resume original frames').toEqual(['noise1', 'noise2', 'noise3']);
+  expect(r.captions()).toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'matched' }]);
+  if (timing === 'TV verdict') {
+    expect(harness.logs.find(l => l.msg === 'voice interrupt judged')?.data?.classification).toBe('background');
+  }
+  await offerLater();
   expect(r.injections()).toEqual([r.prompt]);
   r.playback();
   expect(r.injections()).toEqual([r.prompt, expect.stringContaining('选哪份')]);
   console.info(JSON.stringify({ timing, audio: r.audio, saved: r.saved(), injections: r.injections(), checks: r.checks() }));
+});
+
+// No verdict is not permission to speak: the deadline may only free the queue and show the line.
+it.each(['continuous speech', 'continuous VAD', 'repeated VAD'])('never plays over the caller past the deadline during %s', async timing => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  await r.answer('held', opened, true);
+  const keepTalking = async (seconds: number) => {
+    for (let second = 0; second < seconds; second++) {
+      if (timing === 'continuous speech') r.partial('我想说的是' + '然后'.repeat(r.frames().length + second), 'long');
+      if (timing === 'repeated VAD') r.emit('input_audio_buffer.speech_stopped');
+      await tick(1000);
+      if (timing === 'repeated VAD') r.vad();
+    }
+  };
+  await keepTalking(14);
+  await tick(999);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  await tick(1);
+  expect(r.audio, 'silent at the deadline').toEqual([]);
+  expect(r.captions(), 'host line stays readable').toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+  expect(harness.logs.filter(l => l.msg === 'narration dropped').map(l => l.data?.reason)).toEqual(['exact_speech_withheld']);
+  await keepTalking(15);
+  r.frame('held', 'late');
+  // Queued during the last utterance: two suppressed turns would drop it by the existing queue rule.
+  await offerLater();
+  await tick(500);
+  expect(r.audio, 'silent while the caller goes on').toEqual([]);
+  expect(r.injections(), 'nothing else speaks over the caller').toEqual([r.prompt]);
+  if (timing === 'continuous speech') {
+    r.user('我想说的是明天的天气怎么样', 'long');
+    await tick(300);
+    expect(r.frames().at(-1)?.type, 'the caller is answered').toBe('response.create');
+    r.emit('response.created', { response: { id: 'next' } });
+    r.frame('next', 'answer');
+    r.emit('response.audio_transcript.done', { response_id: 'next', transcript: '晴。' });
+    r.emit('response.done', { response: { id: 'next' } });
+  } else {
+    r.emit('input_audio_buffer.speech_stopped');
+    await tick(1200);
+  }
+  expect(r.injections(), 'queue reopens once the caller is done').toEqual([r.prompt, expect.stringContaining('选哪份')]);
+  await tick(11000);
+  expect(r.audio).toEqual(timing === 'continuous speech' ? ['answer'] : []);
+  expect(r.saved()).toEqual(timing === 'continuous speech' ? [opened, '晴。'] : [opened]);
+  expect(r.injections().filter(text => text === r.prompt)).toHaveLength(1);
+  expect(getActiveVoiceSessionId()).toBe(r.id);
+  console.info(JSON.stringify({ timing, audio: r.audio, captions: r.captions(), saved: r.saved(), injections: r.injections(), checks: r.checks() }));
+});
+
+it('stays silent when a late final arrives after the caller has started again', async () => {
+  const r = await replay();
+  await r.answer('held', opened, true);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(400);
+  r.vad();
+  r.emit('conversation.item.input_audio_transcription.completed', { item_id: 'first', transcript: '嗯' });
+  await tick(3000);
+  expect(r.audio, 'the caller is mid-sentence').toEqual([]);
+  expect(r.captions()).toEqual([]);
+  r.user('等等，别说了', 'second');
+  await tick(11000);
+  expect(r.audio).toEqual([]);
+  expect(r.saved()).toEqual([]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+  expect(r.injections()).toEqual([r.prompt]);
+});
+
+it.each(['addressed to Neo', 'noise'])('holds a line requested while the caller is already talking again, %s', async timing => {
+  const r = await replay('opened', true);
+  await r.answer('held', opened);
+  await tick(3000);
+  expect(r.audio, 'the caller is still talking').toEqual([]);
+  expect(r.captions()).toEqual([]);
+  if (timing === 'noise') {
+    r.emit('input_audio_buffer.speech_stopped');
+    await tick(1200);
+  } else r.user('等等，别说了', 'more');
+  await tick(0);
+  expect(r.audio).toEqual(timing === 'noise' ? ['held1', 'held2', 'held3'] : []);
+  expect(r.saved()).toEqual(timing === 'noise' ? [opened] : []);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: timing === 'noise' ? 'matched' : 'interrupted' }]);
+  expect(r.injections()).toEqual([r.prompt]);
+});
+
+it('waits for the final when words were heard instead of treating the pause as noise', async () => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  await r.answer('held', opened, true);
+  r.partial('我想', 'slow');
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(3000);
+  expect(r.audio, 'no verdict yet').toEqual([]);
+  expect(r.captions()).toEqual([]);
+  r.emit('conversation.item.input_audio_transcription.completed', { item_id: 'slow', transcript: '等等，别说了' });
+  await tick(11000);
+  expect(r.audio).toEqual([]);
+  expect(r.saved()).toEqual([]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+});
+
+it.each(['final has no verdict', 'final never arrives'])('shows the line silently when the %s', async timing => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  await r.answer('held', opened, true);
+  if (timing === 'final never arrives') {
+    r.partial('今晚节目', 'tv');
+    r.emit('input_audio_buffer.speech_stopped');
+    await tick(15000);
+  } else {
+    r.user('今晚节目预告', 'tv');
+    await tick(1800);
+    expect(harness.logs.find(l => l.msg === 'voice interrupt judged')?.data).toMatchObject({ verdict: 'fallback_rules', classification: 'unverified' });
+  }
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+  await offerLater();
+  expect(r.injections(), 'queue is free').toEqual([r.prompt, expect.stringContaining('选哪份')]);
+});
+
+it('delivers the retry after noise during its backoff', async () => {
+  const r = await replay();
+  await r.answer('bad', denial);
+  r.vad();
+  await tick(600);
+  expect(r.injections(), 'no retry over an open VAD').toEqual([r.prompt]);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(1200);
+  expect(r.injections()).toEqual([r.prompt, r.prompt]);
+  await r.answer('retry', opened);
+  expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
+  expect(r.saved()).toEqual([opened]);
+});
+
+it('recovers a lost create during repeated VAD', async () => {
+  const r = await replay();
+  for (let second = 0; second < 7; second++) {
+    r.vad();
+    await tick(700);
+    r.emit('input_audio_buffer.speech_stopped');
+    await tick(300);
+  }
+  expect(r.injections()).toEqual([r.prompt]);
+  await tick(1200);
+  expect(r.injections()).toEqual([r.prompt, r.prompt]);
+  await r.answer('retry', opened);
+  expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
+  expect(r.saved()).toEqual([opened]);
 });
 
 it('unblocks a mismatch retry after empty VAD without a new user turn', async () => {
@@ -560,4 +709,77 @@ it('restores the stalled-response watchdog after noise clears', async () => {
   expect(r.checks()).toMatchObject([{ outcome: 'no_transcript' }]);
   expect(r.injections()).toEqual([r.prompt, r.prompt]);
   expect(r.audio).toEqual([]);
+});
+
+const drops = () => harness.logs.filter(l => l.msg === 'narration dropped').map(l => l.data?.reason);
+
+it('still shows the line when noise follows a missing verdict before the line is created', async () => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  r.vad();
+  r.user('今晚节目预告', 'tv');
+  await tick(1800);
+  r.vad();
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(1300);
+  r.emit('response.created', { response: { id: 'late' } });
+  r.frame('late', 'late1');
+  r.emit('response.audio_transcript.done', { response_id: 'late', transcript: opened });
+  r.emit('response.done', { response: { id: 'late' } });
+  await tick(0);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(drops()).toEqual(['exact_speech_withheld']);
+  await tick(11000);
+  expect(r.injections()).toEqual([r.prompt]);
+});
+
+it('reopens the queue when the caller stops just before the deadline and no final follows', async () => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  await r.answer('held', opened, true);
+  r.partial('今晚节目', 'tv');
+  await tick(14500);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(500);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([opened]);
+  await tick(1200);
+  await offerLater();
+  expect(r.injections(), 'queue is free once the pause has run out').toEqual([r.prompt, expect.stringContaining('选哪份')]);
+  expect(r.audio).toEqual([]);
+});
+
+it('ends the pause with a line given up before it was created', async () => {
+  const r = await replay();
+  r.vad();
+  r.user('等等，别说了', 'stop');
+  await tick(300);
+  const mark = r.frames().length;
+  r.vad();
+  r.emit('response.created', { response: { id: 'late' } });
+  r.frame('late', 'late1');
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'interrupted' }]);
+  await tick(20000);
+  // The caller is still talking. The discarded response stalls and is cancelled like any other.
+  expect(r.frames().slice(mark).map(f => f.type)).toEqual(['response.cancel']);
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  expect(r.injections()).toEqual([r.prompt]);
+});
+
+it.each(['after a mismatch', 'after a lost create'])('delivers the retry when words without a final come %s', async timing => {
+  const r = await replay();
+  harness.speechKind = 'unavailable';
+  if (timing === 'after a mismatch') await r.answer('bad', denial);
+  r.vad();
+  r.partial('今晚节目', 'tv');
+  if (timing === 'after a lost create') await tick(6000);
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(3000);
+  expect(r.injections(), 'the retry leaves no deadline to wait for').toEqual([r.prompt, r.prompt]);
+  await r.answer('retry', opened);
+  expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
+  expect(r.saved()).toEqual([opened]);
 });

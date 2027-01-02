@@ -744,3 +744,68 @@ repair-type 为 `npm run typecheck`，repair-static 依次为 `npx eslint $(git 
 
 - repair-probe 在合并提交仓库根目录仅运行一次任务指定 resolveAnswerSideRoot 探针，stdout 第 1 行 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。完整门、mq-focus、mq-gate 留给下游。相对本轮 main 无 UI、renderer 或浏览器交互改动，Playwright 不适用。
 - 交付 HEAD 的 CI、队列 prompt gate 与收据仍待核对。CI 仅证明各作业明确要求，未据此判定业务验收完成。未使用付费语音服务。真实设备、构建、听感、日志仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 复验。
+
+## Rework r3 (2027-01-01)
+
+起点 origin/main 1ef987ee812762167a38cfdbb06fac2236edee98（#5553 已合入）。用例提交 691a39d1f7，修复提交 3059012d50。本节取代 Rework r2 中“到期恢复播报”的判断。
+
+### 根因
+
+r2 为避免持续噪声卡住队列，规定压住音频满 15000 ms 后，只要没有判成打断就恢复播音。没有判定不等于用户说完了，所以用户一直在说话时 Neo 会抢话。按“没有用户说完的证据就放音”这个同一原因排查，还有四个入口：上一句的转写晚到时用户已开始说下一句；停口 1200 ms 但已听到字、最终转写未到；最终转写到了但判官不可用且规则只给出 unverified；宿主请求这句话之前用户已经又开口。
+
+### 处理
+
+- 放音只剩两种情况：停口后没有听到任何字，或最终转写被判为背景声、附和、短碎片。此外一律不放音。
+- 满 15000 ms 或最终转写没有可用判定时，丢弃压住的音频，用字幕显示并保存一次宿主原句，不重试，丢弃原因记为 exact_speech_withheld。
+- 用户还在说时队列不放行其他播报，停口后再放行。到期后用户的话按普通一轮回答。
+- 重试退避期间的噪声、上游漏建回答且反复触发 VAD 两种情况，停口后都能继续送达。
+- 注入措辞、系统提示、普通播报和 renderer 未改。
+
+### 取舍
+
+持续背景噪声里用户只看到字幕，听不到这句话。相比盖住用户说话，选择静音。`voice exact speech checked` 的 outcome 仍只用任务书规定的四个值，到期和无判定记为 interrupted，由 `narration dropped` 的 reason 区分。
+
+### 复验日志
+
+N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 在「设备复验清单」之外加测：压住这句话时连续说话 20 秒以上。预期没有这句话的声音，`voice exact speech checked` outcome=interrupted，`narration dropped` reason=exact_speech_withheld，字幕和保存各一次，说完后正常回答。本轮未使用付费语音 key，未做真实通话。
+
+## Rework r3 (2027-01-02)
+
+处理 PR #5572 ai-review 的 I1。起点为上一轮交付 3abec2ef77 合入 origin/main a5dd4c9e57 后的 5e7c4384cc。
+
+### 根因
+
+上一轮在 `response.created` 处理里为 `:early-stop` 加“用户正在说话就压住”的判断时，把原来挂在 `if (event.narrationId)` 后面的 `else responseOrigins.created(...)` 接到了新 `if` 上。结果只要不是“`:early-stop` 且用户正在说话”，宿主播报的回答也会调用 `created`，取走排给用户回答的那条归属。真正的用户回答随后退回“用户最近一句”：派活歧义闸、工具调用的 utteranceId 和说做一致核对都按错的那句话判断。改前复现到两种后果：半句话的派活没有被拦住直接派出；用户前一句的派活被当成已撤回那句的，只回了停止语。
+
+只有在用户回答尚未被上游确认、期间“用户最近一句”又变了时才会显现，所以此前的用例没有覆盖。
+
+### 处理
+
+- 是否宿主播报只看 `narrationId`，与用户是否在说话无关。只有不带 `narrationId` 的回答才取归属。
+- `:early-stop` 的压住判断单独成段，不再影响归属。15 秒上限、原句比对、重试和队列规则未改。
+- 用例加在 `tests/unit/voiceAppStopCases.ts`，经会话的真实事件处理和工具调用入口：普通播报、无人说话时的 `:early-stop`、用户说话时的 `:early-stop`（同时核对仍压住、到期只出字幕）、中间没有播报。该文件既有断言未改。
+
+### 同形排查
+
+- `voiceSessionService.ts` 里 `responseOrigins` 的其余用法只读或只写“用户最近一句”：用户最终转写、判官放行后的补记、`response.done` 的说做一致核对、工具调用取归属。没有第二处由播报回答取走或清空归属。
+- `voiceInterruptEvaluation.ts` 的 `requested` 只在用户这一轮请求回答时调用，两处 `respond` 都属于用户回答。
+- `VoiceResponseOrigins.forCall` 在没有回答 id 时会取走一条归属。生产 transport 的两个工具调用入口都带非空回答 id，播报回答走不到这里。
+- transport 的 `responseCreateInFlight` 是单个布尔值，播报回答建立后会复位，之后新发的用户请求会清掉更早未确认的归属。这是 #5553 之前就有的设计，前提是上游一次只确认一个请求，由既有用例“E、F 都已发出，上游只确认了 E”固定，用户请求之间同样如此，本轮不改。
+
+### 交付前预审另外三处
+
+交付前预审在上一轮的压住逻辑里指出三处，都先用真实 transport 的回放复现，再修：
+
+- 原句丢失：这句话的回答还没建立时，先来一段拿不到判定的话（已决定只出字幕），紧接着又来一段纯噪声，第二段会把“只出字幕”的决定改回去。回答建立后被丢弃，既没有声音也没有字幕和保存。现在一旦决定只出字幕就不再撤回。
+- 队列卡住：用户在 15 秒到期前停口、已听到字但最终转写一直不来时，到期之后的停顿不再被当作“用户说完”，后面的播报要等到用户下一句话才放行。现在到期之后停顿即视为说完。
+- 暂停残留：这句话在回答建立前已被打断时，transport 仍保持暂停状态，直到用户这段话结束，期间卡住的回答没有看门狗。现在丢弃时一并结束暂停。
+
+三处都只影响 `:early-stop` 这句话被压住的分支，15 秒上限、原句比对和重试次数未改。用例在 tests/unit/voiceExactSpeechCall.test.ts 末尾。
+
+第二次预审又指出同一分支里的一处：
+
+- 重试卡住：这句话因比对不符或上游没建回答而转入重试后，15 秒计时器随原来那次注入一起清掉。此时用户说了话又停下、最终转写一直不来，就再没有东西结束等待，重试和后面的播报要等到用户下一句话才放行。现在只有计时器还在时才等最终转写，计时器不在时停顿即视为说完。上面“队列卡住”那一处改用同一个条件，不再单独记“已到期”。
+
+### 复验
+
+真实通话仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 复验，本轮未使用付费语音 key。这次改动不改变该单清单里的日志行。

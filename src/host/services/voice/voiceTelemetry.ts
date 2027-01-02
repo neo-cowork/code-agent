@@ -34,8 +34,11 @@ export type VoiceNarrationDropReason =
   | 'suppressed_two_turns'
   /** 排队超过保质期，播出去说的是过去的事 */
   | 'stale'
-  /** 上游拒绝注入，进度不重试 */
+  /** 照读原句的重试已用尽，改出字幕 */
   | 'exact_speech_exhausted'
+  /** 压住原句期间用户开口且没有可用判定，不放音，改出字幕 */
+  | 'exact_speech_withheld'
+  /** 上游拒绝注入，进度不重试 */
   | 'injection_rejected'
   /** 上游拒绝注入且重试次数已用尽 */
   | 'injection_retry_exhausted'

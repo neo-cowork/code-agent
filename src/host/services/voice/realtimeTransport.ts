@@ -591,11 +591,14 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           const responseId = responseIdOf(event, 'legacy-response');
           const narrationId = pendingInjectionNarrationId;
           activeResponseId = responseId;
-          if (!exact.paused) armResponseProgressWatchdog(responseId);
+          // The caller may have gone on talking before the line was even requested.
+          if (pendingExactLine && !interruptedBeforeCreate && speechStartedAt && !speechStoppedAt) exact.pause(currentCandidateId, true);
           if (narrationId && pendingExactLine) {
             exact.bind(responseId, narrationId, pendingExactLine);
-            if (interruptedBeforeCreate) exact.finish(responseId, undefined, true);
+            // A line given up before it was created leaves nothing to hold: the pause ends with it.
+            if (interruptedBeforeCreate) { exact.finish(responseId, undefined, true); exact.resolve(true); }
           } else if (responseId) unclassifiedAudioByResponse.set(responseId, []);
+          if (!exact.paused) armResponseProgressWatchdog(responseId);
           responseCreateQueued = false;
           queuedResponseOnSent = undefined;
           settlePendingInjection();
