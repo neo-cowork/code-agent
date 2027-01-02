@@ -36,7 +36,7 @@ Staged Windows layout (via `scripts/fetch-cua-driver.sh` and `scripts/stage-cua-
 
 Runtime discovery (`src/host/mcp/mcpDefaultServers.ts:resolveCuaDriverPath`):
 1. `CODE_AGENT_CUA_DRIVER_PATH` explicit override
-2. Bundled / staged `scripts/cua-driver-win/cua-driver.exe` (or `.tauri-resources.noindex/scripts/cua-driver-win/cua-driver.exe`)
+2. Bundled runtime resource (`<bundle-resources>/scripts/cua-driver-win/cua-driver.exe`) or local staging (`.tauri-resources.noindex/scripts/cua-driver-win/cua-driver.exe`)
 3. Fallback to `cua-driver` on `PATH`
 
 ## 3. Component Architecture
