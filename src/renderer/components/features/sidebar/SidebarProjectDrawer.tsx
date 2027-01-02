@@ -1,6 +1,7 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
+import { FolderPathLabel } from '../../primitives/FolderPathLabel';
 import React, { useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -122,9 +123,9 @@ function formatArtifactMeta(artifact: SidebarProjectArtifactMeta, t: Translation
   ].filter(Boolean).join(' · ');
 }
 
-function getPrimaryPath(paths: string[], t: Translations): string {
+function getPrimaryPath(paths: string[]): string | null {
   const primary = paths.find((path) => path.trim());
-  return primary ? formatPathForDisplay(primary) : t.sidebarProject.unboundWorkspace;
+  return primary ? formatPathForDisplay(primary) : null;
 }
 
 export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
@@ -282,7 +283,14 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   <p className="mt-0.5 truncate text-[11px] text-zinc-500">{meta?.description?.trim() || summaryLine}</p>
                 </>
               )}
-              <p className="mt-0.5 truncate text-[10px] text-zinc-600">{getPrimaryPath(paths, t)}</p>
+              {(() => {
+                const primaryPath = getPrimaryPath(paths);
+                return primaryPath ? (
+                  <FolderPathLabel displayPath={primaryPath} className="mt-0.5 text-[10px] text-zinc-600" />
+                ) : (
+                  <p className="mt-0.5 truncate text-[10px] text-zinc-600">{p.unboundWorkspace}</p>
+                );
+              })()}
             </div>
             {canEditProject && !editingProject && (
               <button /* ds-allow:button: 项目编辑入口，描边超小尺寸文本按钮（py-1 text-[11px]），primitive 最小 sm 仍更大 */
@@ -535,7 +543,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   <div className="text-[10px] font-medium text-zinc-500">{p.workspace}</div>
                   <div className="mt-1 grid gap-1">
                     {paths.slice(0, 6).map((path) => (
-                      <div key={path} className="truncate text-[11px] text-zinc-400">{formatPathForDisplay(path)}</div>
+                      <FolderPathLabel key={path} displayPath={formatPathForDisplay(path)} className="text-[11px] text-zinc-400" />
                     ))}
                   </div>
                 </div>

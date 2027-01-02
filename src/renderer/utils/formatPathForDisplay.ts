@@ -100,3 +100,35 @@ export function formatPathForDisplay(
   if (segments.length <= 2) return raw;
   return `${segments[segments.length - 2]}/${segments[segments.length - 1]}`;
 }
+
+export interface SplitFolderDisplayPath {
+  parent: string;
+  separator: string;
+  name: string;
+}
+
+/**
+ * 把已经过 `formatPathForDisplay` 脱敏的路径拆成「上级路径 + 分隔符 + 末尾文件夹名」，
+ * 供窄行优先压缩上级路径、始终把最终文件夹名完整留给用户。
+ */
+export function splitFolderDisplayPath(displayPath: string): SplitFolderDisplayPath {
+  const raw = (displayPath ?? '').trim();
+  if (!raw || raw === '/' || raw === '\\' || raw === '~' || /^[A-Za-z]:[\\/]*$/.test(raw)) {
+    return { parent: '', separator: '', name: raw };
+  }
+  const cleaned = raw.replace(/[/\\]+$/, '');
+  if (!cleaned) {
+    return { parent: '', separator: '', name: raw };
+  }
+  const lastSlash = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  if (lastSlash < 0) {
+    return { parent: '', separator: '', name: cleaned };
+  }
+  const separator = cleaned[lastSlash];
+  const parent = cleaned.slice(0, lastSlash);
+  const name = cleaned.slice(lastSlash + 1);
+  if (!name) {
+    return { parent: '', separator: '', name: cleaned };
+  }
+  return { parent, separator, name };
+}

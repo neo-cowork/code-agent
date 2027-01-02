@@ -51,6 +51,7 @@ import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { buildContextBuckets } from '../features/chat/contextBuckets';
 import { getJobDisplayName } from '../features/cron/builtinJobDisplay';
 import { Badge, Button, IconButton } from '../primitives';
+import { FolderPathLabel } from '../primitives/FolderPathLabel';
 import {
   isBackgroundTaskRowRunning,
   SIDE_PANEL_ROW_OPEN_CLASS,
@@ -229,6 +230,7 @@ export const SidePanelFourQuestions: React.FC = () => {
   return (
     <div
       data-testid="sidepanel-four-questions"
+      role="region"
       aria-label={sp.regionLabel}
       className="space-y-4 overflow-x-hidden"
     >
@@ -251,13 +253,24 @@ export const SidePanelFourQuestions: React.FC = () => {
           </div>
           <div className="flex min-w-0 items-center gap-1.5 text-zinc-400">
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
-            <span
-              className="min-w-0 flex-1 truncate"
-              title={workspaceLocationLabel}
-              data-testid="sidepanel-env-folder"
-            >
-              {workspaceLocationLabel}
-            </span>
+            {workingDirectory ? (
+              <FolderPathLabel
+                displayPath={workspaceLocationLabel}
+                className="flex-1"
+                nameClassName="font-medium text-zinc-200"
+                testId="sidepanel-env-folder"
+                parentTestId="sidepanel-env-folder-parent"
+                nameTestId="sidepanel-env-folder-name"
+              />
+            ) : (
+              <span
+                className="min-w-0 flex-1 truncate"
+                title={workspaceLocationLabel}
+                data-testid="sidepanel-env-folder"
+              >
+                {workspaceLocationLabel}
+              </span>
+            )}
           </div>
         </div>
       </section>

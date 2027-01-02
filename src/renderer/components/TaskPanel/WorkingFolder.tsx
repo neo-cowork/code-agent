@@ -11,6 +11,7 @@ import { useI18n } from '../../hooks/useI18n';
 import { isWebMode, isTauriMode } from '../../utils/platform';
 import { formatPathForDisplay } from '../../utils/formatPathForDisplay';
 import { pickNativeDirectory, revealNativePath } from '../../services/tauriPluginFacade';
+import { FolderPathLabel } from '../primitives/FolderPathLabel';
 
 interface FileInfo {
   path: string;
@@ -143,7 +144,7 @@ export const WorkingFolder: React.FC = () => {
               {isTauriMode() ? (
                 <button
                   type="button"
-                  className="block w-full text-left text-xs text-zinc-500 mb-2 truncate cursor-pointer hover:text-zinc-400 transition-colors"
+                  className="block w-full text-left text-xs text-zinc-500 mb-2 cursor-pointer hover:text-zinc-400 transition-colors"
                   title={formatPathForDisplay(workingDirectory)}
                   onClick={() => handleOpenInFinder(workingDirectory)}
                   onKeyDown={(event) => {
@@ -153,14 +154,22 @@ export const WorkingFolder: React.FC = () => {
                     }
                   }}
                 >
-                  {formatPathForDisplay(workingDirectory)}
+                  <FolderPathLabel
+                    displayPath={formatPathForDisplay(workingDirectory)}
+                    title={null}
+                    nameClassName="text-zinc-300"
+                  />
                 </button>
               ) : (
                 <div
-                  className="text-xs text-zinc-500 mb-2 truncate"
+                  className="text-xs text-zinc-500 mb-2"
                   title={formatPathForDisplay(workingDirectory)}
                 >
-                  {formatPathForDisplay(workingDirectory)}
+                  <FolderPathLabel
+                    displayPath={formatPathForDisplay(workingDirectory)}
+                    title={null}
+                    nameClassName="text-zinc-300"
+                  />
                 </div>
               )}
               {composerWorkingDirectory && composerWorkingDirectory !== workingDirectory && (

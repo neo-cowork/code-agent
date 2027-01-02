@@ -568,6 +568,7 @@ const AssistantTextNode: React.FC<{
   return (
     <div
       ref={rootRef}
+      role="article"
       aria-label={t.assistantMessageAria}
       className="relative group/msg"
       onMouseUp={updateSelectionCopy}
