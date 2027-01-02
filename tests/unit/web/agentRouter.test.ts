@@ -6185,6 +6185,129 @@ describe('createAgentRouter', () => {
     }));
   });
 
+  it('reuses only the refused claim on a colliding retry and settles it once', async () => {
+    await closeServer();
+    setDbAvailable(true);
+    const { planSessionWorkDirectory } = await import('../../../src/host/config/sessionWorkDirectory');
+    const conclusions = await import('../../../src/host/task/runTerminalConclusion');
+    const sessionId = 'colliding-retry';
+    const title = '季度总结报告';
+    // Another session owns the unsuffixed name without having created it on disk.
+    const occupied = await planSessionWorkDirectory({ sessionTitle: title });
+    const original = await planSessionWorkDirectory({ sessionTitle: '原始计划' });
+    let workingDirectory = original;
+    await startAgentApi({
+      tryGetSessionManager: async () => ({
+        getMessages: async () => [],
+        getSession: async () => ({ id: sessionId, title, workingDirectory }),
+        updateSession: async (_id: string, patch: { workingDirectory?: string }) => {
+          if (patch.workingDirectory) workingDirectory = patch.workingDirectory;
+        },
+      }),
+    });
+    const post = () => fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, prompt: '补充数据' }),
+    });
+    const verdict = vi.spyOn(conclusions, 'resolveStoredRunTerminalConclusion');
+    try {
+      const active = runRegistry.start({ sessionId, workspace: original });
+      try {
+        const refused = await post();
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'RUN_SESSION_CONFLICT' });
+        expect(workingDirectory).toBe(original);
+        expect(verdict).not.toHaveBeenCalled();
+      } finally {
+        runRegistry.unregister(active.context.runId);
+      }
+      mockCreateAgentLoop.mockImplementationOnce(() => ({ run: vi.fn(async () => undefined), cancel: mockCancel }));
+      const retry = await post();
+      expect(retry.status).toBe(200);
+      expect(await retry.text()).toContain('event: agent_complete');
+      expect(workingDirectory).toBe(`${occupied}-2`);
+      expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: workingDirectory }));
+      expect(verdict.mock.calls).toEqual([[sessionId, expect.any(String)]]);
+    } finally {
+      verdict.mockRestore();
+    }
+  });
+
+  it.each(['busy', 'limited', 'write failure', 'external busy'])(
+    'releases a refused folder replan and commits only after registration (%s)', async (scenario) => {
+      await closeServer();
+      setDbAvailable(true);
+      const sessionId = 'session-replan-refusal';
+      const now = new Date();
+      const mmdd = [now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('');
+      const prefix = `${tempDataDir}-work/任务_${mmdd}_`;
+      const original = prefix + '原始计划';
+      const expected = prefix + '季度总结报告';
+      let workingDirectory = original;
+      let failWrite = scenario === 'write failure';
+      const registered: boolean[] = [];
+      const updateSession = vi.fn(async (_id: string, patch: { workingDirectory?: string }) => {
+        if (!patch.workingDirectory) return;
+        registered.push(runRegistry.hasSession(sessionId));
+        if (failWrite) throw new Error('Injected row failure');
+        workingDirectory = patch.workingDirectory;
+      });
+      await startAgentApi({
+        tryGetSessionManager: async () => ({
+          getMessages: async () => [],
+          getSession: async () => ({
+            id: sessionId, title: '季度总结报告', workingDirectory,
+            engine: scenario === 'external busy'
+              ? { kind: 'codex_cli', cwd: original, permissionProfile: 'read_only', origin: 'manual' }
+              : undefined,
+          }),
+          updateSession,
+        }),
+      });
+      const post = () => fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: '补充数据', sessionId }),
+      });
+      const { agentRunSseLimiter } = await import('../../../src/web/helpers/sseConnectionLimit');
+      const active = scenario.endsWith('busy') ? runRegistry.start({ sessionId, workspace: original }) : undefined;
+      const acquire = vi.spyOn(agentRunSseLimiter, 'tryAcquire');
+      try {
+        if (scenario === 'limited') acquire.mockReturnValueOnce(null);
+        const refused = await post();
+        expect(refused.status).toBe(failWrite ? 500 : scenario === 'limited' ? 429 : 409);
+        expect(await refused.json()).toMatchObject({
+          code: failWrite ? 'RUN_WORKSPACE_UNAVAILABLE' : scenario === 'limited' ? 'TOO_MANY_CONNECTIONS' : 'RUN_SESSION_CONFLICT',
+        });
+        expect(workingDirectory).toBe(original);
+        expect(registered).toEqual(failWrite ? [true] : []);
+        expect(existsSync(`${tempDataDir}-work`)).toBe(false);
+        expect(runRegistry.getBySessionId(sessionId)).toBe(active);
+      } finally {
+        if (active) runRegistry.unregister(active.context.runId);
+        acquire.mockRestore();
+      }
+      failWrite = false;
+      if (scenario === 'external busy') {
+        agentEngineMocks.codexRun.mockResolvedValueOnce({
+          runId: 'external-retry', sessionId, engine: 'codex_cli', status: 'completed', outputText: 'OK', exitCode: 0,
+        });
+      } else {
+        mockCreateAgentLoop.mockImplementationOnce(() => ({ run: vi.fn(async () => undefined), cancel: mockCancel }));
+      }
+      const retry = await post();
+      expect(retry.status).toBe(200);
+      await retry.text();
+      expect(registered.at(-1)).toBe(true);
+      expect(workingDirectory).toBe(expected);
+      if (scenario === 'external busy') {
+        expect(existsSync(expected)).toBe(true);
+        expect(agentEngineMocks.codexRun).toHaveBeenCalledWith(expect.objectContaining({ cwd: expected, workspaceRoot: expected }));
+        return;
+      }
+      expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: expected }));
+    },
+  );
+
   // N-DELIVERABLE-WORKDIR-LAZY：首轮目录名取首条消息的第一个分句（智能标题要几十秒后才
   // 落库）。目录仍未落盘且智能标题已可用时，后续轮次按标题重规划并回写（「只补空」规则
   // 的唯一例外），盘上零改动；本轮运行目录切到新规划路径。

@@ -452,10 +452,15 @@ function resolveReservationSet(root: string, reservedPaths: readonly string[] | 
 
 /**
  * 本进程已经交给调用方、但会话行可能还没写下、目录也可能永远不建的路径。
- * 只在内存里占名，不创建任何目录或锁文件。不释放：回写落在调用方，这里无法证明
- * 会话行已经不再记录它；进程退出即清空。
+ * 只在内存里占名，不创建目录或锁文件。已提交的占名保留至进程退出；只有调用方
+ * 能确认本次规划未提交，才可在放弃规划时释放。
  */
 const claimedSessionWorkDirectories = new Set<string>();
+
+/** 仅撤销本次规划新取得、尚未提交给会话的占名。 */
+export function releaseSessionWorkDirectoryClaim(directory: string): void {
+  claimedSessionWorkDirectories.delete(path.resolve(directory));
+}
 
 interface SessionWorkDirectoryClaimExemption {
   /** 重规划可以保住的那条当前路径（绝对路径） */

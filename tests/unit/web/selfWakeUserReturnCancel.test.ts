@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 vi.unmock('better-sqlite3');
 
 import Database from 'better-sqlite3';
+import { grantShortTierWait, resetShortTierWait, settleShortTierWait } from '../../../src/host/tools/shell/foregroundTier';
 import type { Message, Session } from '../../../src/shared/contract';
 import type { ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
 import type { DelegationOriginMarker } from '../../../src/shared/contract/queuedInput';
@@ -184,6 +185,25 @@ afterEach(async () => {
 afterAll(() => { ledger.close(); });
 
 describe('POST /api/run：用户回到对话再发消息，撤掉定时唤醒（PR#4425 I1）', () => {
+  it('refreshes the short-tier wait budget once per web turn', async () => {
+    const spend = () => settleShortTierWait(SID, grantShortTierWait(SID, Number.MAX_SAFE_INTEGER).timeout);
+    const grant = () => grantShortTierWait(SID, 1);
+    const observations: ReturnType<typeof grant>[] = [];
+    try {
+      spend();
+      expect(grant().refusal).toBeTruthy();
+      mocks.duringRun = () => {
+        observations.push(grant());
+        spend();
+        observations.push(grant());
+      };
+      await postRun({ prompt: '继续查看进度' });
+      expect(observations).toEqual([{ timeout: 1 }, { timeout: 0, refusal: expect.any(String) }]);
+    } finally {
+      resetShortTierWait(SID);
+    }
+  });
+
   it('普通聊天再发一句：定时唤醒在本轮开跑前撤掉，等自动化的保留', async () => {
     const timeWake = park({ kind: 'time' });
     const jobWake = park({ kind: 'job', jobId: 'cron-weekly-report' });

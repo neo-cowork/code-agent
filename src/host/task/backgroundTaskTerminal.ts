@@ -255,31 +255,34 @@ export async function closeBackgroundRunAtTerminal(
   const runError = errors.get(sessionId);
   errors.delete(sessionId);
   const backgroundManager = getBackgroundTaskManager();
-  const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
-  // take(check=false) still deletes the record. Snapshot before that so an error
-  // path cannot turn an approved-rm exit into a browser handoff.
-  const approvedRmOnError = Boolean(runError)
-    && (Boolean(runError?.hadApprovedRmTargets) || hasApprovedRmSettlementTargets(sessionId, runId));
-  const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
-    isBackground && eventType === 'agent_complete' && !runError);
-  const conclusion = eventType === 'agent_complete' && !runError
-    ? taskResultOverReportFailure(sessionId, runId, await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal'))
-    : { status: 'completed' as const };
-  const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
-    : undefined;
-  let settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
-    ? { status: 'interrupted' as const }
-    : runError
-      ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
-      : conclusionError ?? { status: 'completed' as const, ...leftovers });
-  const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
-    || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
-    || approvedRmOnError
-    || Boolean(settlementInput.leftoverPaths?.length);
-  if (!options.settlementInput && isBackground && eventType === 'agent_complete' && !blocksBrowserTakeover) {
-    const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
-    if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
+  let settlementInput = options.settlementInput;
+  if (!settlementInput) {
+    const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
+    // take(check=false) still deletes the record. Snapshot before that so an error
+    // path cannot turn an approved-rm exit into a browser handoff.
+    const approvedRmOnError = Boolean(runError)
+      && (Boolean(runError?.hadApprovedRmTargets) || hasApprovedRmSettlementTargets(sessionId, runId));
+    const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
+      isBackground && eventType === 'agent_complete' && !runError);
+    const conclusion = eventType === 'agent_complete' && !runError
+      ? taskResultOverReportFailure(sessionId, runId, await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal'))
+      : { status: 'completed' as const };
+    const conclusionError = conclusion.status === 'error'
+      ? { status: 'error' as const, errorMessage: parallelWakeOutcome(sessionId)?.failureSummary ?? formatRunTerminalConclusionFailure(conclusion), ...leftovers }
+      : undefined;
+    settlementInput = eventType === 'agent_cancelled'
+      ? { status: 'interrupted' as const }
+      : runError
+        ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
+        : conclusionError ?? { status: 'completed' as const, ...leftovers };
+    const blocksBrowserTakeover = Boolean(runError?.goalAbortCode)
+      || runError?.code === RUN_ERROR_CODE_MAX_ITERATIONS
+      || approvedRmOnError
+      || Boolean(settlementInput.leftoverPaths?.length);
+    if (isBackground && eventType === 'agent_complete' && !blocksBrowserTakeover) {
+      const serviceKey = await readStoredBrowserTakeoverTaskHandoff(sessionId);
+      if (serviceKey) settlementInput = { status: 'completed', browserTakeoverServiceKey: serviceKey };
+    }
   }
   if (!backgroundManager.isInBackground(sessionId)) {
     const hasUnfinishedDelegates = recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);

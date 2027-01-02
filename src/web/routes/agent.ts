@@ -43,6 +43,7 @@ import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftToo
 import { applySaveDraftRoleMailPermission, buildSaveDraftRoleMailPermissionContext } from '../../host/app/roleMailPermissionContext';
 import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants/agent';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
+import { resetShortTierWait } from '../../host/tools/shell/foregroundTier';
 import { cancelTimeWakesOnUserReturn } from '../../host/services/wake/userReturn';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { AUTO_DELEGATION_TOOL_NAMES } from '../../host/agent/routingToolPolicy';
@@ -143,6 +144,7 @@ import {
   needsWorkspaceModelTitleForDeliverable,
   maybeReplanSessionWorkDirectory,
   planSessionWorkDirectory,
+  releaseSessionWorkDirectoryClaim,
 } from '../../host/config/sessionWorkDirectory';
 import { listSessionWorkDirectoryReservations } from '../../host/config/sessionWorkDirectoryReservations';
 import { materializeRunWorkDirectoryOnce } from '../../host/agent/runtime/workDirectoryMaterializer';
@@ -741,10 +743,20 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       ? await listSessionWorkDirectoryReservations({ exceptSessionId: sessionId })
       : [];
     let selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
+    // 请求退出（包括预检抛错）时只归还本次新占的名字，绝不释放行内原路径。
+    using claim = {
+      pending: undefined as string | undefined,
+      [Symbol.dispose]() { this.release(); },
+      release() {
+        if (this.pending) releaseSessionWorkDirectoryClaim(this.pending);
+        this.pending = undefined;
+      },
+    };
     let firstRunNoFolderSession = false;
     if (!resolvedProject) {
       // 无文件夹首轮只规划路径，首次非只读工具或外部引擎 preflight 才 mkdir。
-      // 只给健康持久态且确知零历史的会话规划；不能粘住目录时继续用扁平默认目录。
+      // 数据库降级后仍可能 durable: true，必须同时检查 status，否则每轮都会新开带后缀的目录。
+      // 读取失败或会话行缺失时继续用扁平默认目录。
       const persistenceHealth = getPersistenceHealth();
       const persistenceIsDurable = persistenceHealth.durable === true
         && (persistenceHealth.status === 'available' || persistenceHealth.status === 'recovered');
@@ -773,6 +785,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             exhaustedSuffix: transport.cloudRunId?.slice(0, 8),
           })
           : await ensureDefaultWebWorkingDirectory();
+        if (firstRunNoFolderSession && !transport.cloudRunId) claim.pending = resolvedProject;
         if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_setup');
         logger.info(`[AgentRouter] No project/sessionDir/context workingDirectory, falling back to app work dir ${resolvedProject}`);
       } catch (error) {
@@ -809,6 +822,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           reservedPaths: workDirReservations,
         });
       const nextWorkingDirectory = replanned ?? diverted;
+      if (nextWorkingDirectory && !transport.cloudRunId) {
+        claim.pending = nextWorkingDirectory;
+        resolvedProject = nextWorkingDirectory;
+        return;
+      }
       if (nextWorkingDirectory) {
         try {
           await sessionManagerForRun.updateSession(sessionId, {
@@ -921,7 +939,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // 外部引擎把 resolvedProject 当子进程 cwd，缺失会被 assertWorkspaceCwd 硬拒
     // （"must exist"）——懒开目录对它们没有「等首个写工具」的余地，preflight 落盘。
     if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_workspace_materialization');
-    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan) {
+    const deferExternalDirectory = isExternalAgentEngine(selectedEngine.kind) && claim.pending === resolvedProject && !firstRunNoFolderSession;
+    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan && !deferExternalDirectory) {
       await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
     }
     // 会话有真实 Project scope 时把 native run（durable 与非 durable 同一份）的写边界钉成该项目，
@@ -992,6 +1011,30 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       runContext = runHandle.context;
       runCorrelationId = runContext.runId;
       if (transport.cloudRunId) cloudRunRuntime.bindExecutionRunId(transport.cloudRunId, runCorrelationId);
+      if (claim.pending === resolvedProject && !firstRunNoFolderSession) {
+        try {
+          if (!sessionManagerForRun?.updateSession) throw new Error('SESSION_WORKSPACE_UPDATE_UNAVAILABLE');
+          await sessionManagerForRun.updateSession(sessionId, {
+            workingDirectory: resolvedProject,
+            updatedAt: Date.now(),
+          });
+          claim.pending = undefined;
+          // 启动校验读取本轮快照；只同步跟随原规划目录的 cwd，不覆盖显式选择。
+          if (deferExternalDirectory && selectedEngine.cwd === sessionRowWorkingDirectory) {
+            selectedEngine = { ...selectedEngine, cwd: resolvedProject };
+          }
+          if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
+          if (deferExternalDirectory) await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
+        } catch (err) {
+          logger.warn(`[AgentRouter] Failed to prepare re-planned workingDirectory for ${sessionId}:`, err);
+          claim.release();
+          const failure = new CloudRunWorkspaceError(err);
+          failure.message = 'Session workspace could not be prepared';
+          throw failure;
+        }
+      } else if (firstRunNoFolderSession) {
+        claim.pending = undefined;
+      }
       // 会话独占到手才复制前一轮文件、改会话目录：撞活跃 run 被拒时什么都没动过。
       cloudWorkspaceNote = (await cloudWorkspacePlan?.materialize())?.seededNote;
       if (!transport.connectedClient) {
@@ -1788,6 +1831,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 用户本人回来说话就撤掉本会话的定时唤醒——与 AgentOrchestrator.executeMessage 同一个 helper。
       // 桌面 / web 主链不经 orchestrator，这里不接，卡片和回复说的「再发消息会取消」就落空（PR#4425 I1）。
       // 隐藏轮（meta）和别的会话委派进来的话不是用户本人回来；在 run 之前撤，本轮新设的唤醒不受影响。
+      resetShortTierWait(sessionId);
       await cancelTimeWakesOnUserReturn(sessionId, {
         historyVisibility: body.historyVisibility,
         inputSource: config.delegationOrigin ? 'automation' : 'user',
